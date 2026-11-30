@@ -290,7 +290,10 @@ the two.
   and resolve normally. Calling anything before `configure` is a logged no-op.
 - **Offline-safe.** Failed requests (network, `429`, `5xx`) retry with
   exponential backoff (max 3 attempts), then persist to a queue (cap 100)
-  that flushes on the next call / `flush()` / relaunch.
+  that flushes on the next call / `flush()` / relaunch. A full
+  queue drops a new event batch rather than an older request, and a request
+  that needs room takes it from the oldest event batch first, so a backlog
+  of events never takes a purchase's place in the queue.
 - **Idempotent.** The API dedupes server-side; the SDK also skips
   transactions already reported for the current user.
 - **Private.** Sends only: your user id (or an anonymous UUID), bundle id,

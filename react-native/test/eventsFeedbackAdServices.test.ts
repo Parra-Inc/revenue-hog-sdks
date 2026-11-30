@@ -137,6 +137,20 @@ describe('sendFeedback', () => {
     expect(transport.requests.filter(at('/feedback'))).toHaveLength(4);
   });
 
+  it('rejects offline feedback that could not be saved for later', async () => {
+    const storage = memoryStorage();
+    const setItem = storage.setItem.bind(storage);
+    storage.setItem = async (key, value) => {
+      if (key === 'rh_queue') throw new Error('disk full');
+      return setItem(key, value);
+    };
+    const { client } = makeClient(mockFetch(['network-error', 'network-error', 'network-error']), {}, storage);
+    expect(await client.sendFeedback({ kind: 'bug', message: 'Crash' })).toEqual({
+      status: 'rejected',
+      reason: 'could not be saved for later',
+    });
+  });
+
   it('does not queue a server rejection', async () => {
     const storage = memoryStorage();
     const { client } = makeClient(mockFetch([400]), {}, storage);

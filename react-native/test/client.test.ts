@@ -79,6 +79,26 @@ describe('HogClient', () => {
     ).toEqual(['txn_1', 'txn_1']);
   });
 
+  it('replays a queued attribution under its transaction\'s current owner', async () => {
+    const transport = mockFetch([
+      'network-error', 'network-error', 'network-error', // anonymous attribute: queued
+      200, // identify
+      'network-error', // flush replay of the queued attribute fails
+      200, // re-attribution for user_42
+      200, // flush replay of the queued attribute
+    ]);
+    const { client, storage } = makeClient(transport);
+
+    await client.attributePurchase({ originalTransactionId: 'txn_1' });
+    await client.identify('user_42');
+
+    const owners = transport.requests
+      .filter((r) => r.url.endsWith('/attribute'))
+      .map((r) => r.body.appUserId);
+    expect(owners.at(-1)).toBe('user_42');
+    expect(await storage.getItem('rh_queue')).toBeNull();
+  });
+
   it('attributePurchase forwards the StoreKit 2 JWS when provided', async () => {
     const transport = mockFetch();
     const { client } = makeClient(transport);

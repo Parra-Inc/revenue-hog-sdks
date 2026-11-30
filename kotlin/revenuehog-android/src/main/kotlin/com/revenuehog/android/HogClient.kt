@@ -367,9 +367,11 @@ internal class HogClient(
         val body = json.toString()
         val response = deliverResponse(Payloads.FEEDBACK_PATH, body, MAX_ATTEMPTS)
         if (response == null) {
-            queue.append(PendingRequest(Payloads.FEEDBACK_PATH, body))
-            log.info("queued ${Payloads.FEEDBACK_PATH} for later delivery")
-            return FeedbackResult.Queued
+            return if (enqueue(Payloads.FEEDBACK_PATH, body)) {
+                FeedbackResult.Queued
+            } else {
+                reject("could not be saved for later")
+            }
         }
         if (response.status !in 200..299) return FeedbackResult.Rejected("HTTP ${response.status}")
         flushQueue()
@@ -405,8 +407,7 @@ internal class HogClient(
                 .put("events", org.json.JSONArray(batch))
                 .toString()
             if (!deliver(Payloads.EVENTS_PATH, body, MAX_ATTEMPTS)) {
-                queue.append(PendingRequest(Payloads.EVENTS_PATH, body))
-                log.info("queued ${Payloads.EVENTS_PATH} for later delivery")
+                enqueue(Payloads.EVENTS_PATH, body)
             }
         }
     }
@@ -560,21 +561,58 @@ internal class HogClient(
         if (deliver(path, body, MAX_ATTEMPTS)) {
             flushQueue()
         } else {
-            queue.append(PendingRequest(path, body))
-            log.info("queued $path for later delivery")
+            enqueue(path, body)
         }
     }
 
-    private fun flushQueue() {
-        var pending = queue.load()
-        if (pending.isEmpty()) return
-        log.debug("flushing ${pending.size} queued request(s)")
-        while (pending.isNotEmpty()) {
-            val item = pending.first()
-            if (!deliver(item.path, item.body, 1)) break
-            pending = pending.drop(1)
+    /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
+    private fun enqueue(path: String, body: String): Boolean {
+        if (!queue.append(PendingRequest(path, body))) {
+            log.warn("queue full or unwritable, dropped $path")
+            return false
         }
-        queue.save(pending)
+        log.info("queued $path for later delivery")
+        return true
+    }
+
+    /**
+     * Replays queued requests head first; stops at the first failure. The
+     * queue is read again after each delivery and only what was delivered is
+     * removed, so nothing appended meanwhile is lost to a stale copy.
+     */
+    private fun flushQueue() {
+        while (true) {
+            val item = queue.load().firstOrNull() ?: return
+            log.debug("flushing queued ${item.path}")
+            if (!deliver(item.path, currentBody(item), 1)) return
+            if (!queue.removeHead(item)) {
+                // Left at the head, it would be sent again on every flush.
+                log.error("could not rewrite the queue in storage; the rest waits for later")
+                return
+            }
+        }
+    }
+
+    /**
+     * What a queued request sends now. An attribution goes out under the user
+     * its transaction was last reported for: identify re-sends each one for
+     * the new user straight away, and the server keeps whichever link lands
+     * last, so an older one replayed after that would hand the purchase back
+     * to a user the server has merged away.
+     */
+    private fun currentBody(item: PendingRequest): String {
+        if (item.path != Payloads.ATTRIBUTE_PATH) return item.body
+        return try {
+            val payload = JSONObject(item.body)
+            val owner = sentTransactions().optString(payload.optString("originalTransactionId"))
+            if (owner.isEmpty() || owner == payload.optString("appUserId")) {
+                item.body
+            } else {
+                payload.put("appUserId", owner).toString()
+            }
+        } catch (_: Throwable) {
+            item.body
+        }
     }
 
     /**

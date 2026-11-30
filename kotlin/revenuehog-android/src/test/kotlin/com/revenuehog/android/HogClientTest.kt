@@ -58,6 +58,24 @@ class HogClientTest {
     }
 
     @Test
+    fun `a queued attribution replays under its transaction's current owner`() {
+        val store = MemoryStore()
+        val net = TestSupport.NETWORK_ERROR
+        // anonymous attribute queued, identify ok, replay fails, re-attribution ok, replay ok
+        val transport = FakeTransport(net, net, net, 200, net, 200, 200)
+        val client = TestSupport.makeClient(transport, store)
+
+        client.attributePurchase("gpa.token-1", "pro_monthly")
+        client.identify("user_42")
+
+        val owners = transport.requests
+            .filter { it.url.endsWith("/attribute") }
+            .map { it.json.getString("appUserId") }
+        assertEquals("user_42", owners.last())
+        assertTrue(RequestQueue(store).load().isEmpty())
+    }
+
+    @Test
     fun `duplicate attribution for the same user is skipped`() {
         val transport = FakeTransport()
         val client = TestSupport.makeClient(transport)

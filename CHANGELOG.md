@@ -10,6 +10,21 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   server only looked for App Store apps, so an Android app on Google Play
   always got the compiled-in fallback, and one sharing its package name with
   an iOS app was put into that app's experiments.
+- React Native and Kotlin get the offline queue fixes Swift had:
+  - A full queue drops a new event batch rather than an older request, and
+    a request that needs room evicts the oldest event batch first, so a
+    backlog of events never takes a purchase's place.
+  - A queued attribution goes out under the user its transaction was last
+    reported for, so one replayed after identify's re-attribution no longer
+    hands the purchase back to the anonymous id.
+  - The queue is read again after each delivery and only the delivered
+    request is removed.
+  - `sendFeedback` returns rejected rather than queued when the feedback
+    could not be saved for later.
+- Swift (on main since 0.5.3, now noted here): the same queue fixes, plus
+  `flush()` no longer writes a stale copy of the queue over requests queued
+  during a delivery, and a queued AdServices token is dropped once
+  `enableAdServicesAttribution` is off.
 
 ## 0.5.3 (unreleased)
 

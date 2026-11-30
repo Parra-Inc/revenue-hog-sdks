@@ -1,5 +1,5 @@
 import { Logger } from './logger';
-import { PersistentQueue } from './queue';
+import { EVENTS_PATH, PersistentQueue } from './queue';
 import { detectAsyncStorage, memoryStorage } from './storage';
 import { detectDevice, type DeviceContext } from './device';
 import {
@@ -38,7 +38,6 @@ const IMPRESSION_PATH = '/api/sdk/v1/paywall/impression';
 const OPEN_PATH = '/api/sdk/v1/open';
 const CHURN_SURVEY_PATH = '/api/sdk/v1/churn-survey';
 const CHURN_RESPONSE_PATH = '/api/sdk/v1/churn-survey/response';
-const EVENTS_PATH = '/api/sdk/v1/events';
 const FEEDBACK_PATH = '/api/sdk/v1/feedback';
 const ADSERVICES_PATH = '/api/sdk/v1/adservices';
 const EVENT_BUFFER_KEY = 'rh_event_buffer';
@@ -304,8 +303,7 @@ export class HogClient {
         await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
         await this.flushQueue();
       } else {
-        await this.queue.append({ path: ADSERVICES_PATH, body });
-        this.log.info(`queued ${ADSERVICES_PATH} for later delivery`);
+        await this.enqueue(ADSERVICES_PATH, body);
       }
     });
   }
@@ -526,9 +524,9 @@ export class HogClient {
     });
     const res = await this.deliverResponse(FEEDBACK_PATH, body, MAX_ATTEMPTS);
     if (!res) {
-      await this.queue.append({ path: FEEDBACK_PATH, body });
-      this.log.info(`queued ${FEEDBACK_PATH} for later delivery`);
-      return { status: 'queued' };
+      return (await this.enqueue(FEEDBACK_PATH, body))
+        ? { status: 'queued' }
+        : reject('could not be saved for later');
     }
     if (res.status < 200 || res.status >= 300) return { status: 'rejected', reason: `HTTP ${res.status}` };
     await this.flushQueue();
@@ -571,8 +569,7 @@ export class HogClient {
         events: batch,
       });
       if (!(await this.deliver(EVENTS_PATH, body, MAX_ATTEMPTS))) {
-        await this.queue.append({ path: EVENTS_PATH, body });
-        this.log.info(`queued ${EVENTS_PATH} for later delivery`);
+        await this.enqueue(EVENTS_PATH, body);
       }
     }
   }
@@ -836,22 +833,58 @@ export class HogClient {
     if (await this.deliver(path, body, MAX_ATTEMPTS)) {
       await this.flushQueue();
     } else {
-      await this.queue.append({ path, body });
-      this.log.info(`queued ${path} for later delivery`);
+      await this.enqueue(path, body);
     }
   }
 
-  private async flushQueue(): Promise<void> {
-    let pending = await this.queue.load();
-    if (pending.length === 0) return;
-    this.log.debug(`flushing ${pending.length} queued request(s)`);
-    while (pending.length > 0) {
-      const item = pending[0] as PendingRequest;
-      if (!(await this.deliver(item.path, item.body, 1))) break;
-      if (item.path === ADSERVICES_PATH) await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
-      pending = pending.slice(1);
+  /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
+  private async enqueue(path: string, body: string): Promise<boolean> {
+    if (!(await this.queue.append({ path, body }))) {
+      this.log.warn(`queue full or unwritable, dropped ${path}`);
+      return false;
     }
-    await this.queue.save(pending);
+    this.log.info(`queued ${path} for later delivery`);
+    return true;
+  }
+
+  /**
+   * Replays queued requests head first; stops at the first failure. The
+   * queue is read again after each delivery rather than held across it, so
+   * nothing appended meanwhile is lost to a stale copy, and only what was
+   * delivered is removed.
+   */
+  private async flushQueue(): Promise<void> {
+    for (;;) {
+      const item = (await this.queue.load())[0];
+      if (!item) return;
+      this.log.debug(`flushing queued ${item.path}`);
+      if (!(await this.deliver(item.path, await this.currentBody(item), 1))) return;
+      if (item.path === ADSERVICES_PATH) await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
+      if (!(await this.queue.removeHead(item))) {
+        // Left at the head, it would be sent again on every flush.
+        this.log.error('could not rewrite the queue in storage; the rest waits for later');
+        return;
+      }
+    }
+  }
+
+  /**
+   * What a queued request sends now. An attribution goes out under the user
+   * its transaction was last reported for: identify re-sends each one for
+   * the new user straight away, and the server keeps whichever link lands
+   * last, so an older one replayed after that would hand the purchase back
+   * to a user the server has merged away.
+   */
+  private async currentBody(item: PendingRequest): Promise<string> {
+    if (item.path !== ATTRIBUTE_PATH) return item.body;
+    try {
+      const payload = JSON.parse(item.body) as AttributePayload;
+      const owner = (await this.sentTransactions())[payload.originalTransactionId];
+      if (!owner || owner === payload.appUserId) return item.body;
+      return JSON.stringify({ ...payload, appUserId: owner });
+    } catch {
+      return item.body;
+    }
   }
 
   /**

@@ -142,6 +142,23 @@ class EventsFeedbackTest {
     }
 
     @Test
+    fun `offline feedback that cannot be saved is rejected`() {
+        val store = object : KeyValueStore {
+            private val values = mutableMapOf<String, String>()
+            override fun get(key: String): String? = values[key]
+            override fun put(key: String, value: String?) {
+                if (key == "rh_queue") throw IllegalStateException("disk full")
+                if (value == null) values.remove(key) else values[key] = value
+            }
+        }
+        val net = TestSupport.NETWORK_ERROR
+        val client = TestSupport.makeClient(FakeTransport(net, net, net), store)
+        var result: FeedbackResult? = null
+        client.sendFeedback(FeedbackKind.BUG, "Crash") { result = it }
+        assertEquals(FeedbackResult.Rejected("could not be saved for later"), result)
+    }
+
+    @Test
     fun `server rejection is not queued`() {
         val store = MemoryStore()
         val client = TestSupport.makeClient(FakeTransport(400), store)

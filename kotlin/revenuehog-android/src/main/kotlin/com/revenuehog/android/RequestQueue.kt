@@ -7,8 +7,10 @@ internal data class PendingRequest(val path: String, val body: String)
 
 /**
  * FIFO queue of undelivered requests, persisted through the [KeyValueStore].
- * Both API endpoints are idempotent, so replays are safe. Only touched from
- * the client's single-threaded executor.
+ * Identify and attribute are idempotent, so their replays are safe; an event
+ * batch or feedback replayed after its response was lost is stored twice,
+ * since the server keeps no id for them. Only touched from the client's
+ * single-threaded executor.
  */
 internal class RequestQueue(
     private val store: KeyValueStore,
@@ -25,25 +27,51 @@ internal class RequestQueue(
         emptyList()
     }
 
-    fun save(items: List<PendingRequest>) {
-        try {
-            if (items.isEmpty()) {
-                store.put(KEY, null)
-                return
-            }
+    /** Writes the queue. Returns whether the write landed. */
+    fun save(items: List<PendingRequest>): Boolean = try {
+        if (items.isEmpty()) {
+            store.put(KEY, null)
+        } else {
             val array = JSONArray()
             for (item in items) {
                 array.put(JSONObject().put("path", item.path).put("body", item.body))
             }
             store.put(KEY, array.toString())
-        } catch (_: Throwable) {
-            // storage failed — drop silently, never crash the host
         }
+        true
+    } catch (_: Throwable) {
+        // storage failed: never crash the host
+        false
     }
 
-    /** Appends, dropping the oldest entries beyond [maxCount]. */
-    fun append(item: PendingRequest) {
-        save((load() + item).takeLast(maxCount))
+    /**
+     * Appends [item], keeping the queue to [maxCount]. Event batches make the
+     * room, oldest first; only when none is queued does the oldest request
+     * go. A batch never makes room for itself: a full queue drops it instead.
+     * So a backlog of events can never cost a purchase's attribution, an
+     * identify, or feedback its place. Returns whether [item] was written.
+     */
+    fun append(item: PendingRequest): Boolean {
+        val items = load().toMutableList()
+        if (items.size >= maxCount && item.isEventBatch) return false
+        items.add(item)
+        while (items.size > maxCount) {
+            val victim = items.indexOfFirst { it.isEventBatch }
+            items.removeAt(if (victim == -1) 0 else victim)
+        }
+        return save(items)
+    }
+
+    /**
+     * Removes the head if it is still [item]. A flush only ever delivers the
+     * head and nothing is put in front of it, so a different head means an
+     * append over the cap evicted [item] while it was out for delivery.
+     * Returns false only when the removal could not be written.
+     */
+    fun removeHead(item: PendingRequest): Boolean {
+        val items = load()
+        if (items.firstOrNull() != item) return true
+        return save(items.drop(1))
     }
 
     fun clear() = save(emptyList())
@@ -52,3 +80,7 @@ internal class RequestQueue(
         const val KEY = "rh_queue"
     }
 }
+
+/** Event batches are what a full queue gives up first (see [RequestQueue.append]). */
+internal val PendingRequest.isEventBatch: Boolean
+    get() = path == Payloads.EVENTS_PATH

@@ -71,6 +71,7 @@ internal object TestSupport {
         now: () -> Long = { System.currentTimeMillis() },
         eventFlushDelayMs: Long = -1,
         scheduler: (Long, () -> Unit) -> Unit = { _, task -> task() },
+        debuggable: Boolean = false,
     ): HogClient = HogClient(
         options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
         device = DeviceInfo(
@@ -80,6 +81,7 @@ internal object TestSupport {
             deviceModel = "Pixel 8",
             locale = "en_US",
             appVersion = "2.1.0",
+            debuggable = debuggable,
         ),
         store = store,
         transport = transport,

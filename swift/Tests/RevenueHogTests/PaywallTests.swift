@@ -63,6 +63,36 @@ final class PaywallTests: XCTestCase {
         XCTAssertEqual(ids[0], ids[1])
     }
 
+    /// The server stores an assignment's environment when it is created, so
+    /// a cold-start fetch must not go out before StoreKit answers.
+    func testFetchWaitsForAnEnvironmentStillResolving() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            return "Sandbox"
+        })
+        await client.start()
+
+        _ = await client.paywall(entitlement: "pro", fallback: [])
+
+        XCTAssertEqual(paywallRequests(transport).first?.json["environment"] as? String, "Sandbox")
+    }
+
+    func testFetchGivesUpOnASlowEnvironmentWithinASecond() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            return "Sandbox"
+        })
+        await client.start()
+
+        let started = Date()
+        _ = await client.paywall(entitlement: "pro", fallback: [])
+
+        XCTAssertLessThan(Date().timeIntervalSince(started), 2)
+        XCTAssertNil(paywallRequests(transport).first?.json["environment"])
+    }
+
     func testFreshCacheSkipsTheNetwork() async {
         let transport = MockTransport(script: [.json(200, experimentJSON)])
         let client = TestSupport.makeClient(transport: transport)
@@ -203,6 +233,22 @@ final class PaywallTests: XCTestCase {
             transport.recorded.filter { $0.url.path == "/api/sdk/v1/paywall/impression" }.count,
             1
         )
+    }
+
+    func testAForcedPreviewNeverBeacons() async {
+        let forced = """
+        {"entitlement":"pro","skus":[{"productId":"pro_annual","kind":"subscription"}],\
+        "experimentId":"exp_1","variantKey":"c","forced":true,"ttlSeconds":900}
+        """
+        let transport = MockTransport(script: [.json(200, forced)])
+        let client = TestSupport.makeClient(transport: transport)
+
+        let preview = await client.paywall(entitlement: "pro", fallback: [], forceVariant: "c")
+        await client.paywallShown(preview, rendered: ["pro_annual"])
+
+        XCTAssertTrue(preview.isPreview)
+        XCTAssertEqual(preview.variantKey, "c")
+        XCTAssertTrue(transport.recorded.filter { $0.url.path == "/api/sdk/v1/paywall/impression" }.isEmpty)
     }
 
     func testUnknownKindDecodesAsUnknown() async {

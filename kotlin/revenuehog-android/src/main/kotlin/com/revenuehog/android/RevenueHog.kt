@@ -2,6 +2,7 @@ package com.revenuehog.android
 
 import android.app.Activity
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
 import android.content.SharedPreferences
@@ -55,6 +56,7 @@ object RevenueHog {
                         @Suppress("DEPRECATION")
                         app.packageManager.getPackageInfo(app.packageName, 0).versionName
                     }.getOrNull(),
+                    debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0,
                 ),
                 store = SharedPreferencesStore(prefs),
                 executor = Executors.newSingleThreadExecutor { runnable ->
@@ -184,7 +186,7 @@ object RevenueHog {
      * returned order, and call [paywallShown] once it is on screen.
      * [onResult] runs on the SDK's background thread — hop to the main
      * thread before touching views. [forceVariant] is QA-only: the server
-     * honors it for non-production traffic and records nothing.
+     * previews it for debuggable builds and records nothing either way.
      */
     @JvmStatic
     @JvmOverloads

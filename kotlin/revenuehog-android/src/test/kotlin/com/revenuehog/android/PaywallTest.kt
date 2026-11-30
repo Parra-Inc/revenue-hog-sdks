@@ -201,6 +201,30 @@ class PaywallTest {
     }
 
     @Test
+    fun `a forced preview never beacons`() {
+        val forced = JSONObject(experimentJson).put("variantKey", "c").put("forced", true).toString()
+        val transport = FakeTransport().apply { bodies.add(forced) }
+        val client = TestSupport.makeClient(transport)
+
+        val preview = fetch(client, "pro", emptyList(), forceVariant = "c")
+        client.paywallShown(preview, listOf("pro_annual"))
+
+        assertTrue(preview.isPreview)
+        assertTrue(transport.requests.none { it.url.endsWith(Payloads.IMPRESSION_PATH) })
+    }
+
+    @Test
+    fun `a debuggable build declares a non-production environment`() {
+        val debug = FakeTransport().apply { bodies.add(experimentJson) }
+        fetch(TestSupport.makeClient(debug, debuggable = true), "pro", emptyList())
+        assertEquals("Sandbox", paywallRequests(debug).first().json.optString("environment"))
+
+        val release = FakeTransport().apply { bodies.add(experimentJson) }
+        fetch(TestSupport.makeClient(release), "pro", emptyList())
+        assertFalse(paywallRequests(release).first().json.has("environment"))
+    }
+
+    @Test
     fun `paywallShown posts the impression only under an experiment`() {
         val transport = FakeTransport().apply { bodies.add(experimentJson) }
         val client = TestSupport.makeClient(transport)

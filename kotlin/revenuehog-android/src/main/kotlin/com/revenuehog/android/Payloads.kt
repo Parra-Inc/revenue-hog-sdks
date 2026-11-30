@@ -14,6 +14,12 @@ data class DeviceInfo(
     val locale: String? = null,
     /** versionName, sent with feedback. */
     val appVersion: String? = null,
+    /**
+     * True for a debuggable build. Paywall fetches then declare a
+     * non-production environment, so `forceVariant` previews work and dev
+     * traffic stays out of experiment results.
+     */
+    val debuggable: Boolean = false,
 )
 
 /** Builds the JSON bodies for the two SDK endpoints. Null fields are omitted. */
@@ -34,6 +40,7 @@ internal object Payloads {
         installId: String,
         entitlement: String,
         forceVariant: String? = null,
+        environment: String? = null,
     ): JSONObject {
         val json = JSONObject()
             .put("appUserId", appUserId)
@@ -44,6 +51,7 @@ internal object Payloads {
             // Store app that shares the package name.
             .put("platform", "android")
         forceVariant?.let { json.put("forceVariant", it) }
+        environment?.let { json.put("environment", it) }
         return json
     }
 

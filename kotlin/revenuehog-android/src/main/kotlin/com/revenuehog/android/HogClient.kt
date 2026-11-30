@@ -181,6 +181,7 @@ internal class HogClient(
      */
     fun paywallShown(paywall: Paywall, rendered: List<String>) = run {
         val experimentId = paywall.experimentId ?: return@run
+        if (paywall.isPreview) return@run
         deliver(
             Payloads.IMPRESSION_PATH,
             Payloads.impression(device.bundleId, installId(), experimentId, rendered).toString(),
@@ -490,7 +491,10 @@ internal class HogClient(
             return resolvePaywall(Paywall.fromWire(cached!!, entitlement), fallback)
         }
 
-        val body = Payloads.paywall(user, device.bundleId, installId(), entitlement, forceVariant)
+        // Play has no StoreKit environment to read; a debuggable build is
+        // the signal that this is not production traffic.
+        val environment = if (device.debuggable) "Sandbox" else null
+        val body = Payloads.paywall(user, device.bundleId, installId(), entitlement, forceVariant, environment)
         val answer = fetchPaywall(body.toString())
         if (answer != null) {
             val paywall = Paywall.fromWire(answer, entitlement)

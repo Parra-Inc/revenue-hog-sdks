@@ -15,6 +15,17 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   merges the anonymous user when identify lands, so events that arrived
   after it were stored on a new anonymous user nothing merged, splitting
   onboarding funnels at sign-up.
+- Paywall QA previews and environments:
+  - A paywall served through `forceVariant` is marked `isPreview`, and
+    `paywallShown` sends nothing for it (previews used to beacon against
+    the install's real assignment).
+  - Swift waits up to a second for StoreKit's environment on a cold start
+    before fetching, so a TestFlight install no longer gets stored as a
+    Production assignment.
+  - Kotlin declares `Sandbox` for debuggable builds, and React Native
+    declares `Xcode` for `__DEV__` builds when `storeEnvironment` is unset,
+    so `forceVariant` previews work there and dev traffic stays out of
+    experiment results.
 - React Native and Kotlin get the offline queue fixes Swift had:
   - A full queue drops a new event batch rather than an older request, and
     a request that needs room evicts the oldest event batch first, so a

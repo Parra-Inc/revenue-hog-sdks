@@ -35,7 +35,10 @@ export interface RevenueHogConfig {
    * StoreKit environment for paywall experiment health
    * (`'Production' | 'Sandbox' | 'Xcode'`). React Native cannot read
    * AppTransaction, so pass it when you know it (e.g. a TestFlight build
-   * config); the server reads an absent value as Production.
+   * config). Unset, a `__DEV__` build declares `'Xcode'` on paywall fetches
+   * (so `forceVariant` previews work and dev traffic stays out of results)
+   * and a release build declares nothing, which the server reads as
+   * Production.
    */
   storeEnvironment?: 'Production' | 'Sandbox' | 'Xcode';
   /**
@@ -79,6 +82,11 @@ export interface Paywall {
   /** This install's variant, for the app's own analytics. */
   variantKey?: string;
   isFallback: boolean;
+  /**
+   * True for a QA preview served through `forceVariant`. Previews are not
+   * the install's real assignment, so `paywallShown` records nothing.
+   */
+  isPreview?: boolean;
 }
 
 export interface PaywallOptions {

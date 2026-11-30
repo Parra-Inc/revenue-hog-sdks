@@ -34,6 +34,9 @@ public struct Paywall: Equatable, Sendable {
     /// True when this is the compiled-in fallback list: the server was
     /// unreachable, answered empty, or the SDK is not configured.
     public let isFallback: Bool
+    /// True for a QA preview served through `forceVariant`. Previews are not
+    /// the install's real assignment, so `paywallShown` records nothing.
+    public let isPreview: Bool
 
     /// The ordered product ids, ready for `Product.products(for:)`.
     public var productIds: [String] { skus.map(\.productId) }
@@ -44,7 +47,8 @@ public struct Paywall: Equatable, Sendable {
             skus: productIds.map { PaywallSku(productId: $0, kind: .unknown) },
             experimentId: nil,
             variantKey: nil,
-            isFallback: true
+            isFallback: true,
+            isPreview: false
         )
     }
 }
@@ -89,7 +93,8 @@ struct CachedPaywall: Codable, Equatable {
             },
             experimentId: experimentId,
             variantKey: variantKey,
-            isFallback: productIds.isEmpty
+            isFallback: productIds.isEmpty,
+            isPreview: false
         )
     }
 }
@@ -120,6 +125,7 @@ extension HogClient {
             return resolved(cached.paywall, fallback: fallback)
         }
 
+        await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
         let payload = PaywallRequestPayload(
             appUserId: user,
             bundleId: device.bundleId,
@@ -137,7 +143,8 @@ extension HogClient {
                 },
                 experimentId: response.experimentId,
                 variantKey: response.variantKey,
-                isFallback: (response.skus ?? []).isEmpty
+                isFallback: (response.skus ?? []).isEmpty,
+                isPreview: response.forced == true
             )
             // Forced previews are QA-only: never cached, never the real menu.
             if forceVariant == nil {
@@ -171,7 +178,7 @@ extension HogClient {
     /// StoreKit product loading, with the product ids that really rendered.
     /// Fetching assigns; impressions expose. No-op outside an experiment.
     func paywallShown(_ paywall: Paywall, rendered: [String]) async {
-        guard let experimentId = paywall.experimentId else { return }
+        guard let experimentId = paywall.experimentId, !paywall.isPreview else { return }
         let payload = PaywallImpressionPayload(
             bundleId: device.bundleId,
             experimentId: experimentId,

@@ -228,7 +228,8 @@ enum TestSupport {
         adServicesToken: @escaping @Sendable () async -> String? = { nil },
         storefront: @escaping @Sendable () async -> String? = { nil },
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { _ in false },
-        eventFlushDelay: TimeInterval = 3_600
+        eventFlushDelay: TimeInterval = 3_600,
+        storeEnvironmentSource: @escaping @Sendable () async -> String? = { nil }
     ) -> HogClient {
         HogClient(
             options: options,
@@ -253,7 +254,8 @@ enum TestSupport {
             adServicesToken: adServicesToken,
             storefront: storefront,
             legacyAdServicesFlag: legacyAdServicesFlag,
-            eventFlushDelay: eventFlushDelay
+            eventFlushDelay: eventFlushDelay,
+            storeEnvironmentSource: storeEnvironmentSource
         )
     }
 }

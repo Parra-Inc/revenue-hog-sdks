@@ -221,6 +221,43 @@ describe('paywall', () => {
     }
   });
 
+  it('a forced preview never beacons', async () => {
+    const forced = JSON.stringify({
+      entitlement: 'pro',
+      skus: [{ productId: 'pro_annual', kind: 'subscription' }],
+      experimentId: 'exp_1',
+      variantKey: 'c',
+      forced: true,
+      ttlSeconds: 900,
+    });
+    const transport = mockFetch([{ status: 200, json: forced }]);
+    const { client } = makeClient(transport);
+
+    const preview = await client.paywall('pro', [], { forceVariant: 'c' });
+    await client.paywallShown(preview, ['pro_annual']);
+
+    expect(preview.isPreview).toBe(true);
+    expect(
+      transport.requests.filter((r) => r.url.endsWith('/api/sdk/v1/paywall/impression'))
+    ).toHaveLength(0);
+  });
+
+  it('a __DEV__ build declares Xcode unless storeEnvironment is set', async () => {
+    const g = globalThis as { __DEV__?: boolean };
+    g.__DEV__ = true;
+    try {
+      const transport = mockFetch([
+        { status: 200, json: EXPERIMENT_JSON },
+        { status: 200, json: EXPERIMENT_JSON },
+      ]);
+      await makeClient(transport).client.paywall('pro', []);
+      await makeClient(transport, { storeEnvironment: 'Sandbox' }).client.paywall('pro', []);
+      expect(paywallRequests(transport).map((r) => r.body.environment)).toEqual(['Xcode', 'Sandbox']);
+    } finally {
+      delete g.__DEV__;
+    }
+  });
+
   it('paywallShown posts the impression only under an experiment', async () => {
     const transport = mockFetch([{ status: 200, json: EXPERIMENT_JSON }, 200]);
     const { client } = makeClient(transport);

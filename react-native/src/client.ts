@@ -343,7 +343,7 @@ export class HogClient {
    */
   async paywallShown(paywall: Paywall, rendered: string[]): Promise<void> {
     try {
-      if (!paywall.experimentId) return;
+      if (!paywall.experimentId || paywall.isPreview) return;
       const body = JSON.stringify({
         bundleId: this.device.bundleId ?? 'unknown',
         experimentId: paywall.experimentId,
@@ -478,6 +478,12 @@ export class HogClient {
   }
 
   // ── internals ────────────────────────────────────────────────────────────
+
+  /** The environment declared on paywall fetches (see `storeEnvironment`). */
+  private paywallEnvironment(): string | undefined {
+    if (this.storeEnvironment) return this.storeEnvironment;
+    return typeof __DEV__ !== 'undefined' && __DEV__ ? 'Xcode' : undefined;
+  }
 
   private adServicesEnvironment(): 'production' | 'sandbox' | 'debug' {
     if (this.storeEnvironment === 'Sandbox') return 'sandbox';
@@ -626,7 +632,7 @@ export class HogClient {
       // Which store's app the bundle id means: an Android build must not
       // resolve to an App Store app that shares the package name.
       platform: this.device.platform,
-      ...(this.storeEnvironment ? { environment: this.storeEnvironment } : {}),
+      ...(this.paywallEnvironment() ? { environment: this.paywallEnvironment() } : {}),
       ...(options.forceVariant ? { forceVariant: options.forceVariant } : {}),
     };
     const answer = await this.fetchPaywall(JSON.stringify(payload));
@@ -640,6 +646,7 @@ export class HogClient {
           : {}),
         ...(typeof answer.variantKey === 'string' ? { variantKey: answer.variantKey } : {}),
         isFallback: wireSkus(answer.skus).length === 0,
+        ...(answer.forced === true ? { isPreview: true } : {}),
       };
       // Forced previews are QA-only: never cached, never the real menu.
       if (!options.forceVariant) {

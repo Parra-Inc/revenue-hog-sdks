@@ -23,6 +23,11 @@ data class Paywall(
     /** This install's variant, for the app's own analytics. */
     val variantKey: String? = null,
     val isFallback: Boolean,
+    /**
+     * True for a QA preview served through `forceVariant`. Previews are not
+     * the install's real assignment, so `paywallShown` records nothing.
+     */
+    val isPreview: Boolean = false,
 ) {
     /** The ordered product ids, ready for your billing product loader. */
     val productIds: List<String> get() = skus.map { it.productId }
@@ -57,6 +62,7 @@ data class Paywall(
                 experimentId = json.optString("experimentId", "").ifEmpty { null },
                 variantKey = json.optString("variantKey", "").ifEmpty { null },
                 isFallback = skus.isEmpty(),
+                isPreview = json.optBoolean("forced", false),
             )
         }
     }

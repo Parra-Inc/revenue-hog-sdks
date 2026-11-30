@@ -29,6 +29,18 @@ actor HogClient {
     /// results; nil (omitted) until resolution lands.
     private(set) var storeEnvironment: String?
 
+    /// Reads the StoreKit environment. Injectable so tests control its
+    /// timing; nil means unknown, which the server reads as Production.
+    private let storeEnvironmentSource: @Sendable () async -> String?
+    private var storeEnvironmentTask: Task<Void, Never>?
+    private var environmentWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+
+    /// How long a paywall fetch waits for the environment on a cold start.
+    /// The server stores an assignment's environment when it is created, so
+    /// a TestFlight install that fetched before resolution would sit in
+    /// Production results.
+    static let storeEnvironmentWait: TimeInterval = 1
+
     /// Wall clock, injectable so the daily open ping and the churn survey
     /// frequency cap are testable.
     let now: @Sendable () -> Date
@@ -76,8 +88,10 @@ actor HogClient {
         adServicesToken: @escaping @Sendable () async -> String? = AdServicesSource.token,
         storefront: @escaping @Sendable () async -> String? = AdServicesSource.storefront,
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { UserDefaults.standard.bool(forKey: $0) },
-        eventFlushDelay: TimeInterval = 10
+        eventFlushDelay: TimeInterval = 10,
+        storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current
     ) {
+        self.storeEnvironmentSource = storeEnvironmentSource
         self.legacyAdServicesFlag = legacyAdServicesFlag
         self.adServicesToken = adServicesToken
         self.storefront = storefront
@@ -302,21 +316,40 @@ actor HogClient {
     /// platforms and OS versions without AppTransaction simply omit the
     /// field, which the server reads as Production.
     private func startStoreEnvironmentResolution() {
-        guard storeEnvironment == nil else { return }
-        #if canImport(StoreKit)
-        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
-            Task.detached(priority: .utility) { [weak self] in
-                guard let result = try? await AppTransaction.shared,
-                      case .verified(let transaction) = result
-                else { return }
-                await self?.setStoreEnvironment(transaction.environment.rawValue)
-            }
+        guard storeEnvironment == nil, storeEnvironmentTask == nil else { return }
+        let source = storeEnvironmentSource
+        storeEnvironmentTask = Task.detached(priority: .utility) { [weak self] in
+            guard let environment = await source() else { return }
+            await self?.setStoreEnvironment(environment)
         }
-        #endif
     }
 
     func setStoreEnvironment(_ environment: String) {
         storeEnvironment = environment
+    }
+
+    /// Waits for an environment resolution still under way, up to `timeout`.
+    /// Returns at once when it has landed, failed, or never started.
+    func awaitStoreEnvironment(upTo timeout: TimeInterval) async {
+        guard storeEnvironment == nil, let task = storeEnvironmentTask else { return }
+        // Whichever lands first resumes the caller; the resolution itself
+        // keeps running for later fetches.
+        let id = UUID()
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            environmentWaiters[id] = continuation
+            Task {
+                await task.value
+                self.resumeEnvironmentWaiter(id)
+            }
+            Task {
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                self.resumeEnvironmentWaiter(id)
+            }
+        }
+    }
+
+    private func resumeEnvironmentWaiter(_ id: UUID) {
+        environmentWaiters.removeValue(forKey: id)?.resume()
     }
 
     // MARK: - Attestation state
@@ -503,6 +536,23 @@ actor HogClient {
                 try? await Task.sleep(nanoseconds: UInt64(backoff(attempt - 1) * 1_000_000_000))
             }
         }
+        return nil
+    }
+}
+
+/// Default StoreKit environment reader: AppTransaction's environment
+/// ("Production" | "Sandbox" | "Xcode"), or nil where AppTransaction is
+/// unavailable or does not verify.
+enum StoreEnvironmentSource {
+    @Sendable static func current() async -> String? {
+        #if canImport(StoreKit)
+        if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
+            guard let result = try? await AppTransaction.shared,
+                  case .verified(let transaction) = result
+            else { return nil }
+            return transaction.environment.rawValue
+        }
+        #endif
         return nil
     }
 }

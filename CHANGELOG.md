@@ -3,6 +3,14 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## Unreleased
+
+### Fixed
+- All SDKs: `paywall` and `paywallShown` now send `platform`. Without it the
+  server only looked for App Store apps, so an Android app on Google Play
+  always got the compiled-in fallback, and one sharing its package name with
+  an iOS app was put into that app's experiments.
+
 ## 0.5.3 (unreleased)
 
 ### Fixed

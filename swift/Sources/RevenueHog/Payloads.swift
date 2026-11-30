@@ -95,7 +95,8 @@ struct AttributePayload: Codable, Equatable {
 /// Body for `POST /api/sdk/v1/paywall`. `environment` is StoreKit's
 /// AppTransaction environment (omitted until resolved; the server reads an
 /// absent value as Production). `forceVariant` is the QA preview path,
-/// honored server-side only for non-Production environments.
+/// honored server-side only for non-Production environments. `platform`
+/// tells the server which store's app the bundle id belongs to.
 struct PaywallRequestPayload: Codable, Equatable {
     var appUserId: String
     var bundleId: String
@@ -103,6 +104,7 @@ struct PaywallRequestPayload: Codable, Equatable {
     var environment: String?
     var forceVariant: String?
     var installId: String
+    var platform: String
 }
 
 /// Response from `POST /api/sdk/v1/paywall`. Everything is optional so a
@@ -127,6 +129,7 @@ struct PaywallImpressionPayload: Codable, Equatable {
     var bundleId: String
     var experimentId: String
     var installId: String
+    var platform: String
     var renderedSkus: [String]
 }
 

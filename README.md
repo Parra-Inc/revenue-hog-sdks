@@ -171,9 +171,9 @@ POST /api/sdk/v1/attest/challenge   {} -> { challenge }            (iOS enrollme
 POST /api/sdk/v1/attest             { keyId, attestation, challenge, bundleId } -> { deviceToken }
 POST /api/sdk/v1/identify   { appUserId, anonymousAppUserId?, bundleId, platform, osVersion?, deviceModel?, locale?, attributes? }
 POST /api/sdk/v1/attribute  { appUserId, bundleId, originalTransactionId, productId?, jws? }
-POST /api/sdk/v1/paywall    { appUserId, bundleId, installId, entitlement, environment?, forceVariant? }
+POST /api/sdk/v1/paywall    { appUserId, bundleId, installId, entitlement, platform, environment?, forceVariant? }
                             -> { entitlement, skus: [{ productId, kind }], experimentId?, variantKey?, ttlSeconds }
-POST /api/sdk/v1/paywall/impression { bundleId, installId, experimentId, renderedSkus }
+POST /api/sdk/v1/paywall/impression { bundleId, installId, experimentId, renderedSkus, platform }
 POST /api/sdk/v1/open       { appUserId, bundleId, platform, osVersion?, deviceModel?, locale? }
 GET  /api/sdk/v1/churn-survey?bundleId&platform&appUserId&locale
                             -> { survey: { version, title, options, other, randomize, allowAdditionalInfo, trigger, sampleRate } | null, show, reason? }

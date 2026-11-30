@@ -54,6 +54,7 @@ class PaywallTest {
         assertEquals("com.example.app", request.optString("bundleId"))
         assertTrue(request.optString("installId").isNotEmpty())
         assertTrue(request.optString("appUserId").startsWith("\$anon_"))
+        assertEquals("android", request.optString("platform"))
     }
 
     @Test
@@ -210,6 +211,7 @@ class PaywallTest {
         val impressions = transport.requests.filter { it.url.endsWith(Payloads.IMPRESSION_PATH) }
         assertEquals(1, impressions.size)
         assertEquals("exp_1", impressions.first().json.optString("experimentId"))
+        assertEquals("android", impressions.first().json.optString("platform"))
         assertEquals(
             listOf("pro_annual", "pro_monthly"),
             impressions.first().json.getJSONArray("renderedSkus").let { rows ->

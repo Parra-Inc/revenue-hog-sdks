@@ -345,6 +345,7 @@ export class HogClient {
         bundleId: this.device.bundleId ?? 'unknown',
         experimentId: paywall.experimentId,
         installId: await this.installId(),
+        platform: this.device.platform,
         renderedSkus: rendered.slice(0, 50),
       });
       await this.deliver(IMPRESSION_PATH, body, 2);
@@ -620,6 +621,9 @@ export class HogClient {
       bundleId: this.device.bundleId ?? 'unknown',
       entitlement,
       installId: await this.installId(),
+      // Which store's app the bundle id means: an Android build must not
+      // resolve to an App Store app that shares the package name.
+      platform: this.device.platform,
       ...(this.storeEnvironment ? { environment: this.storeEnvironment } : {}),
       ...(options.forceVariant ? { forceVariant: options.forceVariant } : {}),
     };

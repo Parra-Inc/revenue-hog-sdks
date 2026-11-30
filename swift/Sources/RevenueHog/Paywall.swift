@@ -126,7 +126,8 @@ extension HogClient {
             entitlement: entitlement,
             environment: storeEnvironment,
             forceVariant: forceVariant,
-            installId: storage.installId
+            installId: storage.installId,
+            platform: device.platform
         )
         if let response = await fetchPaywall(payload) {
             let paywall = Paywall(
@@ -175,6 +176,7 @@ extension HogClient {
             bundleId: device.bundleId,
             experimentId: experimentId,
             installId: storage.installId,
+            platform: device.platform,
             renderedSkus: Array(rendered.prefix(50))
         )
         guard let body = try? Payloads.encoder.encode(payload) else { return }

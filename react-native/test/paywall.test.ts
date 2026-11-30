@@ -197,6 +197,30 @@ describe('paywall', () => {
     expect(paywallRequests(transport)[0].body.environment).toBe('Sandbox');
   });
 
+  it('declares the platform on the fetch and the impression', async () => {
+    for (const platform of ['ios', 'android'] as const) {
+      const transport = mockFetch([{ status: 200, json: EXPERIMENT_JSON }, 200]);
+      const client = new HogClient(
+        {
+          baseUrl: 'https://example.test',
+          logLevel: 'silent',
+          storage: memoryStorage(),
+          fetch: transport.fetch,
+        },
+        { device: { platform, bundleId: 'com.example.app' }, backoffMs: () => 0 }
+      );
+
+      const paywall = await client.paywall('pro', []);
+      await client.paywallShown(paywall, ['pro_annual']);
+
+      expect(paywallRequests(transport)[0].body.platform).toBe(platform);
+      const impression = transport.requests.find((r) =>
+        r.url.endsWith('/api/sdk/v1/paywall/impression')
+      );
+      expect(impression?.body.platform).toBe(platform);
+    }
+  });
+
   it('paywallShown posts the impression only under an experiment', async () => {
     const transport = mockFetch([{ status: 200, json: EXPERIMENT_JSON }, 200]);
     const { client } = makeClient(transport);

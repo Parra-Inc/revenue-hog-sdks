@@ -40,6 +40,9 @@ internal object Payloads {
             .put("bundleId", bundleId)
             .put("installId", installId)
             .put("entitlement", entitlement)
+            // Tells the server to resolve the Google Play app, not an App
+            // Store app that shares the package name.
+            .put("platform", "android")
         forceVariant?.let { json.put("forceVariant", it) }
         return json
     }
@@ -53,6 +56,7 @@ internal object Payloads {
         .put("bundleId", bundleId)
         .put("installId", installId)
         .put("experimentId", experimentId)
+        .put("platform", "android")
         .put("renderedSkus", org.json.JSONArray(renderedSkus.take(50)))
 
     fun identify(

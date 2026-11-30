@@ -31,6 +31,7 @@ final class PaywallTests: XCTestCase {
         XCTAssertEqual(installId?.isEmpty, false)
         let anonId = request?.json["appUserId"] as? String
         XCTAssertTrue(anonId?.hasPrefix("$anon_") == true)
+        XCTAssertEqual(request?.json["platform"] as? String, "ios")
     }
 
     func testInstallIdIsAUUIDMatchingThePaywallRequest() async {
@@ -184,6 +185,7 @@ final class PaywallTests: XCTestCase {
         }
         XCTAssertEqual(impressions.count, 1)
         XCTAssertEqual(impressions.first?.json["experimentId"] as? String, "exp_1")
+        XCTAssertEqual(impressions.first?.json["platform"] as? String, "ios")
         XCTAssertEqual(
             impressions.first?.json["renderedSkus"] as? [String],
             ["pro_annual", "pro_monthly"]

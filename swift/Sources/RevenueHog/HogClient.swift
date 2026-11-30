@@ -187,7 +187,12 @@ actor HogClient {
         storage.userId = trimmed
         var payload = identifyPayload(attributes: attributes)
         payload.anonymousAppUserId = anonymousId
-        await send("/api/sdk/v1/identify", payload)
+        // Events tracked before login, and anything still queued, must reach
+        // the server before this identify does: the merge moves what the
+        // anonymous user has at that moment, and anything later would land on
+        // a new anonymous user nothing merges.
+        await flushEvents()
+        await sendBehindQueue("/api/sdk/v1/identify", payload)
         await reattributeSentTransactions(to: trimmed)
         await flush()
     }
@@ -416,6 +421,21 @@ actor HogClient {
         } else {
             enqueue(path, body)
         }
+    }
+
+    /// Like `send`, but never ahead of the queue: with a backlog that will not
+    /// drain right now, the request joins the end of it.
+    func sendBehindQueue(_ path: String, _ payload: some Encodable) async {
+        await flush()
+        guard queue.load().isEmpty else {
+            guard let body = try? Payloads.encoder.encode(payload) else {
+                log.error("failed to encode payload for \(path)")
+                return
+            }
+            enqueue(path, body)
+            return
+        }
+        await send(path, payload)
     }
 
     /// Keeps a request that could not be delivered for the next flush.

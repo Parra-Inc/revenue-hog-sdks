@@ -62,7 +62,12 @@ internal class HogClient(
         store.put(KEY_USER_ID, trimmed)
         val payload = Payloads.identify(trimmed, device, attributes)
         anonymousId?.let { payload.put("anonymousAppUserId", it) }
-        send(Payloads.IDENTIFY_PATH, payload)
+        // Events tracked before login, and anything still queued, must reach
+        // the server before this identify does: the merge moves what the
+        // anonymous user has at that moment, and anything later would land on
+        // a new anonymous user nothing merges.
+        flushEvents()
+        sendBehindQueue(Payloads.IDENTIFY_PATH, payload)
         reattributeSentTransactions(trimmed)
         flushQueue()
     }
@@ -563,6 +568,19 @@ internal class HogClient(
         } else {
             enqueue(path, body)
         }
+    }
+
+    /**
+     * Like [send], but never ahead of the queue: with a backlog that will not
+     * drain right now, the request joins the end of it.
+     */
+    private fun sendBehindQueue(path: String, payload: JSONObject) {
+        flushQueue()
+        if (queue.load().isNotEmpty()) {
+            enqueue(path, payload.toString())
+            return
+        }
+        send(path, payload)
     }
 
     /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */

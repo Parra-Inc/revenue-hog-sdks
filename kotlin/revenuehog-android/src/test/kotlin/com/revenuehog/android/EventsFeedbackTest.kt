@@ -127,6 +127,38 @@ class EventsFeedbackTest {
     }
 
     @Test
+    fun `identify sends pre-login events first`() {
+        val transport = FakeTransport()
+        val client = TestSupport.makeClient(transport)
+
+        client.track("onboarding_step", mapOf("step" to "welcome"))
+        client.identify("user_42")
+
+        val paths = transport.requests.map { java.net.URI(it.url).path }
+        assertEquals(listOf("/api/sdk/v1/events", "/api/sdk/v1/identify"), paths.take(2))
+        val first = transport.requests[0].json.getJSONArray("events").getJSONObject(0)
+        assertTrue(first.getString("appUserId").startsWith("\$anon_"))
+    }
+
+    @Test
+    fun `identify waits behind a queue that will not drain`() {
+        val store = MemoryStore()
+        val net = TestSupport.NETWORK_ERROR
+        // events: queued; identify's flush and the one after re-attribution fail
+        val transport = FakeTransport(net, net, net, net, net)
+        val client = TestSupport.makeClient(transport, store)
+
+        client.track("tap")
+        client.identify("user_42")
+
+        assertEquals(
+            listOf("/api/sdk/v1/events", "/api/sdk/v1/identify"),
+            RequestQueue(store).load().map { it.path },
+        )
+        assertTrue(transport.at("/identify").isEmpty())
+    }
+
+    @Test
     fun `offline feedback is queued then delivered`() {
         val store = MemoryStore()
         val net = TestSupport.NETWORK_ERROR

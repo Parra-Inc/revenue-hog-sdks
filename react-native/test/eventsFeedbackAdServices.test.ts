@@ -27,6 +27,38 @@ describe('track', () => {
     expect(events[1]).not.toHaveProperty('properties');
   });
 
+  it('identify sends pre-login events first', async () => {
+    const transport = mockFetch();
+    const { client } = makeClient(transport);
+
+    await client.track('onboarding_step', { step: 'welcome' });
+    await client.identify('user_42');
+
+    const paths = transport.requests.map((r) => new URL(r.url).pathname);
+    expect(paths.slice(0, 2)).toEqual(['/api/sdk/v1/events', '/api/sdk/v1/identify']);
+    const events = transport.requests[0]?.body.events as Record<string, unknown>[];
+    expect(String(events[0]?.appUserId)).toMatch(/^\$anon_/);
+  });
+
+  it('identify waits behind a queue that will not drain', async () => {
+    const storage = memoryStorage();
+    const transport = mockFetch([
+      'network-error', 'network-error', 'network-error', // events: queued
+      'network-error', // identify's flush: the queue stays
+      'network-error', // the flush after re-attribution
+    ]);
+    const { client } = makeClient(transport, {}, storage);
+
+    await client.track('tap');
+    await client.identify('user_42');
+
+    expect((await new PersistentQueue(storage).load()).map((p) => p.path)).toEqual([
+      '/api/sdk/v1/events',
+      '/api/sdk/v1/identify',
+    ]);
+    expect(transport.requests.filter(at('/identify'))).toHaveLength(0);
+  });
+
   it('drops invalid names', async () => {
     for (const bad of ['', 'Signup', '1st', 'rh_x', 'a-b', 'a'.repeat(49)]) {
       expect(validEventName(bad)).toBeNull();

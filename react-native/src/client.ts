@@ -178,7 +178,12 @@ export class HogClient {
       await this.storage.setItem('rh_user_id', trimmed);
       const payload = await this.identifyPayload(attributes);
       if (anonymousId) payload.anonymousAppUserId = anonymousId;
-      await this.send(IDENTIFY_PATH, payload);
+      // Events tracked before login, and anything still queued, must reach
+      // the server before this identify does: the merge moves what the
+      // anonymous user has at that moment, and anything later would land on
+      // a new anonymous user nothing merges.
+      await this.flushEvents();
+      await this.sendBehindQueue(IDENTIFY_PATH, payload);
       await this.reattributeSentTransactions(trimmed);
       await this.flushQueue();
     });
@@ -835,6 +840,19 @@ export class HogClient {
     } else {
       await this.enqueue(path, body);
     }
+  }
+
+  /**
+   * Like `send`, but never ahead of the queue: with a backlog that will not
+   * drain right now, the request joins the end of it.
+   */
+  private async sendBehindQueue(path: string, payload: unknown): Promise<void> {
+    await this.flushQueue();
+    if ((await this.queue.load()).length > 0) {
+      await this.enqueue(path, JSON.stringify(payload));
+      return;
+    }
+    await this.send(path, payload);
   }
 
   /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */

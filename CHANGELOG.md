@@ -10,6 +10,11 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   server only looked for App Store apps, so an Android app on Google Play
   always got the compiled-in fallback, and one sharing its package name with
   an iOS app was put into that app's experiments.
+- All SDKs: `identify` sends events tracked before login first, and waits
+  behind any queued requests that cannot be delivered yet. The server
+  merges the anonymous user when identify lands, so events that arrived
+  after it were stored on a new anonymous user nothing merged, splitting
+  onboarding funnels at sign-up.
 - React Native and Kotlin get the offline queue fixes Swift had:
   - A full queue drops a new event batch rather than an older request, and
     a request that needs room evicts the oldest event batch first, so a

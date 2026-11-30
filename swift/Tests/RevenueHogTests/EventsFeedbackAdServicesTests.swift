@@ -78,6 +78,40 @@ final class EventsFeedbackAdServicesTests: XCTestCase {
         XCTAssertEqual(sizes, [50, 50, 20])
     }
 
+    /// The server merges the anonymous user at identify; events that land
+    /// after it would make a new anonymous user nothing merges.
+    func testIdentifySendsPreLoginEventsFirst() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, queueDirectory: directory)
+
+        await client.track("onboarding_step", properties: ["step": "welcome"])
+        await client.identify(userId: "user_42")
+
+        let paths = transport.recorded.map(\.url.path)
+        XCTAssertEqual(paths.firstIndex(of: "/api/sdk/v1/events"), 0)
+        XCTAssertEqual(paths.firstIndex(of: "/api/sdk/v1/identify"), 1)
+        let events = transport.recorded[0].json["events"] as? [[String: Any]] ?? []
+        XCTAssertTrue((events.first?["appUserId"] as? String)?.hasPrefix("$anon_") == true)
+    }
+
+    func testIdentifyWaitsBehindAQueueThatWillNotDrain() async {
+        let transport = MockTransport(script: [
+            .networkError, .networkError, .networkError, // events: queued
+            .networkError, // identify's flush: the queue stays
+            .networkError, // the flush after re-attribution
+        ])
+        let client = TestSupport.makeClient(transport: transport, queueDirectory: directory)
+
+        await client.track("tap", properties: nil)
+        await client.identify(userId: "user_42")
+
+        XCTAssertEqual(
+            DiskQueue(directory: directory).load().map(\.path),
+            ["/api/sdk/v1/events", "/api/sdk/v1/identify"]
+        )
+        XCTAssertTrue(requests(transport, "/api/sdk/v1/identify").isEmpty)
+    }
+
     func testOfflineEventBatchIsQueuedAndReplayed() async {
         let transport = MockTransport(script: [.networkError, .networkError, .networkError])
         let client = TestSupport.makeClient(transport: transport, queueDirectory: directory)

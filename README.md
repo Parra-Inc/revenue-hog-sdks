@@ -1,56 +1,70 @@
-# revenuehog sdks
+# RevenueHog SDKs
 
-Client SDKs for [RevenueHog](https://revenuehog.dev) — know the second you
-get paid. RevenueHog watches your App Store revenue server-side and turns it
-into a live feed, metrics, customer profiles, and push alerts.
+Client SDKs for [RevenueHog](https://revenuehog.dev) in Swift, React Native
+and Kotlin.
 
-## You don't need an SDK
+RevenueHog reads revenue from the stores themselves: your App Store Connect
+key, your Google Play service account or your Stripe connection. The live
+feed, MRR and churn metrics, customers and push alerts all work from that,
+so you can start without touching your app. The SDKs add what a store cannot
+tell a server: who your users are, and what your paywall shows them.
 
-Read this part first. **RevenueHog works fully without any SDK installed.**
-Drop your App Store Connect `.p8` key in the dashboard and the server does
-all the work: transaction backfill via the App Store Server API, real-time
-server-to-server notifications, the live feed, MRR/churn metrics, and push
-alerts. No code changes, no release, no SDK.
+## What the SDKs add
 
-These SDKs are **optional add-ons** that unlock *user-level attribution*:
+- **Your user IDs on purchases.** Without an SDK a customer is a handle
+  derived from the store transaction, like `customer_8f3c`. With one, each
+  purchase is linked to the user ID your app already uses.
+- **Device details and custom attributes.** OS version, device model and
+  locale on every customer profile, plus any flat key and value pairs you
+  set (`plan`, `cohort`).
+- **Paywall products from the dashboard.** Change which products a paywall
+  offers and in what order, or A/B test them, without an app update.
+- **A churn survey.** Ask a leaving subscriber why, with options you edit in
+  the dashboard.
+- **Funnel events and in-app feedback.** `track` records onboarding and
+  trial milestones. `sendFeedback` sends bug reports and ideas with device
+  context attached.
+- **Apple Ads attribution.** On iOS the SDK sends the AdServices token once
+  per install, so RevenueHog can tie an install to its campaign.
+- **Every user, not only payers.** One open ping per device per day makes
+  each person who opens the app a customer in the dashboard.
 
-- know **which of your app users** a purchase belongs to (instead of an
-  anonymized `customer_8f3c` derived from the transaction)
-- device context on customer profiles — OS version, device model, locale
-- custom attributes (`plan`, `cohort`, whatever you like)
-
-Nothing more. No IDFA, no fingerprinting, no receipt uploads, no revenue
-logic in the client. If an SDK is offline or absent, your revenue data is
-untouched — you just see anonymized customers.
+Revenue numbers never depend on the SDK. If it is offline or missing, your
+revenue data is unaffected and customers stay anonymous. The SDKs do not
+read the IDFA or the Android advertising ID, and they do no fingerprinting.
 
 ## The SDKs
 
-| | Package | Platform | Purchases | Size |
+| | Package | Platform | Install | Purchases |
 |---|---|---|---|---|
-| [`swift/`](swift/) | `RevenueHog` (SwiftPM) | iOS 15+ (tvOS, watchOS, macOS too) | automatic via StoreKit 2 | ~500 LOC, zero deps |
-| [`react-native/`](react-native/) | `@revenuehog/react-native` (npm) | React Native / Expo (pure JS, Expo Go OK) | auto via `react-native-iap` when installed, or one manual call | ~500 LOC, zero deps |
-| [`kotlin/`](kotlin/) | `com.revenuehog:revenuehog-android` (Maven) | Android, minSdk 24 | identity parity today; Play mapping stored for future Play ingestion | ~500 LOC, zero deps |
+| [`swift/`](swift/) | `RevenueHog` | iOS 15+, macOS 12+, tvOS 15+, watchOS 8+ | Swift Package Manager, from this repo's URL | Automatic through StoreKit 2 |
+| [`react-native/`](react-native/) | `@revenuehog/react-native` | React Native and Expo (pure JS, works in Expo Go) | npm | Automatic through `react-native-iap` when installed, or one manual call |
+| [`kotlin/`](kotlin/) | `com.revenuehog:revenuehog-android` | Android, minSdk 24 | Local Maven publish (not on Maven Central yet) | Play Billing listener wrapper, or one manual call |
 
-Shared behavior, all three:
+All three have zero runtime dependencies and share one version number.
 
-- **one required line** at app launch — everything else is optional (no
-  API key: iOS proves itself with App Attest, see below)
-- persisted anonymous id, so purchases attribute before login;
-  `identify(userId)` re-attributes them afterward
-- offline/rate-limit safe: exponential backoff (max 3), then a persistent
-  queue that flushes later. Identify and attribute are idempotent; events
-  and feedback are not, so one whose response was lost is stored twice
-- never crashes the host app: every failure is swallowed into a debug log
+What they have in common:
 
-## Quickstart — the one line
+- **One required line** at app launch. Everything else is optional.
+- **No API key.** iOS proves which app is calling with App Attest. See
+  [No API key](#no-api-key).
+- **Anonymous first.** A persisted anonymous ID means purchases attribute
+  before login, and `identify(userId)` moves them to the real user.
+- **Safe offline.** A failed request retries with exponential backoff, at
+  most 3 attempts, then waits in a persistent queue that flushes later.
+  Identify and attribute are idempotent. Events and feedback are not, so
+  one whose response was lost is stored twice.
+- **Never crashes the host app.** Every failure ends up in a debug log.
 
-**Swift** (App init / `didFinishLaunching`):
+## Quickstart
+
+**Swift** (app `init` or `didFinishLaunching`):
 
 ```swift
 RevenueHog.configure()
 ```
 
-**React Native** (top of your root component/layout):
+**React Native** (top of your root component or layout):
 
 ```ts
 RevenueHog.configure();
@@ -62,28 +76,35 @@ RevenueHog.configure();
 RevenueHog.configure(this)
 ```
 
-Then, when a user logs in (same call everywhere, spelled natively):
+Then, when a user logs in. The call is the same everywhere, spelled the
+platform's way:
 
 ```
 identify("user_42")
 ```
 
-There is no API key. On iOS the SDK enrolls each install with App Attest:
-Apple vouches that the caller is your genuine app, RevenueHog matches it to
-your account through the App Store Connect data it already has, and issues
-the device a private token. Add the App Attest capability to your app target
-and that's it. Calls without attestation (simulator, React Native and
-Android today) still work and are labeled unverified in the dashboard.
-Self-hosting or developing locally? Every SDK takes a base-URL override in
+## No API key
+
+There is no key to copy, ship in your binary or rotate. On iOS the SDK
+enrolls each install with App Attest: Apple vouches that the caller is your
+genuine app, RevenueHog matches it to your account through the App Store
+Connect data it already has, and the device gets a private token. Add the
+App Attest capability to your app target and you are done.
+
+Calls without attestation (the simulator, and React Native and Android
+today) still work. RevenueHog matches them to your app by bundle ID or
+package name and labels the data unverified in the dashboard.
+
+Self-hosting or developing locally? Every SDK takes a base URL override in
 its configure options.
 
 ## Server-driven paywall SKUs
 
-The RevenueHog dashboard can decide WHICH products your paywall offers (and
-A/B test the offer set) without an app update. Your app keeps its paywall
-UI; the SDK answers with an ordered SKU list and can never come back empty:
-fresh cache, then a short network fetch, then stale cache, then the
-compiled-in fallback you pass at the call site.
+The RevenueHog dashboard can decide which products your paywall offers, and
+A/B test the offer set, without an app update. Your app keeps its paywall
+UI. The SDK answers with an ordered SKU list and never comes back empty: it
+tries a fresh cache, then a short network fetch, then a stale cache, then
+the compiled-in fallback you pass at the call site.
 
 **Swift**:
 
@@ -91,7 +112,7 @@ compiled-in fallback you pass at the call site.
 let paywall = await RevenueHog.paywall(
     for: "pro", fallback: ["com.example.pro.annual", "com.example.pro.monthly"]
 )
-let products = try await paywall.products() // loaded AND re-sorted to menu order
+let products = try await paywall.products() // loaded and sorted to menu order
 // … render …
 RevenueHog.paywallShown(paywall, rendered: products.map(\.id))
 ```
@@ -104,7 +125,8 @@ const paywall = await RevenueHog.paywall('pro', ['com.example.pro.annual']);
 await RevenueHog.paywallShown(paywall, renderedProductIds);
 ```
 
-**Android** (callback runs on the SDK thread; hop to main before rendering):
+**Android** (the callback runs on the SDK thread, so hop to main before
+rendering):
 
 ```kotlin
 RevenueHog.paywall("pro", listOf("com.example.pro.annual")) { paywall ->
@@ -113,54 +135,63 @@ RevenueHog.paywall("pro", listOf("com.example.pro.annual")) { paywall ->
 }
 ```
 
-Rules that are the contract, not suggestions: render in the returned order
-(StoreKit's `Product.products(for:)` comes back unordered and the order is
-part of what gets tested); call `paywallShown` when the paywall actually
-appears, after product loading, so experiments count real exposures; keep
-attributing purchases — attribution is what makes an experiment measurable.
-The cache invalidates itself on `identify`/`reset`. QA can preview a variant
-with the `forceVariant` option (honored only for non-production traffic,
-never recorded).
+Three rules make an experiment measurable:
+
+1. Render in the returned order. StoreKit's `Product.products(for:)` comes
+   back unordered, and the order is part of what gets tested.
+2. Call `paywallShown` when the paywall is on screen, after products load,
+   so experiments count real exposures.
+3. Keep attributing purchases. Attribution is how a purchase is credited to
+   a variant.
+
+The cache clears itself on `identify` and `reset`. QA can preview a variant
+with the `forceVariant` option. The server honors it only for traffic that
+is not production, and never records it.
 
 ## Churn survey and customer opens
 
 `presentChurnSurvey` asks a leaving subscriber why, with options you
-configure in the dashboard: shuffled, "Other" last, the shown order
-recorded, at most once per user per 90 days, with the dashboard's sample
-rate. It also shows automatically on the first launch after auto-renew
-turns off (iOS reads StoreKit renewal info itself; Android and React Native
-take the store's purchases or renewal state from the app).
+configure in the dashboard. Options are shuffled, "Other" stays last, and
+the order shown is recorded. A user sees it at most once per 90 days, and
+the dashboard's sample rate applies. It also shows on its own on the first
+launch after auto-renew turns off. iOS reads StoreKit renewal info itself.
+Android and React Native take the store's purchases or renewal state from
+the app.
 
 `configure()` also sends one open ping per device per UTC day, so everyone
 who opens the app counts as a customer, not only subscribers. The first
-`identify` carries the anonymous id so the server merges that customer into
+`identify` carries the anonymous ID so the server merges that customer into
 the real user.
 
 ## Feature parity
 
 | Feature | Swift | React Native | Kotlin |
 |---|---|---|---|
-| `configure` (one line) | yes | yes | yes |
-| `identify`, `setAttributes`, `reset` | yes | yes | yes |
-| `attributePurchase` | yes (`jws` optional) | yes (`jws` optional) | yes (Play token) |
+| `configure` (one line) | Yes | Yes | Yes |
+| `identify`, `setAttributes`, `reset` | Yes | Yes | Yes |
+| `attributePurchase` | Yes (`jws` optional) | Yes (`jws` optional) | Yes (Play token) |
 | Automatic purchase attribution | StoreKit 2 listener | `react-native-iap` hook | `billingListener` wrapper |
-| `flush` | yes (`async`) | yes (`Promise`) | yes |
-| `paywall`, `paywallShown` | yes | yes | yes (callback) |
-| `presentChurnSurvey` | yes | yes | yes |
-| Auto-renew-off survey trigger | automatic (StoreKit renewal info) | automatic on Android; `autoRenewChanged` on iOS | `checkPurchasesForChurn` / `autoRenewChanged` |
-| Daily open ping | automatic | automatic | automatic |
-| `track` (events) | yes | yes | yes |
-| `sendFeedback` | yes (`async`) | yes (`Promise`) | yes (callback) |
-| Apple Ads AdServices token | automatic, once per install | `sendAdServicesToken(token)` (app supplies token) | not applicable |
-| App Attest device auth | yes | no (unattested) | no (unattested) |
+| `flush` | Yes (`async`) | Yes (`Promise`) | Yes |
+| `paywall`, `paywallShown` | Yes | Yes | Yes (callback) |
+| `presentChurnSurvey` | Yes | Yes | Yes |
+| Auto-renew-off survey trigger | Automatic (StoreKit renewal info) | Automatic on Android, `autoRenewChanged` on iOS | `checkPurchasesForChurn` or `autoRenewChanged` |
+| Daily open ping | Automatic | Automatic | Automatic |
+| `track` (events) | Yes | Yes | Yes |
+| `sendFeedback` | Yes (`async`) | Yes (`Promise`) | Yes (callback) |
+| Apple Ads AdServices token | Automatic, once per install | `sendAdServicesToken(token)` (the app supplies the token) | Not applicable |
+| App Attest device auth | Yes | No (unattested) | No (unattested) |
 
-Platform-justified differences: Swift reads StoreKit renewal info, so it
-needs no `autoRenewChanged`; React Native has no StoreKit access and takes
-renewal state from the app. AdServices is Apple-only, and a pure JS package
-cannot call `AAAttribution`, so React Native takes the token from the app
-and Kotlin has no equivalent. React Native exposes `churnSurveyPresenter`,
-`<ChurnSurveyHost />` and `churnSurveyLabels` because it has no built-in
-native UI; Swift and Kotlin ship native survey UI. Only iOS can attest.
+Why the platforms differ:
+
+- Swift reads StoreKit renewal info, so it needs no `autoRenewChanged`.
+  React Native has no StoreKit access and takes renewal state from the app.
+- AdServices is Apple-only, and a pure JS package cannot call
+  `AAAttribution`. React Native takes the token from the app, and Kotlin has
+  no equivalent.
+- React Native exports `churnSurveyPresenter`, `<ChurnSurveyHost />` and
+  `churnSurveyLabels` because it has no native UI of its own. Swift and
+  Kotlin ship native survey UI.
+- Only iOS can attest today.
 
 ## API contract
 
@@ -185,33 +216,42 @@ POST /api/sdk/v1/adservices { bundleId, platform, installId, token, environment,
 Authorization: Bearer dt_…          (enrolled iOS; omitted when unattested)
 ```
 
-Identify and attribute are idempotent. Events and feedback are not: the
-server keeps no id for them, so one whose response was lost is stored
-twice. `401` =
-bad device token (re-enroll once), `429` = rate limited (backoff + queue).
-On iOS, `jws` carries the StoreKit 2 signed transaction so the purchase
-link verifies even unattested.
-`installId` is a per-install UUID the SDK mints and persists (iOS: a
-non-synchronizable Keychain item that survives reinstalls) so experiment
-assignment sticks to the device; an empty `skus` answer means "render your
-compiled-in fallback". On iOS the SDK also sends StoreKit's AppTransaction
-environment so TestFlight traffic is visible in experiment results.
+Notes on the contract:
+
+- Identify and attribute are idempotent. Events and feedback are not: the
+  server keeps no ID for them, so one whose response was lost is stored
+  twice.
+- `401` means a bad device token, and the SDK re-enrolls once. `429` means
+  rate limited, and the SDK backs off and queues.
+- On iOS, `jws` carries the StoreKit 2 signed transaction, so the purchase
+  link verifies even from an unattested session.
+- `installId` is a per-install UUID the SDK creates and persists, so
+  experiment assignment sticks to the device. On iOS it is a Keychain item
+  that does not sync and survives reinstalls.
+- An empty `skus` answer means "render your compiled-in fallback".
+- On iOS the SDK also sends StoreKit's AppTransaction environment, so
+  TestFlight traffic is visible in experiment results.
 
 ## Repo layout
 
 ```
-swift/           Swift Package "RevenueHog"      — swift test (run at repo root; Package.swift lives there so the repo URL is SPM-installable)
-react-native/    @revenuehog/react-native        — npm test && npm run build
-kotlin/          com.revenuehog:revenuehog-android — ./gradlew test
+swift/           Swift package "RevenueHog"          swift test (at the repo root)
+react-native/    @revenuehog/react-native            npm test && npm run build
+kotlin/          com.revenuehog:revenuehog-android   ./gradlew test
 ```
 
-Each directory has its own README with install, full API reference, a
-"when do I need this?" table, and troubleshooting.
+`Package.swift` lives at the repo root so the repo URL installs with Swift
+Package Manager.
+
+Each directory has its own README with install steps, the full API
+reference, a table of what works with and without the SDK, and
+troubleshooting. Longer guides are at
+[docs.revenuehog.dev/sdks](https://docs.revenuehog.dev/sdks).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). Short version: zero runtime deps,
-never crash the host, keep it under ~500 lines, bring tests.
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: zero runtime
+dependencies, never crash the host app, keep it small, bring tests.
 
 ## License
 

@@ -24,11 +24,11 @@ import java.util.concurrent.Executors
  * resulting identity data unverified until attestation support (Play
  * Integrity) lands.
  *
- * Note: RevenueHog's revenue tracking works entirely server-side without
- * this SDK (Apple App Store ingestion today). The Android SDK exists for
- * identity parity across platforms and future Play support — [identify] and
- * [setAttributes] enrich customer profiles now; [attributePurchase] stores
- * the purchase→user mapping server-side for when Play ingestion ships.
+ * RevenueHog reads Google Play revenue server-side, so revenue tracking
+ * never depends on this SDK. The SDK adds what the store cannot tell a
+ * server: [identify] and [setAttributes] put your user IDs and attributes
+ * on customer profiles, and [attributePurchase] links each Play purchase
+ * to the current user.
  */
 object RevenueHog {
     @Volatile
@@ -90,8 +90,8 @@ object RevenueHog {
 
     /**
      * Links a purchase to the current user. Pass the Play Billing
-     * `purchaseToken`. Apple ingestion is live today; Play mappings are
-     * stored server-side and light up when Play ingestion ships.
+     * `purchaseToken`, which every Play event for the subscription carries,
+     * so the purchase joins its Google Play customer in RevenueHog.
      */
     @JvmStatic
     @JvmOverloads

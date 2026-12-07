@@ -1,25 +1,26 @@
 # Contributing
 
-Thanks for helping make the hog fatter.
+Thanks for helping. These SDKs ship inside other people's apps, which is
+where the rules below come from.
 
 ## Ground rules
 
 - **Zero runtime dependencies.** Every SDK in this repo ships with no
-  third-party runtime deps. PRs that add one will be closed. Optional
-  integrations (e.g. `react-native-iap`, Play Billing) must be detected
+  third-party runtime dependencies, and a PR that adds one will be closed.
+  Optional integrations (`react-native-iap`, Play Billing) are detected
   lazily and wrapped in try/catch.
 - **Never crash the host app.** All SDK errors are swallowed into the debug
-  log. If your change can throw across the public API boundary, it's a bug.
-- **Small.** Each SDK core stays under ~500 lines (~800 for the Swift
-  package, which carries App Attest enrollment). Fight for every line.
-- **Tests required.** Queue behavior, payload encoding, and retry/backoff
-  paths must be covered with a mocked transport.
+  log. If your change can throw across the public API boundary, it is a bug.
+- **Small.** Use the platform's own APIs, and add code only when a feature
+  needs it. Every line here ends up in someone else's binary.
+- **Tests required.** Cover queue behavior, payload encoding and the retry
+  and backoff paths with a mocked transport.
 
 ## Workflow
 
 1. Fork, branch from `main`.
 2. Make your change in exactly one SDK directory (`swift/`, `react-native/`,
-   `kotlin/`) unless it's a cross-cutting contract change.
+   `kotlin/`) unless it changes the shared contract.
 3. Run the relevant test suite:
    - `swift test` (repo root; the manifest points into swift/)
    - `cd react-native && npm test && npm run build`
@@ -30,5 +31,5 @@ Thanks for helping make the hog fatter.
 ## API contract
 
 The SDKs speak to the endpoints listed under "API contract" in the README.
-Contract changes must land in the backend first and stay backward
-compatible — SDKs in the wild update slowly.
+Contract changes land in the backend first and stay backward compatible,
+because SDKs already in shipped apps update slowly.

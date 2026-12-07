@@ -49,7 +49,7 @@ publishing {
             afterEvaluate { from(components["release"]) }
             pom {
                 name.set("RevenueHog Android SDK")
-                description.set("Optional user-level attribution for RevenueHog. RevenueHog works without any SDK.")
+                description.set("RevenueHog SDK for Android: purchases linked to your user IDs, paywall products from the dashboard, churn surveys and funnel events.")
                 url.set("https://github.com/Parra-Inc/revenue-hog-sdks")
                 licenses {
                     license {

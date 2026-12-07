@@ -1,14 +1,22 @@
 # RevenueHog Swift SDK
 
-User-level purchase attribution for [RevenueHog](https://revenuehog.dev), as a
-Swift Package. iOS 15+, StoreKit 2, zero dependencies, ~800 lines.
+The Swift package for [RevenueHog](https://revenuehog.dev). iOS 15+,
+macOS 12+, tvOS 15+ and watchOS 8+, StoreKit 2, zero dependencies.
 
-> **You don't need this SDK to use RevenueHog.** Revenue tracking, the live
-> feed, metrics, and push alerts all work server-side from your App Store
-> Connect `.p8` key, with no SDK and no code changes. Install this SDK only
-> when you want *user-level attribution*: knowing which of **your** app users
-> a purchase belongs to, plus device/locale context and custom attributes on
-> customer profiles.
+RevenueHog reads your revenue from App Store Connect, so the live feed,
+metrics and push alerts work before you install anything. This SDK adds what
+Apple cannot tell a server:
+
+- which of your users made each purchase, under the user ID your app
+  already uses
+- OS version, device model, locale and your own attributes on every
+  customer profile
+- paywall products you change or A/B test from the dashboard, without an
+  app update
+- a churn survey, funnel events, in-app feedback and Apple Ads attribution
+
+It takes one line at launch. See
+[With and without the SDK](#with-and-without-the-sdk) for the full split.
 
 ## Install
 
@@ -28,7 +36,7 @@ Then add the **App Attest capability** to your app target
 (Signing & Capabilities → + Capability → App Attest). That's the only
 project setting the SDK needs; see "How auth works" below.
 
-## 60-second quickstart
+## Quickstart
 
 One required line, at launch. No API key:
 
@@ -44,7 +52,7 @@ struct MyApp: App {
 }
 ```
 
-Done. The SDK listens to StoreKit 2 `Transaction.updates` (plus current
+That is the whole setup. The SDK listens to StoreKit 2 `Transaction.updates` (plus current
 entitlements once at launch) and attributes every verified transaction
 automatically. Before anyone logs in, purchases attribute to a persisted
 anonymous id.
@@ -97,13 +105,15 @@ Apple's sandbox automatically, so `production` is always the right value.
 | `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous id. Device enrollment survives. Queued requests and unsent events keep the user they were recorded under and still deliver. |
 | `await RevenueHog.installId` | This install's id (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`. |
 | `await RevenueHog.appAccountToken` | The same id as a `UUID`, for StoreKit's `appAccountToken` purchase option. |
+| `await RevenueHog.paywall(for:fallback:forceVariant:)` | Returns the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. |
+| `RevenueHog.paywallShown(_:rendered:)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
 | `RevenueHog.presentChurnSurvey(productId:)` | Shows the churn survey sheet now and records the answer. Returns `.option(key, additionalInfo:)`, `.other(text, additionalInfo:)`, `.skipped` or `.notShown`. `additionalInfo` is the optional "Tell us more" text, set only when the survey's Allow additional info setting is on. |
 
 ### Options
 
 ```swift
 RevenueHog.configure(options: Options(
-    baseURL: URL(string: "https://hog.internal.example")!, // self-hosted / dev
+    baseURL: URL(string: "https://hog.internal.example")!, // self-hosted or dev
     enableAutoAttribution: true,                            // default
     logLevel: .debug,                                       // default .warn
     enableChurnSurveyAutoTrigger: true,                     // default
@@ -155,6 +165,28 @@ and environment (`production`, `sandbox` or `debug`). The server resolves
 the campaign with Apple later. The token carries no user identifier and
 needs no ATT prompt. Turn it off with `enableAdServicesAttribution: false`.
 
+## Paywall products from the dashboard
+
+Ask RevenueHog which products a paywall should offer, in what order. The
+answer comes from the dashboard, where you can change it or A/B test it
+without an app update:
+
+```swift
+let paywall = await RevenueHog.paywall(
+    for: "pro", fallback: ["com.example.pro.annual", "com.example.pro.monthly"]
+)
+let products = try await paywall.products() // loaded and sorted to menu order
+// … render …
+RevenueHog.paywallShown(paywall, rendered: products.map(\.id))
+```
+
+`paywall` never fails. It tries a fresh cache, then a short network fetch,
+then a stale cache, then your `fallback` list. Render in the returned
+order, and call `paywallShown` once the paywall is on screen so experiments
+count real exposures. `paywall.isFallback` tells you when the compiled-in
+list is showing, and `forceVariant:` previews a named variant in builds
+that are not production.
+
 ## Churn survey
 
 Ask why someone is leaving, with the options you configure in the
@@ -190,14 +222,19 @@ the current app user id, so every person who opens the app is a customer in
 the dashboard, not only subscribers. The first `identify(userId:)` sends the
 anonymous id along so the server merges the two.
 
-## When do I need this?
+## With and without the SDK
 
 | You want | SDK needed? |
 |---|---|
-| Revenue feed, MRR, churn, push alerts | **No**, `.p8` server-side ingestion covers it |
-| Know *which app user* made a purchase | Yes |
-| Device model / OS / locale on customer profiles | Yes |
-| Custom attributes (`plan`, `cohort`, …) | Yes |
+| Revenue feed, MRR, churn, push alerts | No. Your App Store Connect key covers it. |
+| Know which of your users made a purchase | Yes |
+| Device model, OS version and locale on customer profiles | Yes |
+| Custom attributes (`plan`, `cohort`) | Yes |
+| Change or A/B test paywall products without a release | Yes |
+| Churn survey when a subscriber turns off auto-renew | Yes |
+| Funnel events and in-app feedback | Yes |
+| Apple Ads campaign for each install | Yes |
+| Users who never pay counted as customers | Yes |
 
 ## Behavior notes
 
@@ -237,7 +274,7 @@ anonymous id along so the server merges the two.
 - **Customers show as "unverified"**: expected on simulator. On a physical
   device it usually means the App Attest capability is missing from the app
   target; DEBUG builds tell you loudly at launch.
-- **Purchases appear but aren't linked to users**: call
+- **Purchases appear but are not linked to users**: call
   `identify(userId:)` after login; earlier purchases re-attribute
   automatically.
 - **Sandbox purchases**: attribution works in sandbox too; the dashboard

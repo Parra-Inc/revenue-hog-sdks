@@ -100,7 +100,7 @@ export interface PaywallOptions {
 export interface AttributePurchaseInput {
   /**
    * StoreKit `originalTransactionId` (iOS). On Android, pass the Play
-   * purchase token — stored for future Play ingestion.
+   * purchase token, which links the purchase to its Google Play customer.
    */
   originalTransactionId: string;
   productId?: string;

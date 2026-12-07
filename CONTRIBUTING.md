@@ -30,6 +30,7 @@ where the rules below come from.
 
 ## API contract
 
-The SDKs speak to the endpoints listed under "API contract" in the README.
+The SDKs speak to the endpoints in [docs/api-contract.md](docs/api-contract.md).
+Update that file in the same PR as any change to what an SDK sends.
 Contract changes land in the backend first and stay backward compatible,
 because SDKs already in shipped apps update slowly.

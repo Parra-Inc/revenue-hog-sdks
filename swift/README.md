@@ -16,7 +16,8 @@ Apple cannot tell a server:
 - a churn survey, funnel events, in-app feedback and Apple Ads attribution
 
 It takes one line at launch. See
-[With and without the SDK](#with-and-without-the-sdk) for the full split.
+[With and without the SDK](#with-and-without-the-sdk) for the full split,
+and the [other SDKs](../README.md) for React Native and Android.
 
 ## Install
 
@@ -31,6 +32,9 @@ Select the `RevenueHog` product. Or in `Package.swift`:
 ```swift
 .package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.5.3")
 ```
+
+This guide describes `main`. Anything listed under "Unreleased" in the
+[changelog](../CHANGELOG.md) is not in the latest tag yet.
 
 Then add the **App Attest capability** to your app target
 (Signing & Capabilities → + Capability → App Attest). That's the only
@@ -55,7 +59,7 @@ struct MyApp: App {
 That is the whole setup. The SDK listens to StoreKit 2 `Transaction.updates` (plus current
 entitlements once at launch) and attributes every verified transaction
 automatically. Before anyone logs in, purchases attribute to a persisted
-anonymous id.
+anonymous ID.
 
 When you know who the user is:
 
@@ -70,8 +74,8 @@ Everything reported anonymously is re-attributed to `user_42`.
 There is no API key and nothing to copy from a dashboard. On first launch
 the SDK enrolls the device with Apple's
 [App Attest](https://developer.apple.com/documentation/devicecheck) service:
-Apple signs a statement that this is the genuine app with your bundle id
-built by your team, the RevenueHog server verifies it and maps the bundle id
+Apple signs a statement that this is the genuine app with your bundle ID
+built by your team, the RevenueHog server verifies it and maps the bundle ID
 to your org (which it already knows from your App Store Connect key), and
 the SDK receives an opaque device token. Every request after that carries
 the token. It lives in the Keychain, is scoped to one (org, app, device),
@@ -81,33 +85,41 @@ When App Attest is unavailable (simulator, unsupported hardware, enrollment
 not finished yet) the SDK still sends data, marked unattested. The server
 accepts it but labels it **unverified** in the dashboard and quarantines it
 from trusted writes. Attribution calls also carry the Apple-signed StoreKit
-transaction (JWS), which the server verifies independently, so the purchase
-link itself is trusted even from an unattested session.
+transaction (JWS) when the SDK reports the purchase itself, which the server
+verifies independently, so the purchase link is trusted even from an
+unattested session. A manual `attributePurchase` call is trusted the same
+way only when you pass `jws`.
+
+App Attest needs iOS 14, macOS 11, tvOS 15 or watchOS 9. On watchOS 8 the
+SDK always runs unattested. If the server does not know your bundle ID yet,
+the SDK waits 24 hours before it tries to enroll again, so a device can
+stay unverified for a day after you connect your App Store Connect key.
 
 **Requirement:** the app target must have the App Attest capability
 (the `com.apple.developer.devicecheck.appattest-environment` entitlement).
-The SDK checks its own binary at `configure()` on physical devices: DEBUG
-builds hit an assertion with instructions if the entitlement is missing;
-release builds log once and run unattested. Dev-signed builds attest against
+The SDK checks its own binary at `configure()` everywhere but the
+simulator. If the entitlement is missing, a DEBUG build stops on an
+assertion with instructions, and a release build logs once and runs
+unattested. Dev-signed builds attest against
 Apple's sandbox automatically, so `production` is always the right value.
 
 ## API reference
 
 | Call | What it does |
 |---|---|
-| `RevenueHog.configure(options:)` | Sets up the SDK and enrolls the device. Call once at launch. Starts the StoreKit 2 listener unless `options.enableAutoAttribution` is `false`. |
-| `RevenueHog.identify(userId:)` | Links the anonymous id (and everything reported under it) to your user id. |
+| `RevenueHog.configure(options:)` | Sets up the SDK and enrolls the device. Call at launch. Calling it again reconfigures. Starts the StoreKit 2 listener unless `options.enableAutoAttribution` is `false`. |
+| `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
 | `RevenueHog.setAttributes(_:)` | Attaches a flat `[String: String]` map to the user's profile (plan, cohort, …). |
 | `RevenueHog.attributePurchase(originalTransactionId:productId:jws:)` | Manual attribution. Only needed when auto-attribution is off. `jws` is the StoreKit 2 signed transaction, verified server-side. |
-| `RevenueHog.track(_:properties:)` | Records a funnel milestone (snake_case name, flat `[String: PropertyValue]` properties). Buffered on disk, sent in batches of up to 50. |
-| `await RevenueHog.sendFeedback(kind:message:rating:data:metadata:)` | Sends in-app feedback (`.bug`, `.idea`, `.question`, `.praise`) with device context. Returns `.sent(id:)`, `.queued` (offline, delivered later) or `.rejected(reason:)`. Never throws. |
+| `RevenueHog.track(_:properties:)` | Records a funnel milestone (snake_case name, flat `[String: PropertyValue]` properties). Buffered across launches, sent in batches of up to 50. |
+| `await RevenueHog.sendFeedback(kind:message:rating:data:metadata:)` | Sends in-app feedback (`.bug`, `.idea`, `.question`, `.praise`) with device context. Returns `.sent(id:)`, `.queued` (offline or rate limited, delivered later) or `.rejected(reason:)` (invalid input, refused by the server, or could not be saved). Never throws. |
 | `await RevenueHog.flush()` | Sends buffered events and retries the offline queue now. |
-| `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous id. Device enrollment survives. Queued requests and unsent events keep the user they were recorded under and still deliver. |
-| `await RevenueHog.installId` | This install's id (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`. |
-| `await RevenueHog.appAccountToken` | The same id as a `UUID`, for StoreKit's `appAccountToken` purchase option. |
+| `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous ID. Device enrollment and the install ID survive. Queued requests and unsent events still deliver under the user they were recorded for. |
+| `await RevenueHog.installId` | This install's ID (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`. |
+| `await RevenueHog.appAccountToken` | The same ID as a `UUID`, for StoreKit's `appAccountToken` purchase option. |
 | `await RevenueHog.paywall(for:fallback:forceVariant:)` | Returns the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. |
 | `RevenueHog.paywallShown(_:rendered:)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
-| `RevenueHog.presentChurnSurvey(productId:)` | Shows the churn survey sheet now and records the answer. Returns `.option(key, additionalInfo:)`, `.other(text, additionalInfo:)`, `.skipped` or `.notShown`. `additionalInfo` is the optional "Tell us more" text, set only when the survey's Allow additional info setting is on. |
+| `await RevenueHog.presentChurnSurvey(productId:)` | Shows the churn survey sheet now and records the answer (iOS and tvOS). Returns `.option(key, additionalInfo:)`, `.other(text, additionalInfo:)`, `.skipped` or `.notShown`. `additionalInfo` is the optional "Tell us more" text, set only when the survey's Allow additional info setting is on. |
 
 ### Options
 
@@ -121,9 +133,12 @@ RevenueHog.configure(options: Options(
 ))
 ```
 
+`logLevel` is `.debug`, `.info`, `.warn`, `.error` or `.silent`. The SDK
+prints with a `[revenuehog]` prefix.
+
 ### StoreKit `appAccountToken`
 
-Pass the install id with the purchase so App Store server notifications
+Pass the install ID with the purchase so App Store server notifications
 carry it:
 
 ```swift
@@ -146,21 +161,28 @@ let result = await RevenueHog.sendFeedback(
 )
 ```
 
-Event names are snake_case, start with a letter, at most 48 characters, and
-may not start with `rh_`; invalid names are dropped with a warning. The
-server keeps at most 32 distinct names per app. A batch goes out when 20
-events are waiting, about 10 seconds after the first one, on `flush()`, and
-on the next launch; offline batches wait in the persistent queue.
+Event names are lowercase snake_case, start with a letter, are at most 48
+characters, and may not start with `rh_`. An invalid name is dropped with a
+warning. The server keeps at most 32 distinct names per app. A property is
+a string, integer, double or boolean, and properties over 2,048 bytes of
+JSON are left off the event. The name `onboarding_step` is reserved for the
+onboarding funnel and takes `step`, `index` and an optional `value`.
+
+A batch goes out when 20 events are waiting, about 10 seconds after the
+first one, on `flush()`, on `identify`, and on the next launch. The SDK
+holds up to 1,000 unsent events and drops the oldest beyond that. Offline
+batches wait in the offline queue.
 
 Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
 `metadata` (your own keys win). `message` is required (max 5000
 characters), `rating` is 1 to 5, and `data`/`metadata` are limited to 8 KB
 of JSON each.
 
-**Apple Ads (AdServices).** On the first launch after `configure()` the SDK
-reads `AAAttribution.attributionToken()` (iOS 14.3+, macOS 11.1+; skipped
-where AdServices is unavailable) and sends it once per install to
-`POST /api/sdk/v1/adservices` with the install id, app version, storefront
+**Apple Ads (AdServices).** After `configure()` the SDK reads
+`AAAttribution.attributionToken()` (iOS 14.3+, macOS 11.1+; skipped where
+AdServices is unavailable) and sends it once per install, trying again on
+later launches until it is delivered, to
+`POST /api/sdk/v1/adservices` with the install ID, app version, storefront
 and environment (`production`, `sandbox` or `debug`). The server resolves
 the campaign with Apple later. The token carries no user identifier and
 needs no ATT prompt. Turn it off with `enableAdServicesAttribution: false`.
@@ -180,26 +202,58 @@ let products = try await paywall.products() // loaded and sorted to menu order
 RevenueHog.paywallShown(paywall, rendered: products.map(\.id))
 ```
 
-`paywall` never fails. It tries a fresh cache, then a short network fetch,
-then a stale cache, then your `fallback` list. Render in the returned
-order, and call `paywallShown` once the paywall is on screen so experiments
-count real exposures. `paywall.isFallback` tells you when the compiled-in
-list is showing, and `forceVariant:` previews a named variant in builds
-that are not production.
+`paywall` never fails. It tries a fresh cache, then one network fetch with
+a 2.5 second deadline, then a stale cache, then your `fallback` list. So
+the list you pass is what a user sees when nothing else is available. Do
+not pass an empty one.
+
+Render in the returned order. StoreKit's `Product.products(for:)` comes
+back unordered, and the order is part of what gets tested, which is why
+`paywall.products()` sorts for you. It leaves out any product StoreKit does
+not return. Call `paywallShown` once the paywall is on screen, with the IDs
+that rendered, so experiments count real exposures.
+
+A `Paywall` carries:
+
+| Property | Meaning |
+|---|---|
+| `skus` | The ordered list. Each `PaywallSku` has a `productId` and a `kind`: `.subscription`, `.iap` or `.unknown` (fallback entries). |
+| `productIds` | The same list as plain IDs |
+| `entitlement` | The name you asked for |
+| `experimentId`, `variantKey` | Set while an A/B test is serving this install, for your own analytics |
+| `isFallback` | `true` when the compiled-in list is showing |
+| `isPreview` | `true` for a `forceVariant` preview. `paywallShown` sends nothing for one. |
+
+The cache is per entitlement and lasts as long as the server says, an hour
+by default. It clears on `reset()` and when `identify` changes the user.
+
+`forceVariant:` is for QA. It previews a named variant, skips the cache,
+and is honored by the server only for sandbox and Xcode builds. The SDK
+reports StoreKit's environment itself on iOS 16, macOS 13, tvOS 16 and
+watchOS 9 or later, and those installs are kept out of experiment results.
 
 ## Churn survey
 
 Ask why someone is leaving, with the options you configure in the
 RevenueHog dashboard (Retention, Churn survey). Single choice plus an
-optional "Other" text field. Options are shuffled per user when the
-dashboard says so, "Other" always stays last, and the order shown is sent
-with the answer so position bias can be measured. A survey appears at most
-once per user per 90 days (configurable), and the dashboard's sample rate
-applies. Skips are recorded too, so response rates are honest. Do not ask
-for personal data in the "Other" field.
+optional "Other" text field. With "Allow additional info" on in the
+dashboard, a second optional "Tell us more" field goes with any answer.
+Options are shuffled each time the survey shows when the dashboard says so,
+"Other" always stays last, and the order shown is sent with the answer so
+position bias can be measured. Skips are recorded too, so response rates
+are honest. Do not ask for personal data in the text fields.
+
+A survey appears at most once per 90 days on a device (the dashboard can
+change the number), and the dashboard's sample rate applies. `reset()` does
+not restart that clock.
+
+The sheet is UIKit, so it shows on iOS, Mac Catalyst and tvOS. On native
+macOS and on watchOS `presentChurnSurvey` returns `.notShown`.
 
 It shows on its own on the first launch after StoreKit renewal info says
-auto-renew is off (once per cancellation). For your own "Manage
+auto-renew is off, once per cancellation, unless the dashboard turns the
+automatic trigger off or you set `enableChurnSurveyAutoTrigger: false`. For
+your own "Manage
 subscription" button, call it first:
 
 ```swift
@@ -211,16 +265,17 @@ Button("Manage subscription") {
 }
 ```
 
-The "Other", "Skip" and "Send" labels ship localized in the package bundle
-(17 locales, English fallback); the survey title, options and placeholder
-come localized from the dashboard.
+The "Other", "Skip", "Send" and "Tell us more (optional)" labels ship
+localized in the package bundle (17 locales, English fallback). The survey
+title, options and placeholder come localized from the dashboard.
 
 ## Customer opens
 
 `configure()` sends one `POST /api/sdk/v1/open` per device per UTC day with
-the current app user id, so every person who opens the app is a customer in
+the current app user ID, so every person who opens the app is a customer in
 the dashboard, not only subscribers. The first `identify(userId:)` sends the
-anonymous id along so the server merges the two.
+anonymous ID along so the server merges the two. After `reset()`, the new
+anonymous user gets its first open ping on the next UTC day.
 
 ## With and without the SDK
 
@@ -238,49 +293,64 @@ anonymous id along so the server merges the two.
 
 ## Behavior notes
 
-- **Never crashes your app.** Every failure is swallowed into the debug log.
-  Calling any method before `configure` is a logged no-op.
-- **Offline-safe.** Undeliverable requests (network down, `429` rate limits,
-  `5xx`) retry with exponential backoff (max 3 attempts), then persist to a
-  small on-disk queue (cap 100) that flushes on the next launch/call. A full
-  queue drops a new event batch rather than an older request, and a request
-  that needs room takes it from the oldest event batch first, so a backlog
-  of events never takes a purchase's place in the queue.
+- **Never throws into your app.** Every runtime failure is caught and
+  logged. A call made before `configure` logs a warning and does
+  nothing: `paywall` returns your fallback, `sendFeedback` returns
+  `.rejected` and `presentChurnSurvey` returns `.notShown`. The one
+  deliberate stop is the DEBUG assertion for a missing App Attest
+  capability.
+- **Offline-safe.** Identify, attribute, events, feedback, survey answers
+  and the Apple Ads token retry on a network error, `429` or `5xx` with
+  exponential backoff (3 attempts), then wait in an on-disk queue (cap
+  100). The queue is replayed at launch, on `flush()`, on `identify`, and
+  after any request succeeds. Any other `4xx` is dropped. A full queue
+  drops a new event batch rather than an older request, and a request that
+  needs room takes it from the oldest event batch first, so a backlog of
+  events never takes a purchase's place in the queue. The queue file is in
+  the app's Caches directory, which iOS may clear when storage runs low.
+- **Not everything queues.** The daily open ping and `paywallShown` try
+  twice and give up. A paywall fetch and the survey fetch try once.
 - **Startup-safe.** Calls made while enrollment is still in flight wait up
   to 10 seconds for the device token, then go out unattested so a slow first
-  launch still delivers data.
+  launch still delivers data. A paywall fetch does not wait.
 - **Idempotent where it can be.** Identify and attribute dedupe server-side,
   and the SDK skips transactions it already reported for the current user.
-  Events are best effort: the server keeps no event id, so a batch whose
-  response was lost is stored twice, and a full offline queue drops new
-  batches first. Feedback whose response was lost is stored twice too.
-- **Private.** No IDFA, no fingerprinting. What goes out: your user id (or
-  an anonymous UUID); bundle id, OS version, device model, locale and app
+  Events are best effort: the server keeps no event ID, so a batch whose
+  response was lost is stored twice. Feedback whose response was lost is
+  stored twice too.
+- **Purchases follow the user.** When `identify` changes the user, the SDK
+  reports that user's purchases again under the new ID. A queued
+  attribution goes out under the user its transaction was last reported
+  for.
+- **Private.** No IDFA, no fingerprinting. What goes out: your user ID (or
+  an anonymous UUID); bundle ID, OS version, device model, locale and app
   version; attributes you pass; the events, feedback and churn-survey
-  answers your app sends; purchase and product ids, with the Apple-signed
+  answers your app sends; purchase and product IDs, with the Apple-signed
   transaction JWS and StoreKit's environment; the App Attest enrollment and
   the device token it earns; a per-install ID (a Keychain UUID that
-  survives reinstalls, for experiment assignment and Apple Ads attribution)
-  with the paywall experiment shown; and, unless
-  `enableAdServicesAttribution` is off, the Apple Ads attribution token with
-  the storefront country. The API contract in the repo's README lists every
-  field.
+  survives reinstalls) with each paywall request and the Apple Ads token;
+  and, unless `enableAdServicesAttribution` is off, the Apple Ads
+  attribution token with the storefront country. The
+  [API contract](../docs/api-contract.md) lists every field.
 
 ## Troubleshooting
 
-- **Nothing shows up**: set `logLevel: .debug` to watch requests, and make
-  sure your app's ASC key is connected in the RevenueHog dashboard (the
-  server maps your bundle id to your org through it).
+- **Nothing shows up**: make sure your App Store Connect key is connected
+  in the RevenueHog dashboard, because the server maps your bundle ID to
+  your org through it. Set `logLevel: .debug` to see enrollment, queueing
+  and network errors. A request that succeeds logs nothing.
 - **Customers show as "unverified"**: expected on simulator. On a physical
   device it usually means the App Attest capability is missing from the app
-  target; DEBUG builds tell you loudly at launch.
+  target, and a DEBUG build stops on an assertion at launch. It can also
+  last up to 24 hours after you first connect the app (see "How auth
+  works").
 - **Purchases appear but are not linked to users**: call
   `identify(userId:)` after login; earlier purchases re-attribute
   automatically.
 - **Sandbox purchases**: attribution works in sandbox too; the dashboard
   hides sandbox data unless you enable it in settings.
 - **Self-hosting**: point `Options.baseURL` at your deployment. The paths
-  are the ones listed under "API contract" in the repo's README.
+  are in the [API contract](../docs/api-contract.md).
 
 ## Tests
 

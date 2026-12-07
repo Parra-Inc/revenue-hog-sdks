@@ -42,7 +42,7 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   during a delivery, and a queued AdServices token is dropped once
   `enableAdServicesAttribution` is off.
 
-## 0.5.3 (unreleased)
+## 0.5.3 (2026-11-12)
 
 ### Fixed
 - React Native: automatic attribution now works with react-native-iap 14

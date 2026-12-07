@@ -17,7 +17,9 @@ This SDK adds what the stores cannot tell a server:
 - a churn survey, funnel events and in-app feedback
 
 It takes one line at startup. See
-[With and without the SDK](#with-and-without-the-sdk) for the full split.
+[With and without the SDK](#with-and-without-the-sdk) for the full split,
+and the [other SDKs](https://github.com/Parra-Inc/revenue-hog-sdks#guides)
+for Swift and Android.
 
 ## Install
 
@@ -25,13 +27,19 @@ It takes one line at startup. See
 npm install @revenuehog/react-native
 ```
 
-Optional (auto-detected when present, never required):
+This guide describes `main`. Anything listed under "Unreleased" in the
+[changelog](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/CHANGELOG.md)
+is not in the latest npm release yet.
 
-- `@react-native-async-storage/async-storage` persists the anonymous id
-  and offline queue across relaunches (recommended)
-- `expo-application` or `react-native-device-info` auto-detects your
-  bundle id and device model
-- `react-native-iap` enables automatic purchase attribution
+Optional packages, detected when present and never required:
+
+- `@react-native-async-storage/async-storage` keeps the SDK's state across
+  relaunches. Install it for production (see [Storage](#storage)).
+- `expo-application` supplies your bundle ID and app version.
+- `react-native-device-info` supplies the bundle ID, app version and
+  device model. It is the only source of the device model.
+- `react-native-iap` enables automatic purchase attribution and the
+  Android churn survey trigger.
 
 ## Quickstart
 
@@ -49,13 +57,13 @@ When you know who the user is:
 await RevenueHog.identify('user_42');
 ```
 
-Purchases reported before login (under a persisted anonymous id) are
+Purchases reported before login (under a persisted anonymous ID) are
 re-attributed to `user_42` automatically.
 
 ### How auth works
 
-There is no API key. The server maps requests to your org by bundle id, and
-identity data from this SDK is labeled **unverified** in the RevenueHog
+There is no API key. The server maps requests to your org by bundle ID or
+Android package name, and identity data from this SDK is labeled **unverified** in the RevenueHog
 dashboard until attestation support lands (integration with
 `expo-app-integrity` is planned). One exception: on iOS, purchases attributed
 with a StoreKit 2 signed transaction (`jws`, see below) are verified against
@@ -63,48 +71,54 @@ Apple's signature, so the purchase link itself is trusted today.
 
 ### Attributing purchases
 
-React Native purchases usually flow through `react-native-iap` or
-`expo-in-app-purchases`. Two options:
+There are two ways to link purchases to the current user.
 
 **Automatic**: if `react-native-iap` is installed and `autoAttribution` is
-on (the default), the SDK lazily hooks `purchaseUpdatedListener` and
-attributes every purchase, including the StoreKit 2 signed transaction when
-the installed version exposes it: `jwsRepresentationIos` on react-native-iap
-13, the unified `purchaseToken` on iOS with react-native-iap 14 and 15.
-Android purchases are linked by their Play purchase token. Nothing to do.
+on (the default), the SDK hooks `purchaseUpdatedListener` and attributes
+each purchase once per user. On iOS it includes the StoreKit 2 signed
+transaction when the installed version exposes it: `jwsRepresentationIos`
+on react-native-iap 13, the unified `purchaseToken` on react-native-iap 14
+and 15. Android purchases are linked by their Play purchase token. You
+write no code.
 
 **Manual**: call `attributePurchase` from your own purchase listener:
 
 ```ts
-// react-native-iap 14/15 (iOS)
+// react-native-iap 14 and 15
+import { Platform } from 'react-native';
 import { purchaseUpdatedListener } from 'react-native-iap';
 
 purchaseUpdatedListener((purchase) => {
-  RevenueHog.attributePurchase({
-    originalTransactionId:
-      purchase.originalTransactionIdentifierIOS ?? purchase.transactionId ?? purchase.id,
-    productId: purchase.productId,
-    // iOS: the Apple-signed transaction. react-native-iap 13 calls it
-    // jwsRepresentationIos; 14+ puts it in purchaseToken.
-    jws: purchase.purchaseToken ?? undefined,
-  });
-  // …your finishTransaction logic
-});
-
-// expo-in-app-purchases
-setPurchaseListener(({ results }) => {
-  for (const p of results ?? []) {
+  if (Platform.OS === 'android') {
+    // Android: the Play purchase token is the ID.
+    if (purchase.purchaseToken) {
+      RevenueHog.attributePurchase({
+        originalTransactionId: purchase.purchaseToken,
+        productId: purchase.productId,
+      });
+    }
+  } else {
     RevenueHog.attributePurchase({
-      originalTransactionId: p.originalOrderId ?? p.orderId,
-      productId: p.productId,
+      originalTransactionId:
+        purchase.originalTransactionIdentifierIOS ?? purchase.transactionId ?? purchase.id,
+      productId: purchase.productId,
+      // The Apple-signed transaction. react-native-iap 13 calls it
+      // jwsRepresentationIos; 14 and later put it in purchaseToken.
+      jws: purchase.purchaseToken ?? undefined,
     });
   }
+  // …your finishTransaction logic
 });
 ```
 
+On iOS pass the StoreKit `originalTransactionId`. On Android pass the Play
+purchase token, not the order ID, because the token is what Google's own
+notifications carry. Only pass `jws` on iOS. With another purchase library,
+make the same call with that library's values.
+
 ### StoreKit `appAccountToken`
 
-Pass the install id as StoreKit's `appAccountToken` so App Store server
+Pass the install ID as StoreKit's `appAccountToken` so App Store server
 notifications for the purchase carry it. It is an uppercase UUID string,
 which StoreKit accepts (it must be a UUID):
 
@@ -118,26 +132,26 @@ await requestPurchase({
 });
 ```
 
-The id survives logout and `reset()`; on React Native it lives in your
+The ID survives logout and `reset()`; on React Native it lives in your
 storage adapter, so it changes on reinstall.
 
 ## API reference
 
 | Call | What it does |
 |---|---|
-| `RevenueHog.configure(config?)` | Sets up the SDK. Call once at startup. Never throws. |
-| `RevenueHog.identify(userId)` | Links the anonymous id (and everything reported under it) to your user id. |
+| `RevenueHog.configure(config?)` | Sets up the SDK. Call at startup. Never throws. Calling it again replaces the previous setup. |
+| `RevenueHog.identify(userId)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
 | `RevenueHog.setAttributes(attrs)` | Attaches a flat `Record<string, string>` to the user's profile. |
 | `RevenueHog.attributePurchase({ originalTransactionId, productId?, jws? })` | Links a purchase to the current user. `jws` is the StoreKit 2 signed transaction (iOS); when present the server verifies it against Apple's signature and it is sent in the `jws` field of `POST /api/sdk/v1/attribute`. |
-| `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous id. Queued requests and unsent events keep the user they were recorded under and still deliver. |
+| `RevenueHog.reset()` | Forgets the user on logout and issues a fresh anonymous ID. The install ID survives. Queued requests and unsent events still deliver under the user they were recorded for. |
 | `RevenueHog.flush()` | Sends buffered events and retries the offline queue, for example when connectivity returns. |
-| `RevenueHog.getInstallId()` | Resolves this install's id, an uppercase UUID string, for StoreKit's `appAccountToken`. Rejects before `configure()`. |
+| `RevenueHog.getInstallId()` | Resolves this install's ID, an uppercase UUID string, for StoreKit's `appAccountToken`. Rejects before `configure()`. |
 | `RevenueHog.track(name, properties?)` | Records a funnel milestone (snake_case name, flat properties). Persisted, sent in batches of up to 50. |
-| `RevenueHog.sendFeedback({ kind, message, rating?, data?, metadata? })` | Sends in-app feedback with device context. Resolves `{ status: 'sent', id? }`, `{ status: 'queued' }` or `{ status: 'rejected', reason }`. Never rejects. |
+| `RevenueHog.sendFeedback({ kind, message, rating?, data?, metadata? })` | Sends in-app feedback with device context. Resolves `{ status: 'sent', id? }`, `{ status: 'queued' }` (offline or rate limited, delivered later) or `{ status: 'rejected', reason }` (invalid input, refused by the server, or could not be saved). Never rejects. |
 | `RevenueHog.paywall(entitlement, fallback, { forceVariant? }?)` | Resolves the ordered products a paywall should offer, as a `Paywall`. Never rejects: it falls back to the list you pass. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
 | `RevenueHog.sendAdServicesToken(token, { environment?, storefront?, appVersion? }?)` | iOS only: stores the Apple Ads attribution token, once per install (see below). |
-| `RevenueHog.presentChurnSurvey({ productId? })` | Shows the churn survey through your `churnSurveyPresenter` (or the built-in sheet when `<ChurnSurveyHost />` is mounted) and records the answer. Resolves `{ type: 'option' \| 'other' \| 'skipped' \| 'notShown' }`. |
+| `RevenueHog.presentChurnSurvey({ productId? })` | Shows the churn survey through your `churnSurveyPresenter` (or the built-in sheet when `<ChurnSurveyHost />` is mounted) and records the answer. Resolves `{ type: 'option', key }`, `{ type: 'other', text }`, `{ type: 'skipped' }` or `{ type: 'notShown' }`. The first two carry `additionalInfo` when that field is on. |
 | `RevenueHog.autoRenewChanged({ originalTransactionId, productId?, willAutoRenew })` | Reports a subscription's auto-renew state; the survey shows once per cancellation. |
 
 ### Config
@@ -150,20 +164,36 @@ RevenueHog.configure({
   bundleId: 'com.your.app',       // pass if not auto-detectable
   autoAttribution: true,          // default, hooks react-native-iap when installed
   storage: myStorageAdapter,      // anything with the AsyncStorage shape
-  logLevel: 'warn',               // 'debug' | 'info' | 'warn' | 'error' | 'silent'
-  storeEnvironment: 'Sandbox',    // 'Production' | 'Sandbox' | 'Xcode', for paywall experiments
+  logLevel: 'warn',               // default. 'debug' | 'info' | 'warn' | 'error' | 'silent'
+  storeEnvironment: 'Sandbox',    // 'Production' | 'Sandbox' | 'Xcode'
   churnSurveyPresenter: showMine, // your own survey UI (see Churn survey)
   churnSurveyAutoTrigger: true,   // default, Android with react-native-iap
 });
 ```
 
-`StorageAdapter` is just `{ getItem, setItem, removeItem }` returning
-promises, so an MMKV wrapper or SecureStore works.
+Without a detectable bundle ID the SDK warns and sends `unknown`, which
+the server cannot match to an app, so pass `bundleId` if you install
+neither detection package.
 
 React Native cannot read StoreKit's environment, so pass `storeEnvironment`
-when you know it (a TestFlight build config, for example). Unset, a
-`__DEV__` build declares `'Xcode'` and a release build declares nothing,
-which the server reads as production.
+when you know it (a TestFlight build config, for example). It is sent with
+paywall requests and churn survey answers, and it sets the default
+environment for the Apple Ads token. Unset, a `__DEV__` build declares
+`'Xcode'` on paywall requests and a release build declares nothing, which
+the server reads as production.
+
+### Storage
+
+The SDK keeps the anonymous ID, the install ID, the offline queue, unsent
+events and its once-only markers in storage. `StorageAdapter` is
+`{ getItem, setItem, removeItem }` returning promises, the AsyncStorage
+shape, so an MMKV wrapper works. `memoryStorage()` is exported for tests.
+
+Without async-storage or your own adapter the SDK uses memory. Every launch
+then starts over: a new anonymous ID and install ID, so paywall experiment
+assignment changes and the open ping and Apple Ads token are sent again,
+and the offline queue is lost. That is fine in Expo Go during development.
+Install async-storage for production.
 
 ## Paywall products from the dashboard
 
@@ -180,12 +210,32 @@ const paywall = await RevenueHog.paywall('pro', [
 await RevenueHog.paywallShown(paywall, renderedProductIds);
 ```
 
-`paywall` never rejects. It tries a fresh cache, then a short network
-fetch, then a stale cache, then your fallback list. Render in the returned
-order, and call `paywallShown` once the paywall is on screen so experiments
-count real exposures. `paywall.isFallback` tells you when the compiled-in
-list is showing, and `{ forceVariant: 'b' }` previews a named variant in
-builds that are not production.
+`paywall` never rejects. It tries a fresh cache, then one network fetch
+with a 2.5 second deadline, then a stale cache, then your fallback list. So
+the list you pass is what a user sees when nothing else is available. Do
+not pass an empty one.
+
+Render in the returned order, because the order is part of what gets
+tested. Call `paywallShown` once the paywall is on screen, with the IDs
+that rendered, so experiments count real exposures.
+
+A `Paywall` carries:
+
+| Property | Meaning |
+|---|---|
+| `skus` | The ordered list. Each has a `productId` and a `kind`: `'subscription'`, `'iap'` or `'unknown'` (fallback entries). |
+| `productIds` | The same list as plain IDs |
+| `entitlement` | The name you asked for |
+| `experimentId`, `variantKey` | Set while an A/B test is serving this install, for your own analytics |
+| `isFallback` | `true` when the compiled-in list is showing |
+| `isPreview` | `true` for a `forceVariant` preview. `paywallShown` sends nothing for one. |
+
+The cache is per entitlement and lasts as long as the server says, an hour
+by default. It clears on `reset()` and when `identify` changes the user.
+
+`{ forceVariant: 'b' }` is for QA. It previews a named variant, skips the
+cache, and is honored by the server only when the build declares `Sandbox`
+or `Xcode`. Those installs are kept out of experiment results.
 
 ## Events, feedback and Apple Ads
 
@@ -201,13 +251,24 @@ const result = await RevenueHog.sendFeedback({
 });
 ```
 
-Event names are snake_case, start with a letter, at most 48 characters, and
-may not start with `rh_`. A batch goes out when 20 events are waiting, about
-10 seconds after the first, on `flush()`, and on the next launch; offline
-batches wait in the persistent queue (install async-storage so it survives
-relaunches). Feedback adds `osVersion`, `deviceModel`, `locale` and
-`appVersion` to `metadata`; `message` is required (max 5000 characters),
-`rating` is 1 to 5.
+Event names are lowercase snake_case, start with a letter, are at most 48
+characters, and may not start with `rh_`. An invalid name is dropped with a
+warning, and `validEventName(name)` is exported if you want to check one.
+The server keeps at most 32 distinct names per app. A property is a string,
+number, boolean or `null`, and properties over 2,048 bytes of JSON are left
+off the event. The name `onboarding_step` is reserved for the onboarding
+funnel and takes `step`, `index` and an optional `value`.
+
+A batch goes out when 20 events are waiting, about 10 seconds after the
+first, on `flush()`, on `identify`, and on the next launch. The SDK holds
+up to 1,000 unsent events and drops the oldest beyond that. Offline batches
+wait in the offline queue.
+
+Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
+`metadata`, and your own keys win. `message` is required (max 5,000
+characters), `rating` is an integer from 1 to 5, and `data` and `metadata`
+are limited to 8 KB of JSON each. On Android, `osVersion` is the API
+level.
 
 **Apple Ads (AdServices).** This package is pure JS, so it cannot call
 `AAAttribution.attributionToken()` itself (the Swift SDK does this
@@ -232,7 +293,7 @@ if (token) RevenueHog.sendAdServicesToken(token);
 ```
 
 A bare React Native app can expose the same function through a native
-module. The SDK sends the token once per install with the install id and
+module. The SDK sends the token once per install with the install ID and
 app version; `environment` defaults from `storeEnvironment` in
 `configure()`, else `__DEV__`. The token carries no user identifier and
 needs no ATT prompt.
@@ -241,12 +302,16 @@ needs no ATT prompt.
 
 Ask why someone is leaving, with the options you configure in the
 RevenueHog dashboard (Retention, Churn survey). Single choice plus an
-optional "Other" text field. Options are shuffled per user when the
-dashboard says so, "Other" always stays last, and the order shown is sent
-with the answer so position bias can be measured. A survey appears at most
-once per user per 90 days (configurable), and the dashboard's sample rate
-applies. Skips are recorded too, so response rates are honest. Do not ask
-for personal data in the "Other" field.
+optional "Other" text field. With "Allow additional info" on in the
+dashboard, a second optional "Tell us more" field goes with any answer.
+Options are shuffled each time the survey shows when the dashboard says so,
+"Other" always stays last, and the order shown is sent with the answer so
+position bias can be measured. Skips are recorded too, so response rates
+are honest. Do not ask for personal data in the text fields.
+
+A survey appears at most once per 90 days on a device (the dashboard can
+change the number), and the dashboard's sample rate applies. `reset()` does
+not restart that clock.
 
 ### Built-in sheet
 
@@ -254,7 +319,9 @@ Mount `<ChurnSurveyHost />` once near the root of your app. It renders a
 modal sheet matching the iOS and Android SDKs: the options in the order the
 server sent them (shuffled when the dashboard says so), "Other" last with a
 text field, and Skip and Send. With no `churnSurveyPresenter` configured,
-`presentChurnSurvey()` and the Android auto-renew-off trigger use it.
+`presentChurnSurvey()` and the Android auto-renew-off trigger use it. With
+neither a presenter nor a mounted host, `presentChurnSurvey()` warns and
+resolves `{ type: 'notShown' }`.
 
 ```tsx
 import RevenueHog, { ChurnSurveyHost } from '@revenuehog/react-native';
@@ -274,7 +341,8 @@ export default function App() {
 await RevenueHog.presentChurnSurvey({ productId: 'pro.monthly' });
 ```
 
-The "Other", "Skip" and "Send" labels ship in 17 locales (en, ar, de, es,
+The "Other", "Skip", "Send" and "Tell us more (optional)" labels ship in
+17 locales (en, ar, de, es,
 fr, it, ja, ko, nl, pl, pt-BR, pt, ru, sv, tr, zh-Hans, zh-Hant), picked from
 the device locale with English as the fallback; the same strings ship in the
 Swift and Kotlin SDKs. The survey title, options and placeholder come
@@ -283,16 +351,19 @@ localized from the dashboard. Override labels or the locale with
 `<ChurnSurveySheet survey={survey} onFinish={...} />` is the same sheet as a
 controlled component if you want to drive it yourself.
 
-`react` and `react-native` are optional peer dependencies: they are only
-loaded when the sheet renders, so headless use of the SDK is unaffected.
+`react` and `react-native` are optional peer dependencies. The SDK loads
+them inside try/catch, so it also runs headless, in tests or in Node.
 
 ### Custom UI
 
 To render the survey yourself, pass a presenter that shows
 `survey.options` in the given order (then "Other" when
 `survey.otherEnabled`) and resolves with the answer. A presenter takes
-precedence over the built-in sheet. `churnSurveyLabels()` returns the
-bundled, localized button labels:
+precedence over the built-in sheet. When `survey.allowAdditionalInfo` is
+true, also offer a free-text field and return it as `additionalInfo`. A
+presenter that throws is recorded as a skip.
+`churnSurveyLabels(locale?, overrides?)` returns the bundled, localized
+labels:
 
 ```ts
 RevenueHog.configure({
@@ -303,17 +374,19 @@ RevenueHog.configure({
 await RevenueHog.presentChurnSurvey({ productId: 'pro.monthly' });
 ```
 
-On Android with `react-native-iap`, `configure()` reads
-`autoRenewingAndroid` and shows the survey on the first launch after
-auto-renew turns off. On iOS, call `autoRenewChanged()` with the renewal
+On Android with `react-native-iap`, `configure()` reads your available
+purchases and shows the survey on the first launch after a subscription's
+auto-renew turns off. Turn that off with `churnSurveyAutoTrigger: false`,
+or from the dashboard. On iOS, call `autoRenewChanged()` with the renewal
 state you have.
 
 ## Customer opens
 
 `configure()` sends one `POST /api/sdk/v1/open` per device per UTC day with
-the current app user id, so every person who opens the app counts as a
-customer. The first `identify()` sends the anonymous id so the server merges
-the two.
+the current app user ID, so every person who opens the app counts as a
+customer. The first `identify()` sends the anonymous ID so the server merges
+the two. After `reset()`, the new anonymous user gets its first open ping on
+the next UTC day.
 
 ## With and without the SDK
 
@@ -331,48 +404,60 @@ the two.
 
 ## Behavior notes
 
-- **Never crashes your app.** All methods swallow errors into the debug log
-  and resolve normally. Calling anything before `configure` is a logged no-op.
-- **Offline-safe.** Failed requests (network, `429`, `5xx`) retry with
-  exponential backoff (max 3 attempts), then persist to a queue (cap 100)
-  that flushes on the next call, `flush()` or relaunch. A full
-  queue drops a new event batch rather than an older request, and a request
-  that needs room takes it from the oldest event batch first, so a backlog
-  of events never takes a purchase's place in the queue.
+- **Never throws into your app.** Every method catches its errors, logs
+  them and resolves normally. A call made before `configure` logs a warning
+  and does nothing: `paywall` resolves your fallback, `sendFeedback`
+  resolves `rejected` and `presentChurnSurvey` resolves `notShown`. The one
+  exception is `getInstallId()`, which rejects before `configure()`.
+- **Offline-safe.** Identify, attribute, events, feedback, survey answers
+  and the Apple Ads token retry on a network error, `429` or `5xx` with
+  exponential backoff (3 attempts), then wait in a queue (cap 100). The
+  queue is replayed on `configure()`, on `flush()`, on `identify`, and
+  after any request succeeds. Any other `4xx` is dropped. A full queue
+  drops a new event batch rather than an older request, and a request that
+  needs room takes it from the oldest event batch first, so a backlog of
+  events never takes a purchase's place in the queue.
+- **Not everything queues.** The daily open ping and `paywallShown` try
+  twice and give up. A paywall fetch and the survey fetch try once.
 - **Idempotent where it can be.** Identify and attribute dedupe
   server-side, and the SDK skips transactions it already reported for the
   current user. Events and feedback are best effort: one whose response was
   lost is stored twice.
+- **Purchases follow the user.** When `identify` changes the user, the SDK
+  reports that user's purchases again under the new ID. A queued
+  attribution goes out under the user its transaction was last reported
+  for.
 - **Private.** No IDFA, no advertising ID, no fingerprinting. What goes
   out: your user ID (or an anonymous UUID); bundle ID, OS version, device
   model, locale and app version; attributes you pass; the events, feedback
   and churn survey answers your app sends; purchase and product IDs, with
   the Apple-signed transaction on iOS or the Play purchase token on
-  Android; a per-install ID with the paywall experiment shown; and the
-  Apple Ads token if your app passes one. The API contract in the repo's
-  README lists every field.
+  Android; a per-install ID with each paywall request and the Apple Ads
+  token; and the Apple Ads token itself if your app passes one. The
+  [API contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/api-contract.md)
+  lists every field.
 - **Unverified until attested.** Requests carry no credentials, so identity
   data from this SDK is labeled unverified in the dashboard until attestation
   support lands. JWS-carrying purchases are transaction-verified regardless.
-- **Works in Expo Go.** No native modules. Without async-storage installed
-  it falls back to in-memory storage, so the anonymous ID does not survive
-  relaunches. That is fine for development. Install async-storage for
-  production.
+- **Works in Expo Go.** No native modules.
 
 ## Troubleshooting
 
 - **"bundleId not detected" warning**: pass `bundleId` to `configure`, or
   install `expo-application` or `react-native-device-info`.
-- **Nothing shows up**: set `logLevel: 'debug'` to watch requests, and check
-  the bundle id matches an app in your RevenueHog org.
+- **Nothing shows up**: check that the bundle ID matches an app in your
+  RevenueHog org. Set `logLevel: 'debug'` to see queueing and network
+  errors. A request that succeeds logs nothing.
+- **No device model on customer profiles**: install
+  `react-native-device-info`.
 - **Customer rows labeled unverified**: expected for this SDK today; the
   label clears once attestation support ships.
 - **Android purchases are not linked to users**: connect Google Play in
   the RevenueHog dashboard first. With `react-native-iap` the SDK sends the
   Play purchase token for you. In a manual call, pass the token as
   `originalTransactionId`.
-- **Self-hosting**: point `baseUrl` at your deployment. The paths are the
-  ones listed under "API contract" in the repo's README.
+- **Self-hosting**: point `baseUrl` at your deployment. The paths are in the
+  [API contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/api-contract.md).
 
 ## Tests
 

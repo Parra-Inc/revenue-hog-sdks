@@ -1,8 +1,9 @@
 # RevenueHog Android SDK
 
 `com.revenuehog:revenuehog-android`, the Android SDK for
-[RevenueHog](https://revenuehog.dev). Kotlin, minSdk 24, zero dependencies:
-it uses `HttpURLConnection` and `org.json`, which ship with the platform.
+[RevenueHog](https://revenuehog.dev). Kotlin, minSdk 24, no third-party
+dependencies: it uses `HttpURLConnection` and `org.json`, which ship with
+the platform.
 
 RevenueHog reads your Google Play revenue from Google, so the live feed,
 metrics and push alerts work before you install anything. This SDK adds
@@ -17,12 +18,14 @@ what Google cannot tell a server:
 - a churn survey, funnel events and in-app feedback
 
 It takes one line in `Application.onCreate()`. See
-[With and without the SDK](#with-and-without-the-sdk) for the full split.
+[With and without the SDK](#with-and-without-the-sdk) for the full split,
+and the [other SDKs](../README.md) for Swift and React Native.
 
 ## Install
 
 The artifact is not on Maven Central yet. Publish it to your local Maven
-repository from a checkout of this repo:
+repository from a checkout of this repo. The build needs the Android SDK
+(set `ANDROID_HOME` or add a `local.properties`) and Java 11 or later:
 
 ```sh
 git clone https://github.com/Parra-Inc/revenue-hog-sdks
@@ -39,7 +42,11 @@ dependencies {
 }
 ```
 
-You can also include the module from source.
+You can also include the module from source. It compiles against SDK 35
+with Java 11.
+
+This guide describes `main`. Anything listed under "Unreleased" in the
+[changelog](../CHANGELOG.md) is not in the latest tag yet.
 
 ## Quickstart
 
@@ -60,7 +67,7 @@ When you know who the user is:
 RevenueHog.identify("user_42")
 ```
 
-Anything reported before login (under a persisted anonymous id) is
+Anything reported before login (under a persisted anonymous ID) is
 re-attributed to `user_42`.
 
 ### How auth works
@@ -74,7 +81,7 @@ planned).
 ### Attributing purchases
 
 Linking a Play purchase to the current user takes the purchase token, which
-every Play event for that subscription carries. Either wrap your Play
+Google's own notifications for that purchase carry. Either wrap your Play
 Billing listener:
 
 ```kotlin
@@ -98,29 +105,34 @@ override fun onPurchasesUpdated(result: BillingResult, purchases: List<Purchase>
 }
 ```
 
-`billingListener` is built with reflection, so the SDK itself never depends
-on Play Billing. If the billing library is not on the classpath it hands
-back your delegate untouched.
+The wrapper attributes every purchase in each update, then calls your
+delegate. `billingListener` is built with reflection, so the SDK itself
+never depends on Play Billing, which is why it returns `Any?` and needs the
+cast. If the billing library is not on the classpath it hands back your
+delegate untouched.
 
 ## API reference
 
 | Call | What it does |
 |---|---|
 | `RevenueHog.configure(context, options = Options())` | Sets up the SDK. Call once in `Application.onCreate()`. Never throws. |
-| `RevenueHog.identify(userId)` | Links the anonymous id (and prior reports) to your user id. |
+| `RevenueHog.identify(userId)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
 | `RevenueHog.setAttributes(map)` | Attaches flat string key/values to the user's profile. |
 | `RevenueHog.attributePurchase(purchaseToken, productId?)` | Links a Play purchase to the current user. |
 | `RevenueHog.billingListener(delegate?)` | Reflection-based `PurchasesUpdatedListener` wrapper (see above). |
-| `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous id. Queued requests and unsent events keep the user they were recorded under and still deliver. |
+| `RevenueHog.reset()` | Forgets the user on logout and issues a fresh anonymous ID. The install ID survives. Queued requests and unsent events still deliver under the user they were recorded for. |
 | `RevenueHog.flush()` | Sends buffered events and retries the offline queue. |
-| `RevenueHog.installId` | This install's id, an uppercase UUID string, unchanged by `reset()`. `null` before `configure()`. |
+| `RevenueHog.installId` | This install's ID, an uppercase UUID string, unchanged by `reset()`. `null` before `configure()`. It lives in SharedPreferences, so it changes on reinstall or when app data is cleared. |
 | `RevenueHog.track(name, properties?)` | Records a funnel milestone (snake_case name, flat map of strings, numbers, booleans). Persisted, sent in batches of up to 50. |
-| `RevenueHog.sendFeedback(kind, message, rating?, data?, metadata?, onResult?)` | Sends in-app feedback (`FeedbackKind.BUG`, `IDEA`, `QUESTION`, `PRAISE`) with device context. `onResult` (SDK thread) gets `FeedbackResult.Sent(id)`, `Queued` or `Rejected(reason)`. |
-| `RevenueHog.paywall(entitlement, fallback, forceVariant?, onResult)` | Fetches the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. `onResult` runs on the SDK thread. |
+| `RevenueHog.sendFeedback(kind, message, rating?, data?, metadata?, onResult?)` | Sends in-app feedback (`FeedbackKind.BUG`, `IDEA`, `QUESTION`, `PRAISE`) with device context. `onResult` gets `FeedbackResult.Sent(id)`, `Queued` (offline or rate limited, delivered later) or `Rejected(reason)` (invalid input, refused by the server, or could not be saved). |
+| `RevenueHog.paywall(entitlement, fallback, forceVariant?, onResult)` | Fetches the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. `onResult` runs off the main thread. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
-| `RevenueHog.presentChurnSurvey(activity, productId?, onResult?)` | Shows the churn survey dialog now and records the answer. |
-| `RevenueHog.checkPurchasesForChurn(activity, purchases)` | Pass Play Billing purchases; shows the survey once when a subscription's auto-renew turns off. |
-| `RevenueHog.autoRenewChanged(activity, purchaseToken, willAutoRenew, productId?)` | Same, for apps that track renewal state themselves. |
+| `RevenueHog.presentChurnSurvey(activity, productId?, onResult?)` | Shows the churn survey dialog now and records the answer. `onResult` runs on the main thread with a `ChurnSurveyResult`: `Option(key, additionalInfo)`, `Other(text, additionalInfo)`, `Skipped` or `NotShown`. |
+| `RevenueHog.checkPurchasesForChurn(activity, purchases)` | Pass your Play Billing subscription purchases. Shows the survey for one whose auto-renew is off, once per cancellation. |
+| `RevenueHog.autoRenewChanged(activity, purchaseToken, willAutoRenew, productId?)` | The same, for apps that track renewal state themselves. |
+
+Every entry point is `@JvmStatic`, so Java callers write
+`RevenueHog.identify("user_42")`.
 
 ### Options
 
@@ -132,7 +144,11 @@ RevenueHog.configure(this, Options(
 ))
 ```
 
-### Install id
+`logLevel` is `DEBUG`, `INFO`, `WARN`, `ERROR` or `SILENT`. Set
+`enableChurnSurveyAutoTrigger = false` to make `checkPurchasesForChurn` and
+`autoRenewChanged` do nothing.
+
+### Install ID
 
 `RevenueHog.installId` is the same per-install UUID the iOS SDK hands to
 StoreKit as `appAccountToken`. Play Billing has no `appAccountToken`; if you
@@ -153,13 +169,33 @@ RevenueHog.paywall("pro", listOf("com.example.pro.annual")) { paywall ->
 }
 ```
 
-`paywall` never fails. It tries a fresh cache, then a short network fetch,
-then a stale cache, then your fallback list. The callback runs on the SDK's
-background thread, so hop to the main thread before touching views. Render
-in the returned order, and call `paywallShown` once the paywall is on
-screen so experiments count real exposures. `paywall.isFallback` tells you
-when the compiled-in list is showing, and `forceVariant` previews a named
-variant in debuggable builds.
+`paywall` never fails. It tries a fresh cache, then one network fetch with
+a 2.5 second timeout, then a stale cache, then your fallback list. So the
+list you pass is what a user sees when nothing else is available. Do not
+pass an empty one. The callback runs off the main thread, so hop to the
+main thread before touching views.
+
+Render in the returned order, because the order is part of what gets
+tested. Call `paywallShown` once the paywall is on screen, with the IDs
+that rendered, so experiments count real exposures.
+
+A `Paywall` carries:
+
+| Property | Meaning |
+|---|---|
+| `skus` | The ordered list. Each `PaywallSku` has a `productId` and a `kind`: `"subscription"`, `"iap"` or `"unknown"` (fallback entries). |
+| `productIds` | The same list as plain IDs |
+| `entitlement` | The name you asked for |
+| `experimentId`, `variantKey` | Set while an A/B test is serving this install, for your own analytics |
+| `isFallback` | `true` when the compiled-in list is showing |
+| `isPreview` | `true` for a `forceVariant` preview. `paywallShown` sends nothing for one. |
+
+The cache is per entitlement and lasts as long as the server says, an hour
+by default. It clears on `reset()` and when `identify` changes the user.
+
+`forceVariant` is for QA. It previews a named variant, skips the cache, and
+is honored by the server only for debuggable builds, which the SDK declares
+as sandbox. Those installs are kept out of experiment results.
 
 ## Events and feedback
 
@@ -168,11 +204,21 @@ RevenueHog.track("onboarding_step", mapOf("step" to "welcome", "index" to 0))
 RevenueHog.sendFeedback(FeedbackKind.BUG, "Export crashes", rating = 2) { result -> }
 ```
 
-Same rules as the other SDKs: snake_case event names (max 48 characters,
-no `rh_` prefix), batches of up to 50 sent when 20 are waiting, about 10
-seconds after the first, on `flush()` and on the next launch. Feedback adds
-`osVersion`, `deviceModel`, `locale` and `appVersion` to `metadata`; offline
-feedback is queued and delivered later.
+Event names are lowercase snake_case, start with a letter, are at most 48
+characters, and may not start with `rh_`. An invalid name is dropped with a
+warning. The server keeps at most 32 distinct names per app. Property
+values are strings, numbers or booleans, and properties over 2,048 bytes of
+JSON are left off the event. The name `onboarding_step` is reserved for the
+onboarding funnel and takes `step`, `index` and an optional `value`.
+
+A batch of up to 50 goes out when 20 events are waiting, about 10 seconds
+after the first, on `flush()`, on `identify`, and on the next launch. The
+SDK holds up to 1,000 unsent events and drops the oldest beyond that.
+
+Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
+`metadata`, and your own keys win. `message` is required (max 5,000
+characters), `rating` is 1 to 5, and `data` and `metadata` are limited to
+8 KB of JSON each. Offline feedback is queued and delivered later.
 
 **Apple Ads (AdServices) does not apply on Android.** It is an Apple-only
 attribution framework, so there is no `sendAdServicesToken` here. Use Play
@@ -182,12 +228,16 @@ Install Referrer or your ad network's SDK for Android install attribution.
 
 Ask why someone is leaving, with the options you configure in the
 RevenueHog dashboard (Retention, Churn survey). Single choice plus an
-optional "Other" text field. Options are shuffled per user when the
-dashboard says so, "Other" always stays last, and the order shown is sent
-with the answer so position bias can be measured. A survey appears at most
-once per user per 90 days (configurable), and the dashboard's sample rate
-applies. Skips are recorded too, so response rates are honest. Do not ask
-for personal data in the "Other" field.
+optional "Other" text field. With "Allow additional info" on in the
+dashboard, a second optional "Tell us more" field goes with any answer.
+Options are shuffled each time the survey shows when the dashboard says so,
+"Other" always stays last, and the order shown is sent with the answer so
+position bias can be measured. Skips are recorded too, so response rates
+are honest. Do not ask for personal data in the text fields.
+
+A survey appears at most once per 90 days on a device (the dashboard can
+change the number), and the dashboard's sample rate applies. `reset()` does
+not restart that clock.
 
 The SDK ships a platform `AlertDialog`, so there is nothing to build:
 
@@ -195,21 +245,29 @@ The SDK ships a platform `AlertDialog`, so there is nothing to build:
 // Before opening subscription management:
 RevenueHog.presentChurnSurvey(activity, productId = "pro_monthly") { result -> openPlaySubscriptions() }
 
-// After queryPurchasesAsync, for the automatic trigger:
+// After queryPurchasesAsync for subscriptions, for the automatic trigger:
 RevenueHog.checkPurchasesForChurn(activity, purchases)
 ```
 
-The "Other", "Skip" and "Send" labels ship as `res/values-xx` strings
-(17 locales, English fallback); override any of them in your app with the
-same resource names (`revenuehog_churn_survey_other`, `_skip`, `_send`).
+Nothing shows on its own on Android. The SDK needs an activity and your
+purchases, so call `checkPurchasesForChurn` when you query subscriptions.
+Pass subscription purchases only, because the SDK does not check the
+product type. A subscription that renews again and is cancelled later is
+asked again.
+
+The "Other", "Skip", "Send" and "Tell us more (optional)" labels ship as
+`res/values-xx` strings (17 locales, English fallback). Override any of
+them in your app with the same resource names
+(`revenuehog_churn_survey_other`, `_skip`, `_send`, `_additional_info`).
 The survey title, options and placeholder come localized from the dashboard.
 
 ## Customer opens
 
 `configure()` sends one `POST /api/sdk/v1/open` per device per UTC day with
-the current app user id, so every person who opens the app counts as a
-customer. The first `identify()` sends the anonymous id so the server merges
-the two.
+the current app user ID, so every person who opens the app counts as a
+customer. The first `identify()` sends the anonymous ID so the server merges
+the two. After `reset()`, the new anonymous user gets its first open ping on
+the next UTC day.
 
 ## With and without the SDK
 
@@ -227,25 +285,34 @@ the two.
 
 ## Behavior notes
 
-- **Never crashes your app.** Every public call is fire-and-forget onto a
-  single background daemon thread; every failure is swallowed into
-  `Log.d("RevenueHog", …)`. Calling anything before `configure` is a no-op.
-- **Offline-safe.** Failed requests (network, `429`, `5xx`) retry with
-  exponential backoff (max 3 attempts), then persist to a SharedPreferences
-  queue (cap 100) that flushes on the next call or launch. A full
-  queue drops a new event batch rather than an older request, and a request
-  that needs room takes it from the oldest event batch first, so a backlog
-  of events never takes a purchase's place in the queue.
+- **Never throws into your app.** Network and storage work runs on one
+  background thread, and every failure is caught. A call made before
+  `configure` does nothing: `paywall` hands back your fallback,
+  `sendFeedback` reports `Rejected` and `presentChurnSurvey` reports
+  `NotShown`, each on the calling thread.
+- **Offline-safe.** Identify, attribute, events, feedback and survey
+  answers retry on a network error, `429` or `5xx` with exponential backoff
+  (3 attempts), then wait in a SharedPreferences queue (cap 100). The queue
+  is replayed on `configure`, on `flush()`, on `identify`, and after any
+  request succeeds. Any other `4xx` is dropped. A full queue drops a new
+  event batch rather than an older request, and a request that needs room
+  takes it from the oldest event batch first, so a backlog of events never
+  takes a purchase's place in the queue.
+- **Not everything queues.** The daily open ping and `paywallShown` try
+  twice and give up. A paywall fetch and the survey fetch try once.
 - **Idempotent where it can be.** Identify and attribute dedupe
   server-side, and the SDK skips purchases it already reported for the
   current user. Events and feedback are best effort: one whose response was
   lost is stored twice.
+- **Purchases follow the user.** When `identify` changes the user, the SDK
+  reports that user's purchases again under the new ID. A queued
+  attribution goes out under the user its purchase was last reported for.
 - **Private.** No advertising ID, no fingerprinting. What goes out: your
   user ID (or an anonymous UUID); package name, OS version, device model,
   locale and app version; attributes you pass; the events, feedback and
   churn survey answers your app sends; Play purchase tokens and product
-  IDs; and a per-install ID with the paywall experiment shown. The API
-  contract in the repo's README lists every field.
+  IDs; and a per-install ID with each paywall request. The
+  [API contract](../docs/api-contract.md) lists every field.
 - **Unverified until attested.** Requests carry no credentials, so identity
   data from this SDK is labeled unverified in the dashboard until attestation
   support (Play Integrity) lands.
@@ -254,8 +321,9 @@ the two.
 
 ## Troubleshooting
 
-- **Nothing in logcat**: filter by tag `RevenueHog`; pass
-  `Options(logLevel = LogLevel.DEBUG)` to watch requests.
+- **Nothing in logcat**: filter by tag `RevenueHog`, and pass
+  `Options(logLevel = LogLevel.DEBUG)` to see queueing and network errors.
+  A request that succeeds logs nothing.
 - **Customer rows labeled unverified**: expected for this SDK today; the
   label clears once attestation support ships.
 - **Purchases are not linked to users**: connect Google Play in the
@@ -263,7 +331,7 @@ the two.
   app. Then call `identify` after login. Earlier purchases move to the real
   user automatically.
 - **Self-hosting**: point `Options.baseUrl` at your deployment. The paths
-  are the ones listed under "API contract" in the repo's README.
+  are in the [API contract](../docs/api-contract.md).
 
 ## Tests
 

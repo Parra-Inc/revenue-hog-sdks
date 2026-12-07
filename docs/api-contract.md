@@ -1,0 +1,204 @@
+# API contract
+
+All three SDKs speak the same endpoints under `/api/sdk/v1`. You can also
+call them yourself with plain HTTP. The default host is
+`https://revenuehog.dev`, and every SDK takes a base URL override.
+
+A `?` marks an optional field. Every POST takes a JSON body, and a body
+that is not valid JSON returns `400`.
+
+## Endpoints
+
+```
+POST /attest/challenge   {}
+                         -> { challenge }
+POST /attest             { keyId, attestation, challenge, bundleId }
+                         -> { deviceToken }
+
+POST /identify           { appUserId, bundleId, platform?, anonymousAppUserId?,
+                           osVersion?, deviceModel?, locale?, attributes? }
+                         -> { ok, id }
+POST /attribute          { appUserId, bundleId, originalTransactionId,
+                           platform?, productId?, jws? }
+                         -> { ok }
+POST /open               { appUserId, bundleId, platform?, osVersion?,
+                           deviceModel?, locale? }
+                         -> { ok, id, counted }
+
+POST /paywall            { appUserId, bundleId, installId, entitlement,
+                           platform?, environment?, forceVariant? }
+                         -> { entitlement, skus: [{ productId, kind }],
+                              experimentId?, variantKey?, forced?, ttlSeconds }
+POST /paywall/impression { bundleId, installId, experimentId, renderedSkus?,
+                           platform? }
+                         -> { ok }
+
+GET  /churn-survey?bundleId&platform&appUserId&locale
+                         -> { survey | null, show, reason? }
+POST /churn-survey/response
+                         { bundleId, optionKey | otherText | skipped,
+                           platform?, appUserId?, responseId?, additionalInfo?,
+                           surveyVersion?, shownOrder?, productId?, store?,
+                           environment?, occurredAt?, tenureDays?, ltvUsd?,
+                           country? }
+                         -> { ok, id }
+
+POST /events             { bundleId, platform?,
+                           events: [{ name, appUserId, properties?, at? }] }
+                         -> { ok, stored, dropped?, rejectedNames? }
+POST /feedback           { bundleId, kind, message, platform?, appUserId?,
+                           rating?, data?, metadata? }
+                         -> { ok, id }
+POST /adservices         { bundleId, installId, token, platform?, environment?,
+                           appVersion?, storefront? }
+                         -> { ok }
+```
+
+`platform` is `"ios"` or `"android"`. No endpoint rejects a request for
+leaving it out, but Android callers should always send it: without it the
+server only looks for App Store apps. The one exception is `/attribute`,
+which treats a long ID that is not all digits as a Play purchase token.
+
+## Authentication
+
+There is no API key.
+
+**Attested (iOS SDK).** The SDK asks `/attest/challenge` for a challenge,
+has Apple's App Attest service sign it, and posts the result to `/attest`.
+RevenueHog checks Apple's signature, matches the bundle ID to your account
+through your App Store Connect data, and returns a device token. Every
+later request carries it:
+
+```
+Authorization: Bearer dt_<32 hex characters>
+```
+
+A challenge works once and lasts 5 minutes. `/attest` answers `401` for a
+bad challenge or a failed attestation, and `404` when no connected app has
+that bundle ID. The Swift SDK then waits 24 hours before trying again.
+
+**Unattested (everything else).** A request with no token is matched to an
+app by `bundleId` alone:
+
+- With `platform: "android"`, the server looks for a connected Google Play
+  app with that package name, then for an App Store app with the same ID.
+  Otherwise it looks at App Store apps only.
+- A child ID such as `com.example.app.debug` resolves to its nearest
+  connected parent.
+- The ID must match exactly one app. If it matches none, or more than one,
+  the server answers `200 { ok: true }` and stores nothing.
+
+The dashboard labels unattested data unverified. An unattested call cannot
+change the device details or attributes of a user that an attested device
+created, and it cannot move a purchase link that is verified or owned by an
+attested user. Both cases still return `200`. The Swift SDK says why a
+request is unattested in an `X-RevenueHog-Unattested` header (`pending`,
+`unsupported`, `simulator` or `enroll-failed`).
+
+**Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
+transaction in `jws`. When Apple's signature verifies, the purchase link is
+trusted even from an unattested caller, and the bundle ID, transaction ID
+and product ID inside the signature replace the ones in the body. A `jws`
+that does not verify, or is over 64 KB, is ignored. Transactions from Xcode
+StoreKit testing never verify.
+
+## Status codes
+
+| Code | Meaning | What the SDKs do |
+|---|---|---|
+| `200` | Accepted, or dropped because the app could not be resolved | Done |
+| `400` | Missing or invalid field | Log and drop, no retry |
+| `401` | Unknown device token | Swift re-enrolls once, then runs unattested for the session. React Native and Kotlin send no token, so they do not see it. |
+| `429` | Rate limited, with `retry-after: 60` | Back off, then queue |
+| `5xx` | Server error | Back off, then queue |
+
+Rate limits are per minute: 240 for an attested org, across all of its
+devices, and 30 per client IP and bundle ID for unattested calls.
+`/attest` and `/attest/challenge` allow 10 per IP each.
+
+## Replays
+
+A request whose response was lost may be sent again. What happens then:
+
+| Endpoint | A repeat is |
+|---|---|
+| `/identify` | Merged. Attributes are shallow-merged into what is stored. |
+| `/attribute` | Merged. The last write for a transaction wins. |
+| `/open` | Counted once per user per UTC day |
+| `/adservices` | Ignored after the first for an install |
+| `/churn-survey/response` | Ignored when it carries the same `responseId` |
+| `/events` | Stored again. The server keeps no ID for events. |
+| `/feedback` | Stored again |
+| `/paywall/impression` | Counted again |
+
+## Limits
+
+Strings are trimmed and capped at 191 characters unless listed here. A
+required field over its cap counts as missing. An optional one is dropped.
+
+**Identify and open.** `osVersion` 40 characters, `deviceModel` 80,
+`locale` 40. `attributes` is a JSON object of at most 8,192 characters
+serialized.
+
+**Attribute.** `originalTransactionId` 1,024 characters. On Android it
+carries the Play purchase token.
+
+**Paywall.** `entitlement` 64 characters, `forceVariant` 32.
+`environment` is `Production`, `Sandbox` or `Xcode`, and anything else
+reads as `Production`. `kind` is `subscription` or `iap`. A list holds at
+most 20 SKUs. `ttlSeconds` is 900 while an experiment exists and 3,600
+otherwise. An empty `skus` answer means "render your compiled-in fallback".
+The server reads the first 50 `renderedSkus`.
+
+`forceVariant` previews a named variant. The server honors it only when
+`environment` is `Sandbox` or `Xcode`, an experiment is running or paused,
+and the variant exists. It answers with `forced: true` and records nothing.
+
+Installs that declare `Sandbox` or `Xcode` are left out of experiment
+results and shown as a separate count.
+
+**Events.**
+
+- At most 50 events per batch. A 51st rejects the whole batch with `400`.
+- A name matches `^[a-z][a-z0-9_]*$`, is at most 48 characters, and may not
+  start with `rh_`. An invalid name drops that event and lists it in
+  `dropped`.
+- An app keeps at most 32 distinct names. Further names are dropped and
+  listed in `rejectedNames`.
+- `properties` is a flat object of at most 2,048 characters serialized. A
+  larger one is removed and the event is kept.
+- `at` is clamped to between 7 days ago and 5 minutes ahead. Without it the
+  server uses its own clock.
+- The reserved `onboarding_step` event takes `{ step, index, value? }`.
+  `step` follows the name rules, `index` is an integer from 0 to 99, and
+  `value` is cut to 48 characters.
+
+**Feedback.** `kind` is `bug`, `idea`, `question` or `praise`. `message`
+is required, at most 5,000 characters. `rating` is an integer from 1 to 5.
+`data` and `metadata` are objects of at most 8,192 bytes each. Any
+violation rejects the request with `400`.
+
+**Churn survey.** The survey object is:
+
+```
+{ version, title, locale,
+  options: [{ key, title }],
+  other: { enabled, placeholder, key: "other" },
+  randomize, allowAdditionalInfo, shownOrder,
+  trigger: { onAutoRenewOff, maxPerUserDays },
+  sampleRate }
+```
+
+`reason` says why `show` is false: `unknown_app`, `not_configured`,
+`disabled`, `not_sampled` or `recently_answered`.
+
+In a response, send exactly one of `optionKey`, `otherText` or `skipped`.
+`otherText` and `additionalInfo` are cut to 1,000 characters, and
+`additionalInfo` is rejected when the survey has it turned off or the
+answer is a skip. `store` is `apple`, `google` or `stripe`. `occurredAt` is
+an ISO 8601 string. A response with `environment` `Sandbox` or `Xcode` is
+stored as test data.
+
+**AdServices.** `token` 8,192 characters. `environment` is `production`,
+`sandbox` or `debug` (lowercase, unlike the paywall's) and defaults to
+`production`.

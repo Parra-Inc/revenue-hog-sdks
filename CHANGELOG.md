@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## Unreleased
+## 0.5.4 (2026-12-07)
 
 ### Added
 - Swift: the package ships a privacy manifest (`PrivacyInfo.xcprivacy`)
@@ -12,6 +12,13 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   the SDK in their own manifest, and Xcode's privacy report includes it.
 
 ### Fixed
+- Swift: the churn survey's 90-day cap starts only when the survey appears.
+  With no window to present on, or on macOS and watchOS where there is no
+  survey UI, `presentChurnSurvey` and the automatic trigger used to cap the
+  survey anyway.
+- React Native: the Android churn survey check at `configure()` can no
+  longer surface as an unhandled promise rejection, for example when the
+  storage adapter throws.
 - All SDKs: `paywall` and `paywallShown` now send `platform`. Without it the
   server only looked for App Store apps, so an Android app on Google Play
   always got the compiled-in fallback, and one sharing its package name with

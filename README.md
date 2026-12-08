@@ -49,6 +49,16 @@ The wire format the SDKs share is in the
 directly or self-hosting. Longer walkthroughs are at
 [docs.revenuehog.dev/sdks](https://docs.revenuehog.dev/sdks).
 
+Using Claude Code? The
+[RevenueHog plugin](https://github.com/Parra-Inc/revenue-hog-skills) has a
+skill that adds the SDK to your app for you, plus skills for moving paywall
+products to the dashboard, running paywall experiments and querying revenue.
+
+```
+/plugin marketplace add Parra-Inc/revenue-hog-skills
+/plugin install revenuehog@revenuehog
+```
+
 Setup is one line at app launch on every platform, and there is no API key.
 On iOS the SDK proves which app is calling with App Attest. React Native
 and Android calls are matched to your app by bundle ID or package name and

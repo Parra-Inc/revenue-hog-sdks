@@ -45,19 +45,19 @@ final class LegacyAdServicesTests: XCTestCase {
         XCTAssertTrue(DiskQueue(directory: directory).load().isEmpty, file: file, line: line)
     }
 
-    func testRevenueHogLegacyKeySuppressesCapture() async {
+    func testRevenueHogAdServicesKeySuppressesCapture() async {
         await assertSuppressed("revenuehog.adservices.reported")
     }
 
-    func testSkipperLegacyKeySuppressesCapture() async {
+    func testAttributionAdServicesKeySuppressesCapture() async {
         await assertSuppressed("attribution.adservices.reported")
     }
 
-    func testThoughtfulLegacyKeySuppressesCapture() async {
+    func testAdServicesAttributionKeySuppressesCapture() async {
         await assertSuppressed("adservices.attribution.reported")
     }
 
-    func testAIDropsLegacyKeySuppressesCapture() async {
+    func testBareAdServicesKeySuppressesCapture() async {
         await assertSuppressed("adservices.reported")
     }
 

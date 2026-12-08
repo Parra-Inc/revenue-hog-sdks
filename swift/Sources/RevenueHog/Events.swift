@@ -279,10 +279,10 @@ extension HogClient {
     /// id, so capturing again on the first SDK launch would create a
     /// duplicate attribution row. Read only, never modified or deleted.
     static let legacyAdServicesReportedKeys = [
-        "revenuehog.adservices.reported",   // most apps
-        "attribution.adservices.reported",  // skipper
-        "adservices.attribution.reported",  // thoughtful
-        "adservices.reported",              // ai-drops apps
+        "revenuehog.adservices.reported",
+        "attribution.adservices.reported",
+        "adservices.attribution.reported",
+        "adservices.reported",
     ]
 
     /// Captures the Apple Ads token once per install. A launch without a

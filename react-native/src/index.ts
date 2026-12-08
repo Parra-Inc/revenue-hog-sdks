@@ -66,10 +66,21 @@ async function autoRenewOff(
   if (result.type !== 'notShown') await c.markChurnHandled(fresh);
 }
 
+/**
+ * The launch-time survey check on Android. Never rejects: a failure while
+ * reading purchases, claiming the cancellation or presenting is dropped, so
+ * it cannot surface as an unhandled promise rejection in the host app.
+ */
+function autoTriggerAtLaunch(c: HogClient): Promise<void> {
+  return tryReadAndroidRenewals()
+    .then((renewals) => (renewals.length > 0 ? autoRenewOff(c, renewals) : undefined))
+    .catch(() => undefined);
+}
+
 function withClient(name: string, work: (c: HogClient) => Promise<void>): Promise<void> {
   if (!client) {
     new Logger('warn').warn(
-      `${name} called before configure — call RevenueHog.configure() first`
+      `${name} called before configure, call RevenueHog.configure() first`
     );
     return Promise.resolve();
   }
@@ -99,10 +110,7 @@ export const RevenueHog = {
       void client.flush();
       void client.sendDailyOpen();
       if (config.churnSurveyAutoTrigger !== false) {
-        const c = client;
-        void tryReadAndroidRenewals().then((renewals) =>
-          renewals.length > 0 ? autoRenewOff(c, renewals) : undefined
-        );
+        void autoTriggerAtLaunch(client);
       }
       if (config.autoAttribution !== false) {
         unhookIap = tryHookReactNativeIap(

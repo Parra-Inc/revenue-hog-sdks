@@ -333,6 +333,28 @@ anonymous user gets its first open ping on the next UTC day.
   attribution token with the storefront country. The
   [API contract](../docs/api-contract.md) lists every field.
 
+## Privacy manifest
+
+The package ships its own `PrivacyInfo.xcprivacy`, so Xcode's privacy
+report for your app includes the SDK and you do not repeat its entries in
+your own manifest. It declares:
+
+- **Tracking**: none. No tracking domains, no IDFA, no fingerprinting, so
+  the SDK needs no App Tracking Transparency prompt.
+- **Collected data**, all linked to the user and none used for tracking:
+  purchase history, device ID (the install ID and anonymous user ID), user
+  ID, product interaction (events, opens, paywall impressions), customer
+  support (feedback), other user content (churn survey answers) and
+  advertising data (the Apple Ads token).
+- **Required-reason APIs**: `UserDefaults`, with reason `CA92.1`.
+
+The manifest lists everything the SDK can collect. Some of it only goes out
+when you use the matching feature: `identify`, `track`, `sendFeedback`, the
+churn survey, or Apple Ads attribution. Your answers to the App Privacy
+questions in App Store Connect are still yours to give, and should cover
+the features your app uses, plus anything you pass in `setAttributes` or
+event properties.
+
 ## Troubleshooting
 
 - **Nothing shows up**: make sure your App Store Connect key is connected

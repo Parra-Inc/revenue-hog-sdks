@@ -5,6 +5,12 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 
 ## Unreleased
 
+### Added
+- Swift: the package ships a privacy manifest (`PrivacyInfo.xcprivacy`)
+  declaring the data the SDK can collect, none of it used for tracking, and
+  its `UserDefaults` use (reason `CA92.1`). Apps no longer declare these for
+  the SDK in their own manifest, and Xcode's privacy report includes it.
+
 ### Fixed
 - All SDKs: `paywall` and `paywallShown` now send `platform`. Without it the
   server only looked for App Store apps, so an Android app on Google Play

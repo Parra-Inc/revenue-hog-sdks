@@ -32,6 +32,8 @@ tell a server: who your users are, and what your paywall shows them.
 Revenue numbers never depend on the SDK. If it is offline or missing, your
 revenue data is unaffected and customers stay anonymous. The SDKs do not
 read the IDFA or the Android advertising ID, and they do no fingerprinting.
+The Swift package ships an Apple privacy manifest that declares what it
+collects.
 
 ## Guides
 

@@ -189,9 +189,20 @@ extension HogClient {
         return survey
     }
 
-    /// Stamps the local frequency cap. Called as the survey appears.
-    func churnSurveyShown() {
+    /// Stamps the local frequency cap. Called just before the survey is
+    /// presented, so a second call cannot show it twice. Returns the previous
+    /// stamp for `churnSurveyNotShown(restoring:)`.
+    @discardableResult
+    func churnSurveyShown() -> Date? {
+        let previous = storage.churnSurveyShownAt
         storage.churnSurveyShownAt = now()
+        return previous
+    }
+
+    /// Undoes `churnSurveyShown()` when the sheet never appeared (no window,
+    /// or a platform without survey UI), so the cap does not start.
+    func churnSurveyNotShown(restoring previous: Date?) {
+        storage.churnSurveyShownAt = previous
     }
 
     /// Records the answer (or the skip). Queued and retried like identify;

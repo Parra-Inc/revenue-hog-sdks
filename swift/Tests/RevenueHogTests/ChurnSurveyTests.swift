@@ -93,6 +93,26 @@ final class ChurnSurveyTests: XCTestCase {
         XCTAssertNil(again)
     }
 
+    func testCapStartsOnlyWhenTheSurveyAppears() async {
+        let store = MemoryStore()
+        // Fetch, fetch, fetch, the skip's answer, fetch.
+        let transport = MockTransport(script: [
+            .json(200, surveyJSON), .json(200, surveyJSON), .json(200, surveyJSON),
+            .json(200, #"{"ok":true,"id":"r1"}"#), .json(200, surveyJSON),
+        ])
+        let client = TestSupport.makeClient(transport: transport, store: store)
+
+        let missed = await RevenueHog.present(client, ignoreTrigger: true, productId: nil) { _ in .notShown }
+        XCTAssertEqual(missed, .notShown)
+        let afterMiss = await client.churnSurvey()
+        XCTAssertNotNil(afterMiss, "a survey that never appeared must not start the cap")
+
+        let shown = await RevenueHog.present(client, ignoreTrigger: true, productId: nil) { _ in .skipped }
+        XCTAssertEqual(shown, .skipped)
+        let afterShow = await client.churnSurvey()
+        XCTAssertNil(afterShow)
+    }
+
     func testServerShowFalseIsRespected() async {
         let transport = MockTransport(script: [.json(200, #"{"survey":null,"show":false,"reason":"not_configured"}"#)])
         let client = TestSupport.makeClient(transport: transport)

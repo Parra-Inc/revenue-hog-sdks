@@ -202,12 +202,20 @@ public enum RevenueHog {
         return await present(client, ignoreTrigger: true, productId: productId)
     }
 
-    private static func present(
-        _ client: HogClient, ignoreTrigger: Bool, productId: String?
+    /// `presenter` is a seam for tests; the app always gets the built-in sheet.
+    static func present(
+        _ client: HogClient,
+        ignoreTrigger: Bool,
+        productId: String?,
+        presenter: @MainActor (ChurnSurvey) async -> ChurnSurveyResult = { await ChurnSurveyPresenter.present($0) }
     ) async -> ChurnSurveyResult {
         guard let survey = await client.churnSurvey(ignoreTrigger: ignoreTrigger) else { return .notShown }
-        await client.churnSurveyShown()
-        let result = await ChurnSurveyPresenter.present(survey)
+        let previous = await client.churnSurveyShown()
+        let result = await presenter(survey)
+        if result == .notShown {
+            // Nothing appeared, so the cap must not start.
+            await client.churnSurveyNotShown(restoring: previous)
+        }
         await client.submitChurnSurvey(survey, result: result, productId: productId)
         return result
     }

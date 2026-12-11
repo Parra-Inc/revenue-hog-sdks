@@ -30,7 +30,7 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.6.0")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.6.1")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the

@@ -3,6 +3,20 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.6.1 (2026-12-11)
+
+### Fixed
+- All SDKs: the daily open ping counts only when the person brings the app
+  to the foreground. A background launch (background refresh, a silent push
+  such as CloudKit sync, a notification action handled in the background, an
+  Android job or broadcast) used to send it from `configure()` and count the
+  person as active that day without them opening the app. Swift sends it at
+  launch only when the app is already active and otherwise waits for "did
+  become active"; app extensions never send it. Android sends it on the first
+  activity resume, so call `configure()` in `Application.onCreate`. React
+  Native skips the launch ping when `AppState` is `background` and sends it on
+  the first change to `active`. No API change.
+
 ## 0.6.0 (2026-12-10)
 
 ### Changed

@@ -38,7 +38,7 @@ Then add `mavenLocal()` to your repositories and depend on it:
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.revenuehog:revenuehog-android:0.6.0")
+    implementation("com.revenuehog:revenuehog-android:0.6.1")
 }
 ```
 

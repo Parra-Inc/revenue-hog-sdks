@@ -361,8 +361,13 @@ export class HogClient {
 
   /**
    * One `POST /api/sdk/v1/open` per device per UTC day, under the current
-   * app user id (anonymous before login). The server creates the customer on
-   * first open. Best-effort, never queued: a missed day retries next launch.
+   * app user id (anonymous before login). The server creates the user on
+   * first open and records the day as active. Called at launch and each time
+   * the app returns to the foreground, so a session resumed on a new day
+   * still counts. Carries the app version and, when known, the store
+   * environment, which keeps dev and TestFlight opens out of production user
+   * counts. Best-effort, never queued: a missed day retries on the next
+   * launch or foreground.
    */
   sendDailyOpen(): Promise<void> {
     return this.run(async () => {
@@ -378,6 +383,8 @@ export class HogClient {
         ...(this.device.osVersion ? { osVersion: this.device.osVersion } : {}),
         ...(this.device.deviceModel ? { deviceModel: this.device.deviceModel } : {}),
         ...(this.device.locale ? { locale: this.device.locale } : {}),
+        ...(this.device.appVersion ? { appVersion: this.device.appVersion } : {}),
+        ...(this.paywallEnvironment() ? { environment: this.paywallEnvironment() } : {}),
       });
       if (await this.deliver(OPEN_PATH, body, 2)) {
         await this.storage.setItem('rh_last_open_day', today);
@@ -479,7 +486,7 @@ export class HogClient {
 
   // ── internals ────────────────────────────────────────────────────────────
 
-  /** The environment declared on paywall fetches (see `storeEnvironment`). */
+  /** The environment declared on paywall fetches and the open ping (see `storeEnvironment`). */
   private paywallEnvironment(): string | undefined {
     if (this.storeEnvironment) return this.storeEnvironment;
     return typeof __DEV__ !== 'undefined' && __DEV__ ? 'Xcode' : undefined;

@@ -22,7 +22,8 @@ POST /attribute          { appUserId, bundleId, originalTransactionId,
                            platform?, productId?, jws? }
                          -> { ok }
 POST /open               { appUserId, bundleId, platform?, osVersion?,
-                           deviceModel?, locale? }
+                           deviceModel?, locale?, appVersion?,
+                           environment? }
                          -> { ok, id, counted }
 
 POST /paywall            { appUserId, bundleId, installId, entitlement,

@@ -147,6 +147,23 @@ class ChurnSurveyTest {
     }
 
     @Test
+    fun dailyOpenCarriesAppVersionAndNoEnvironmentOnReleaseBuilds() {
+        val transport = FakeTransport()
+        TestSupport.makeClient(transport).sendDailyOpen()
+        val body = transport.requests.single { it.url.endsWith("/api/sdk/v1/open") }.json
+        assertEquals("2.1.0", body.getString("appVersion"))
+        assertFalse(body.has("environment"))
+    }
+
+    @Test
+    fun dailyOpenFromADebuggableBuildDeclaresSandbox() {
+        val transport = FakeTransport()
+        TestSupport.makeClient(transport, debuggable = true).sendDailyOpen()
+        val body = transport.requests.single { it.url.endsWith("/api/sdk/v1/open") }.json
+        assertEquals("Sandbox", body.getString("environment"))
+    }
+
+    @Test
     fun firstIdentifyCarriesAnonymousId() {
         val transport = FakeTransport()
         val client = TestSupport.makeClient(transport)

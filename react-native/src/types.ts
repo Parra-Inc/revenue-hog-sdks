@@ -32,11 +32,12 @@ export interface RevenueHogConfig {
   /** Default `'warn'`. */
   logLevel?: LogLevel;
   /**
-   * StoreKit environment for paywall experiment health
+   * StoreKit environment for paywall experiment health and user counts
    * (`'Production' | 'Sandbox' | 'Xcode'`). React Native cannot read
    * AppTransaction, so pass it when you know it (e.g. a TestFlight build
    * config). Unset, a `__DEV__` build declares `'Xcode'` on paywall fetches
-   * (so `forceVariant` previews work and dev traffic stays out of results)
+   * and the open ping (so `forceVariant` previews work and dev traffic stays
+   * out of results and user counts)
    * and a release build declares nothing, which the server reads as
    * Production.
    */

@@ -271,11 +271,16 @@ title, options and placeholder come localized from the dashboard.
 
 ## Customer opens
 
-`configure()` sends one `POST /api/sdk/v1/open` per device per UTC day with
-the current app user ID, so every person who opens the app is a customer in
-the dashboard, not only subscribers. The first `identify(userId:)` sends the
-anonymous ID along so the server merges the two. After `reset()`, the new
-anonymous user gets its first open ping on the next UTC day.
+The SDK sends one `POST /api/sdk/v1/open` per device per UTC day with the
+current app user ID, from `configure()` and each time the app returns to the
+foreground. Every person who opens the app is a user in the dashboard, not
+only subscribers, and each day they open it counts toward daily, weekly and
+monthly active users. The ping carries the app version and, when StoreKit
+reports it, the store environment, so TestFlight and debug opens stay out of
+production user counts.
+The first `identify(userId:)` sends the anonymous ID along so the server merges the
+two. After `reset()`, the new anonymous user gets its first open ping on the
+next UTC day.
 
 ## With and without the SDK
 

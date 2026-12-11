@@ -12,12 +12,12 @@ data class DeviceInfo(
     val osVersion: String? = null,
     val deviceModel: String? = null,
     val locale: String? = null,
-    /** versionName, sent with feedback. */
+    /** versionName, sent with feedback and the daily open ping. */
     val appVersion: String? = null,
     /**
-     * True for a debuggable build. Paywall fetches then declare a
-     * non-production environment, so `forceVariant` previews work and dev
-     * traffic stays out of experiment results.
+     * True for a debuggable build. Paywall fetches and the daily open ping
+     * then declare a non-production environment, so `forceVariant` previews
+     * work and dev traffic stays out of experiment results and user counts.
      */
     val debuggable: Boolean = false,
 )
@@ -84,6 +84,19 @@ internal object Payloads {
             for ((key, value) in attributes) attrs.put(key, value)
             json.put("attributes", attrs)
         }
+        return json
+    }
+
+    /**
+     * The daily open ping: the identify body plus what the active-user
+     * counts need. `appVersion` splits users by version; `environment` keeps
+     * debug builds out of production counts. Play has no store environment
+     * to read, so a release build says nothing rather than claim Production.
+     */
+    fun open(appUserId: String, device: DeviceInfo): JSONObject {
+        val json = identify(appUserId, device, null)
+        device.appVersion?.let { json.put("appVersion", it) }
+        if (device.debuggable) json.put("environment", "Sandbox")
         return json
     }
 

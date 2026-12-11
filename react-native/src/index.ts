@@ -1,6 +1,7 @@
 import { HogClient } from './client';
 import { Logger } from './logger';
 import { tryHookReactNativeIap, tryReadAndroidRenewals } from './autoAttribution';
+import { tryHookAppState } from './foreground';
 import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSurveySheet';
 import type {
   AdServicesTokenOptions,
@@ -26,6 +27,7 @@ import type {
 
 let client: HogClient | undefined;
 let unhookIap: (() => void) | undefined;
+let unhookForeground: (() => void) | undefined;
 let presenter: ChurnSurveyPresenter | undefined;
 
 async function presentWith(
@@ -105,10 +107,15 @@ export const RevenueHog = {
     try {
       unhookIap?.();
       unhookIap = undefined;
-      client = new HogClient(config);
+      unhookForeground?.();
+      unhookForeground = undefined;
+      const created = new HogClient(config);
+      client = created;
       presenter = config.churnSurveyPresenter;
       void client.flush();
       void client.sendDailyOpen();
+      // The once-per-UTC-day guard makes every other foreground a no-op.
+      unhookForeground = tryHookAppState(() => void created.sendDailyOpen());
       if (config.churnSurveyAutoTrigger !== false) {
         void autoTriggerAtLaunch(client);
       }

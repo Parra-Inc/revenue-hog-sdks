@@ -193,6 +193,23 @@ describe('daily open ping', () => {
     expect(opens).toHaveLength(2);
   });
 
+  it('carries the app version, and the store environment when configured', async () => {
+    const transport = mockFetch();
+    const { client } = makeClient(transport, { storeEnvironment: 'Sandbox' });
+    await client.sendDailyOpen();
+    const open = transport.requests.find((r) => r.url.endsWith('/api/sdk/v1/open'));
+    expect(open?.body.appVersion).toBe('2.1.0');
+    expect(open?.body.environment).toBe('Sandbox');
+  });
+
+  it('says nothing about the environment when it is not known', async () => {
+    const transport = mockFetch();
+    const { client } = makeClient(transport);
+    await client.sendDailyOpen();
+    const open = transport.requests.find((r) => r.url.endsWith('/api/sdk/v1/open'));
+    expect(open && 'environment' in open.body).toBe(false);
+  });
+
   it('first identify carries the anonymous id for the merge', async () => {
     const transport = mockFetch();
     const { client } = makeClient(transport);

@@ -27,7 +27,8 @@ tell a server: who your users are, and what your paywall shows them.
 - **Apple Ads attribution.** On iOS the SDK sends the AdServices token once
   per install, so RevenueHog can tie an install to its campaign.
 - **Every user, not only payers.** One open ping per device per day makes
-  each person who opens the app a customer in the dashboard.
+  each person who opens the app a user in the dashboard, and counts the day
+  toward daily, weekly and monthly active users.
 
 Revenue numbers never depend on the SDK. If it is offline or missing, your
 revenue data is unaffected and customers stay anonymous. The SDKs do not

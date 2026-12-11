@@ -21,6 +21,7 @@ public enum RevenueHog {
     private static let lock = NSLock()
     private static var client: HogClient?
     private static var listener: Task<Void, Never>?
+    private static var foregroundObserver: NSObjectProtocol?
 
     /// Sets up the SDK. Call once, as early as possible. Safe to call
     /// again (reconfigures); safe to never call (everything else no-ops).
@@ -43,6 +44,17 @@ public enum RevenueHog {
             listener = TransactionObserver.start(client: client)
         }
         #endif
+        // An app left in the background overnight never relaunches, so the
+        // launch ping alone would miss the next day. The once-per-UTC-day
+        // guard makes every other activation a no-op.
+        if let observer = foregroundObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+        foregroundObserver = Lifecycle.didBecomeActive.map { name in
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
+                Task { await client.sendDailyOpen() }
+            }
+        }
     }
 
     /// Tells RevenueHog who this user is. Anything reported before this

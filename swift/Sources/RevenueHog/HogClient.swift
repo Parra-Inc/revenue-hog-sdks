@@ -33,6 +33,8 @@ actor HogClient {
     /// timing; nil means unknown, which the server reads as Production.
     private let storeEnvironmentSource: @Sendable () async -> String?
     private var storeEnvironmentTask: Task<Void, Never>?
+    /// True while an open ping is being sent (see `sendDailyOpen`).
+    private var openInFlight = false
     private var environmentWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// How long a paywall fetch waits for the environment on a cold start.
@@ -154,21 +156,34 @@ actor HogClient {
 
     /// One `POST /api/sdk/v1/open` per device per UTC day, under the current
     /// app user id (the anonymous id before login). The server creates the
-    /// customer on first open. Best-effort and never queued: a missed day is
-    /// simply retried on the next launch.
+    /// user on first open and records the day as active. Called at launch
+    /// and every time the app becomes active, so a session resumed from the
+    /// background on a new day still counts. Best-effort and never queued: a
+    /// missed day is simply retried on the next launch or foreground.
     func sendDailyOpen() async {
         let today = Self.utcDay(now())
         guard storage.lastOpenDay != today else {
             log.debug("open already sent today, skipped")
             return
         }
+        // Launch and the first "became active" arrive together, and this
+        // method suspends below: without the flag both would send.
+        guard !openInFlight else { return }
+        openInFlight = true
+        defer { openInFlight = false }
+        // The server files the day under production or sandbox from this
+        // field, so a cold-start ping waits for StoreKit like a paywall
+        // fetch does, then goes without it.
+        await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
         let payload = OpenPayload(
             appUserId: appUserId,
             bundleId: device.bundleId,
             platform: device.platform,
             osVersion: device.osVersion,
             deviceModel: device.deviceModel,
-            locale: device.locale
+            locale: device.locale,
+            appVersion: device.appVersion,
+            environment: storeEnvironment
         )
         guard let body = try? Payloads.encoder.encode(payload) else { return }
         if await deliver(path: "/api/sdk/v1/open", body: body, attempts: 2) {

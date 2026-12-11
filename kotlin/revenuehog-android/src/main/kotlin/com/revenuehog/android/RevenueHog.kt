@@ -1,12 +1,14 @@
 package com.revenuehog.android
 
 import android.app.Activity
+import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.os.Handler
 import android.os.Looper
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.Bundle
 import android.util.Log
 import java.lang.reflect.Proxy
 import java.util.Locale
@@ -36,6 +38,29 @@ object RevenueHog {
 
     @Volatile
     private var autoTrigger = true
+
+    /**
+     * An app left in the background overnight is resumed, not relaunched, so
+     * the ping at [configure] alone would miss the next day. Registered once
+     * per process and always talks to the current client; the once-per-UTC-
+     * day guard makes every other resume a no-op.
+     */
+    private val foreground = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) {
+            try {
+                client?.sendDailyOpen()
+            } catch (t: Throwable) {
+                Log.d("RevenueHog", "open on resume failed: ${t.message}")
+            }
+        }
+
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityStarted(activity: Activity) {}
+        override fun onActivityPaused(activity: Activity) {}
+        override fun onActivityStopped(activity: Activity) {}
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+        override fun onActivityDestroyed(activity: Activity) {}
+    }
 
     /** Sets up the SDK. Call once, as early as possible. Never throws. */
     @JvmStatic
@@ -68,6 +93,12 @@ object RevenueHog {
             autoTrigger = options.enableChurnSurveyAutoTrigger
             created.flush()
             created.sendDailyOpen()
+            (app as? Application)?.let {
+                // Unregistering first keeps a second configure() from
+                // doubling the callback.
+                it.unregisterActivityLifecycleCallbacks(foreground)
+                it.registerActivityLifecycleCallbacks(foreground)
+            }
         } catch (t: Throwable) {
             Log.d("RevenueHog", "configure failed: ${t.message}")
         }

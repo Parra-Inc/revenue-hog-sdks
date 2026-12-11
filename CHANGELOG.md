@@ -3,6 +3,32 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## Unreleased
+
+### Changed
+- All SDKs: the daily open ping is also sent when the app returns to the
+  foreground, not only from `configure()`. An app left in the background
+  overnight is resumed, not relaunched, so its next day used to go
+  uncounted and daily active users ran low. Still at most one request per
+  device per UTC day. Swift listens for the platform's "did become active"
+  notification, Android for activity resumes, React Native for `AppState`.
+- All SDKs: the open ping carries `appVersion`, so active users can be split
+  by app version.
+- All SDKs: the open ping carries the store `environment` when it is known,
+  so TestFlight, debug and simulator opens stay out of production user
+  counts. Swift reads StoreKit's environment and waits up to one second for
+  it on a cold start; Android declares `Sandbox` on debuggable builds; React
+  Native uses `storeEnvironment` from `configure()`, else `Xcode` in
+  `__DEV__`. Nothing is sent when it is not known.
+
+Both fields were already sent on other calls (feedback, paywall fetches), so
+the data the SDK collects is unchanged and the privacy manifest needs no
+update.
+
+### Fixed
+- Swift: `configure()` followed at once by the app becoming active can no
+  longer send the open ping twice.
+
 ## 0.5.4 (2026-12-07)
 
 ### Added

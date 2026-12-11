@@ -15,7 +15,8 @@ struct IdentifyPayload: Codable, Equatable {
 }
 
 /// Body for `POST /api/sdk/v1/open`, the once-a-day open ping that makes
-/// everyone who opens the app a customer, not only subscribers.
+/// everyone who opens the app a user, not only subscribers, and records the
+/// day as one they were active on.
 struct OpenPayload: Codable, Equatable {
     var appUserId: String
     var bundleId: String
@@ -23,6 +24,12 @@ struct OpenPayload: Codable, Equatable {
     var osVersion: String?
     var deviceModel: String?
     var locale: String?
+    /// `CFBundleShortVersionString`, so active users can be split by version.
+    var appVersion: String? = nil
+    /// StoreKit's environment ("Production" | "Sandbox" | "Xcode"), so
+    /// TestFlight and debug opens stay out of production user counts.
+    /// Omitted when it could not be read.
+    var environment: String? = nil
 }
 
 /// Response from `GET /api/sdk/v1/churn-survey`. Everything is optional so a

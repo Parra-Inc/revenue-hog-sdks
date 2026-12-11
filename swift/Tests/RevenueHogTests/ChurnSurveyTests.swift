@@ -199,6 +199,55 @@ final class OpenPingTests: XCTestCase {
         XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 2)
     }
 
+    func testOpenCarriesAppVersionAndStoreEnvironment() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: { "Sandbox" })
+        await client.start()
+        let body = transport.recorded.first { $0.url.path == "/api/sdk/v1/open" }?.json
+        XCTAssertEqual(body?["appVersion"] as? String, "2.1.0")
+        XCTAssertEqual(body?["environment"] as? String, "Sandbox")
+    }
+
+    /// The server files the day as production or sandbox from this field, so
+    /// a cold-start ping must not go out before StoreKit answers.
+    func testOpenWaitsForAnEnvironmentStillResolving() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: {
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            return "Production"
+        })
+        await client.start()
+        let body = transport.recorded.first { $0.url.path == "/api/sdk/v1/open" }?.json
+        XCTAssertEqual(body?["environment"] as? String, "Production")
+    }
+
+    func testOpenOmitsAnEnvironmentThatNeverResolves() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport)
+        await client.start()
+        let body = transport.recorded.first { $0.url.path == "/api/sdk/v1/open" }?.json
+        XCTAssertNotNil(body)
+        XCTAssertNil(body?["environment"])
+    }
+
+    /// Launch and the first "became active" arrive together; one ping, not two.
+    func testConcurrentOpensSendOnce() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            return "Production"
+        })
+        async let launch: Void = client.start()
+        async let foreground: Void = client.sendDailyOpen()
+        _ = await (launch, foreground)
+        await client.sendDailyOpen()
+        XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 1)
+    }
+
+    func testLifecycleSignalExistsOnApplePlatforms() {
+        XCTAssertNotNil(Lifecycle.didBecomeActive)
+    }
+
     func testFailedOpenIsRetriedNextLaunch() async {
         let store = MemoryStore()
         let transport = MockTransport(script: [.networkError, .networkError])

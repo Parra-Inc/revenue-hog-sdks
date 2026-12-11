@@ -6,6 +6,7 @@
 
 /** The slice of react-native's `AppState` this needs. */
 export interface AppStateLike {
+  currentState?: string | null;
   addEventListener?: (
     type: 'change',
     listener: (state: string) => void
@@ -47,5 +48,25 @@ export function tryHookAppState(onActive: () => void): (() => void) | undefined 
   } catch {
     // not running inside react-native (tests, node)
     return undefined;
+  }
+}
+
+/**
+ * True when the app was started without the person opening it: an iOS
+ * background launch (background fetch, a silent push) or an Android headless
+ * task. Only `'background'` counts; an unknown state is treated as a
+ * foreground launch so an app that is already open never misses its ping.
+ */
+export function launchedInBackground(appState: AppStateLike | undefined): boolean {
+  return appState?.currentState === 'background';
+}
+
+/** `launchedInBackground` on react-native's own AppState. False outside React Native. */
+export function tryLaunchedInBackground(): boolean {
+  try {
+    const rn = require('react-native') as { AppState?: AppStateLike } | undefined;
+    return launchedInBackground(rn?.AppState);
+  } catch {
+    return false;
   }
 }

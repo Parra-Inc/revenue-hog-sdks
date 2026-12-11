@@ -1,7 +1,7 @@
 import { HogClient } from './client';
 import { Logger } from './logger';
 import { tryHookReactNativeIap, tryReadAndroidRenewals } from './autoAttribution';
-import { tryHookAppState } from './foreground';
+import { tryHookAppState, tryLaunchedInBackground } from './foreground';
 import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSurveySheet';
 import type {
   AdServicesTokenOptions,
@@ -113,7 +113,9 @@ export const RevenueHog = {
       client = created;
       presenter = config.churnSurveyPresenter;
       void client.flush();
-      void client.sendDailyOpen();
+      // Only the person bringing the app forward counts as an open: a
+      // background launch waits for the first 'active' change instead.
+      if (!tryLaunchedInBackground()) void client.sendDailyOpen();
       // The once-per-UTC-day guard makes every other foreground a no-op.
       unhookForeground = tryHookAppState(() => void created.sendDailyOpen());
       if (config.churnSurveyAutoTrigger !== false) {

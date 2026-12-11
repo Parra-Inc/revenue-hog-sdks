@@ -43,6 +43,10 @@ actor HogClient {
     /// Production results.
     static let storeEnvironmentWait: TimeInterval = 1
 
+    /// Whether the app is in the foreground. Injectable so tests can launch
+    /// in the background.
+    private let isForeground: @Sendable () async -> Bool
+
     /// Wall clock, injectable so the daily open ping and the churn survey
     /// frequency cap are testable.
     let now: @Sendable () -> Date
@@ -91,9 +95,11 @@ actor HogClient {
         storefront: @escaping @Sendable () async -> String? = AdServicesSource.storefront,
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { UserDefaults.standard.bool(forKey: $0) },
         eventFlushDelay: TimeInterval = 10,
-        storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current
+        storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current,
+        isForeground: @escaping @Sendable () async -> Bool = { await Lifecycle.isActive() }
     ) {
         self.storeEnvironmentSource = storeEnvironmentSource
+        self.isForeground = isForeground
         self.legacyAdServicesFlag = legacyAdServicesFlag
         self.adServicesToken = adServicesToken
         self.storefront = storefront
@@ -136,12 +142,19 @@ actor HogClient {
 
     /// Called once from `configure()`: kicks off App Attest enrollment,
     /// replays anything still queued from a previous launch, and sends the
-    /// daily open ping.
+    /// daily open ping if the app is already in the foreground.
     func start() async {
         ensureEnrollmentStarted()
         startStoreEnvironmentResolution()
         await flushAll()
-        await sendDailyOpen()
+        // Only the person bringing the app forward counts as an open. A
+        // background launch skips it, and a foreground launch that is not
+        // active yet gets it from the "became active" notification.
+        if await isForeground() {
+            await sendDailyOpen()
+        } else {
+            log.debug("launched in the background, open ping waits for the foreground")
+        }
         if options.enableAdServicesAttribution {
             await sendAdServicesTokenIfNeeded()
         }
@@ -156,9 +169,10 @@ actor HogClient {
 
     /// One `POST /api/sdk/v1/open` per device per UTC day, under the current
     /// app user id (the anonymous id before login). The server creates the
-    /// user on first open and records the day as active. Called at launch
-    /// and every time the app becomes active, so a session resumed from the
-    /// background on a new day still counts. Best-effort and never queued: a
+    /// user on first open and records the day as active. Called when the
+    /// app becomes active, and at launch if it already is, so a session
+    /// resumed from the background on a new day still counts and a
+    /// background launch does not. Best-effort and never queued: a
     /// missed day is simply retried on the next launch or foreground.
     func sendDailyOpen() async {
         let today = Self.utcDay(now())

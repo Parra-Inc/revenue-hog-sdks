@@ -384,7 +384,10 @@ state you have.
 
 The SDK sends one `POST /api/sdk/v1/open` per device per UTC day with the
 current app user ID, from `configure()` and each time the app returns to the
-foreground. Every person who opens the app is a user in the dashboard, not
+foreground. When the app was started in the background (`AppState` is
+`background` at `configure()`: an iOS background fetch or silent push, an
+Android headless task) the launch sends nothing, and the first change to
+`active` sends it instead. Every person who opens the app is a user in the dashboard, not
 only subscribers, and each day they open it counts toward daily, weekly and
 monthly active users. The ping carries the app version and, when known, the
 store environment (`storeEnvironment` in `configure()`, else `Xcode` in

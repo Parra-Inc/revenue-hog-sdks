@@ -362,9 +362,10 @@ export class HogClient {
   /**
    * One `POST /api/sdk/v1/open` per device per UTC day, under the current
    * app user id (anonymous before login). The server creates the user on
-   * first open and records the day as active. Called at launch and each time
-   * the app returns to the foreground, so a session resumed on a new day
-   * still counts. Carries the app version and, when known, the store
+   * first open and records the day as active. Called each time the app
+   * returns to the foreground, and at launch unless the app was started in
+   * the background, so a session resumed on a new day still counts and a
+   * background launch does not. Carries the app version and, when known, the store
    * environment, which keeps dev and TestFlight opens out of production user
    * counts. Best-effort, never queued: a missed day retries on the next
    * launch or foreground.

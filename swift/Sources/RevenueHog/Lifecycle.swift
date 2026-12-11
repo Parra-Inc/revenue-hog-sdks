@@ -23,4 +23,24 @@ enum Lifecycle {
         return nil
         #endif
     }
+
+    /// Whether the person has the app in the foreground right now. False
+    /// during a background launch (background refresh, a silent push, a
+    /// notification action handled in the background) and in app
+    /// extensions. True on platforms with no lifecycle signal, where every
+    /// launch is a foreground one.
+    @MainActor
+    static func isActive() -> Bool {
+        #if canImport(UIKit) && !os(watchOS)
+        // UIApplication.shared does not exist in an app extension.
+        guard !Bundle.main.bundlePath.hasSuffix(".appex") else { return false }
+        return UIApplication.shared.applicationState == .active
+        #elseif canImport(AppKit)
+        return NSApplication.shared.isActive
+        #elseif canImport(WatchKit)
+        return WKExtension.shared().applicationState == .active
+        #else
+        return true
+        #endif
+    }
 }

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { hookForeground, tryHookAppState, type AppStateLike } from '../src/foreground';
+import {
+  hookForeground,
+  launchedInBackground,
+  tryHookAppState,
+  tryLaunchedInBackground,
+  type AppStateLike,
+} from '../src/foreground';
 import { memoryStorage } from '../src/storage';
 import { makeClient, mockFetch } from './helpers';
 
@@ -62,5 +68,20 @@ describe('hookForeground', () => {
     emit('active');
     await Promise.all(pending);
     expect(opens()).toBe(2);
+  });
+});
+
+describe('launchedInBackground', () => {
+  it('is true only for a background launch', () => {
+    expect(launchedInBackground({ currentState: 'background' })).toBe(true);
+    expect(launchedInBackground({ currentState: 'active' })).toBe(false);
+    expect(launchedInBackground({ currentState: 'inactive' })).toBe(false);
+    expect(launchedInBackground({ currentState: 'unknown' })).toBe(false);
+    expect(launchedInBackground({})).toBe(false);
+    expect(launchedInBackground(undefined)).toBe(false);
+  });
+
+  it('is false outside React Native', () => {
+    expect(tryLaunchedInBackground()).toBe(false);
   });
 });

@@ -192,10 +192,10 @@ internal class HogClient(
     /**
      * One `POST /api/sdk/v1/open` per device per UTC day, under the current
      * app user id (anonymous before login). The server creates the user on
-     * first open and records the day as active. Called at launch and each
-     * time an activity resumes, so a session resumed from the background on
-     * a new day still counts. Best-effort, never queued: a missed day
-     * retries on the next launch or resume.
+     * first open and records the day as active. Called each time an activity
+     * resumes, so a session resumed from the background on a new day still
+     * counts and a process started in the background does not. Best-effort,
+     * never queued: a missed day retries on the next resume.
      */
     fun sendDailyOpen() = run {
         val today = ChurnSurveyRules.utcDay(now())

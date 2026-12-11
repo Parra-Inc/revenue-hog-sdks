@@ -244,6 +244,25 @@ final class OpenPingTests: XCTestCase {
         XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 1)
     }
 
+    /// Background refresh, a silent push or a notification action launches
+    /// the app without the person opening it: no open that day.
+    func testBackgroundLaunchSendsNoOpen() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, isForeground: { false })
+        await client.start()
+        XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 0)
+    }
+
+    /// The person brings a background-launched app forward later the same
+    /// day: the "became active" ping counts it.
+    func testForegroundAfterBackgroundLaunchSendsOpen() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, isForeground: { false })
+        await client.start()
+        await client.sendDailyOpen()
+        XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 1)
+    }
+
     func testLifecycleSignalExistsOnApplePlatforms() {
         XCTAssertNotNil(Lifecycle.didBecomeActive)
     }

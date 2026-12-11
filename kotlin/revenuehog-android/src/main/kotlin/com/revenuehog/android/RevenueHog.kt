@@ -40,10 +40,13 @@ object RevenueHog {
     private var autoTrigger = true
 
     /**
-     * An app left in the background overnight is resumed, not relaunched, so
-     * the ping at [configure] alone would miss the next day. Registered once
-     * per process and always talks to the current client; the once-per-UTC-
-     * day guard makes every other resume a no-op.
+     * Sends the daily open ping. Only an activity resuming counts as an open,
+     * because that is the person bringing the app to the foreground; a
+     * process started for a push, a job or a broadcast resumes no activity
+     * and sends nothing. An app left in the background overnight is resumed,
+     * not relaunched, so this also covers the next day. Registered once per
+     * process and always talks to the current client; the once-per-UTC-day
+     * guard makes every other resume a no-op.
      */
     private val foreground = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityResumed(activity: Activity) {
@@ -92,7 +95,8 @@ object RevenueHog {
             client = created
             autoTrigger = options.enableChurnSurveyAutoTrigger
             created.flush()
-            created.sendDailyOpen()
+            // No open ping here: configure() runs in Application.onCreate for
+            // background starts too. The first activity resume sends it.
             (app as? Application)?.let {
                 // Unregistering first keeps a second configure() from
                 // doubling the callback.

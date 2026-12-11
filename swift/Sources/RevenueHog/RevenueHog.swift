@@ -22,6 +22,7 @@ public enum RevenueHog {
     private static var client: HogClient?
     private static var listener: Task<Void, Never>?
     private static var foregroundObserver: NSObjectProtocol?
+    private static var rolloverTask: Task<Void, Never>?
 
     /// Sets up the SDK. Call once, as early as possible. Safe to call
     /// again (reconfigures); safe to never call (everything else no-ops).
@@ -53,6 +54,19 @@ public enum RevenueHog {
         foregroundObserver = Lifecycle.didBecomeActive.map { name in
             NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
                 Task { await client.sendDailyOpen() }
+            }
+        }
+        // A session that runs across UTC midnight never becomes active
+        // again, so the new day gets its ping from a timer, and only while
+        // the app is in the foreground. The sleep does not advance while the
+        // device is asleep; it then fires late and the day guard decides.
+        rolloverTask?.cancel()
+        rolloverTask = Task {
+            while !Task.isCancelled {
+                let wait = DayRollover.delay(from: Date())
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+                if Task.isCancelled { return }
+                if await Lifecycle.isActive() { await client.sendDailyOpen() }
             }
         }
     }

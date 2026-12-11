@@ -1,7 +1,7 @@
 import { HogClient } from './client';
 import { Logger } from './logger';
 import { tryHookReactNativeIap, tryReadAndroidRenewals } from './autoAttribution';
-import { tryHookAppState, tryLaunchedInBackground } from './foreground';
+import { tryHookAppState, tryLaunchedInBackground, tryStartDayRollover } from './foreground';
 import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSurveySheet';
 import type {
   AdServicesTokenOptions,
@@ -28,6 +28,7 @@ import type {
 let client: HogClient | undefined;
 let unhookIap: (() => void) | undefined;
 let unhookForeground: (() => void) | undefined;
+let stopDayRollover: (() => void) | undefined;
 let presenter: ChurnSurveyPresenter | undefined;
 
 async function presentWith(
@@ -109,6 +110,8 @@ export const RevenueHog = {
       unhookIap = undefined;
       unhookForeground?.();
       unhookForeground = undefined;
+      stopDayRollover?.();
+      stopDayRollover = undefined;
       const created = new HogClient(config);
       client = created;
       presenter = config.churnSurveyPresenter;
@@ -118,6 +121,9 @@ export const RevenueHog = {
       if (!tryLaunchedInBackground()) void client.sendDailyOpen();
       // The once-per-UTC-day guard makes every other foreground a no-op.
       unhookForeground = tryHookAppState(() => void created.sendDailyOpen());
+      // A session that runs across UTC midnight never comes back from the
+      // background, so the new day gets its ping from a timer instead.
+      stopDayRollover = tryStartDayRollover(() => void created.sendDailyOpen());
       if (config.churnSurveyAutoTrigger !== false) {
         void autoTriggerAtLaunch(client);
       }

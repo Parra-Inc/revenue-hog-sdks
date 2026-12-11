@@ -35,6 +35,8 @@ actor HogClient {
     private var storeEnvironmentTask: Task<Void, Never>?
     /// True while an open ping is being sent (see `sendDailyOpen`).
     private var openInFlight = false
+    /// Callers waiting for the open ping in flight to finish (see `identify`).
+    private var openWaiters: [CheckedContinuation<Void, Never>] = []
     private var environmentWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// How long a paywall fetch waits for the environment on a cold start.
@@ -184,7 +186,12 @@ actor HogClient {
         // method suspends below: without the flag both would send.
         guard !openInFlight else { return }
         openInFlight = true
-        defer { openInFlight = false }
+        defer {
+            openInFlight = false
+            let waiters = openWaiters
+            openWaiters = []
+            for waiter in waiters { waiter.resume() }
+        }
         // The server files the day under production or sandbox from this
         // field, so a cold-start ping waits for StoreKit like a paywall
         // fetch does, then goes without it.
@@ -205,6 +212,12 @@ actor HogClient {
         }
     }
 
+    /// Suspends until the open ping in flight, if any, has finished.
+    private func waitForOpenInFlight() async {
+        guard openInFlight else { return }
+        await withCheckedContinuation { openWaiters.append($0) }
+    }
+
     static func utcDay(_ date: Date) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "UTC")!
@@ -218,6 +231,11 @@ actor HogClient {
             log.warn("identify called with empty userId, ignored")
             return
         }
+        // An open ping still in flight carries the anonymous id. Let it land
+        // first: if this identify overtook it, the server would merge
+        // nothing, then create the anonymous user from the late ping, and
+        // the person would count as two users from then on.
+        await waitForOpenInFlight()
         // The first identify after anonymous use carries the anonymous id so
         // the server merges that customer (opens, purchases) into this one.
         let anonymousId = storage.userId == nil ? storage.anonymousId : nil

@@ -8,6 +8,30 @@ import AppKit
 import WatchKit
 #endif
 
+/// When the open ping for a new UTC day goes out to an app that is still in
+/// the foreground. A session that runs across UTC midnight never becomes
+/// active again, so without it the person would count on the first day only
+/// (UTC midnight is late afternoon in the Americas).
+enum DayRollover {
+    /// At least a minute past midnight, so a device clock running slightly
+    /// fast still lands on the server's new day.
+    static let minimumDelay: TimeInterval = 60
+    /// Spread over four more minutes so every open app does not ping at once.
+    static let spread: TimeInterval = 240
+
+    /// Seconds from `now` until the next UTC day begins.
+    static func secondsUntilNextUTCDay(from now: Date) -> TimeInterval {
+        let day: TimeInterval = 86_400
+        let into = now.timeIntervalSince1970.truncatingRemainder(dividingBy: day)
+        return day - (into < 0 ? into + day : into)
+    }
+
+    /// Seconds to wait before the next rollover ping. `jitter` is 0..<1.
+    static func delay(from now: Date, jitter: Double = Double.random(in: 0..<1)) -> TimeInterval {
+        secondsUntilNextUTCDay(from: now) + minimumDelay + jitter * spread
+    }
+}
+
 /// The one app lifecycle signal the SDK listens for.
 enum Lifecycle {
     /// Posted each time the app becomes active: at launch and on every

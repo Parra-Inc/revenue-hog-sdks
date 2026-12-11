@@ -267,7 +267,8 @@ The SDK sends one `POST /api/sdk/v1/open` per device per UTC day with the
 current app user ID, each time an activity resumes. A process started in the
 background for a push, a job or a broadcast resumes no activity, so it sends
 nothing. Call `configure()` in `Application.onCreate` so the first resume is
-caught. Every person who opens the app is a user in the dashboard, not
+caught; if you configure later, while the app is already on screen, the ping
+goes out at once. An app that stays in the foreground across UTC midnight sends the new day's ping a few minutes after midnight, so a session that spans two days counts on both. Every person who opens the app is a user in the dashboard, not
 only subscribers, and each day they open it counts toward daily, weekly and
 monthly active users. The ping carries the app version and, on a debuggable
 build, a non-production environment, so development opens stay out of

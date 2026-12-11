@@ -3,6 +3,23 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## Unreleased
+
+### Fixed
+- All SDKs: an app that stays in the foreground across UTC midnight now
+  sends the new day's open ping a few minutes after midnight. The ping only
+  went out when the app came to the foreground, so a session that spanned
+  midnight (late afternoon in the Americas) counted on the first day only and
+  daily active users ran low. Nothing is sent while the app is in the
+  background.
+- Swift: `identify(userId:)` waits for an open ping still in flight. Called
+  right after `configure()`, it could reach the server first; the server then
+  had no anonymous user to merge and created one from the late ping, so the
+  person counted as two users.
+- Android: `configure()` called while the app is already on screen (after a
+  consent prompt, for example) sends the open ping at once. Since 0.6.1 it
+  waited for the next activity resume, so that first session went uncounted.
+
 ## 0.6.1 (2026-12-11)
 
 ### Fixed

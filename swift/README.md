@@ -275,13 +275,14 @@ The SDK sends one `POST /api/sdk/v1/open` per device per UTC day with the
 current app user ID, each time the app comes to the foreground. A launch
 counts only when the app opens in the foreground: a background launch
 (background refresh, a silent push, a notification action handled in the
-background) sends nothing, and app extensions never send it. Every person who opens the app is a user in the dashboard, not
+background) sends nothing, and app extensions never send it. An app that stays in the foreground across UTC midnight sends the new day's ping a few minutes after midnight, so a session that spans two days counts on both. Every person who opens the app is a user in the dashboard, not
 only subscribers, and each day they open it counts toward daily, weekly and
 monthly active users. The ping carries the app version and, when StoreKit
 reports it, the store environment, so TestFlight and debug opens stay out of
 production user counts.
 The first `identify(userId:)` sends the anonymous ID along so the server merges the
-two. After `reset()`, the new anonymous user gets its first open ping on the
+two; it waits for an open ping still in flight, so calling it right after
+`configure()` is safe. After `reset()`, the new anonymous user gets its first open ping on the
 next UTC day.
 
 ## With and without the SDK

@@ -1,14 +1,15 @@
 package com.revenuehog.android
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
-import android.os.Handler
-import android.os.Looper
 import android.content.SharedPreferences
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import java.lang.reflect.Proxy
 import java.util.Locale
@@ -65,6 +66,47 @@ object RevenueHog {
         override fun onActivityDestroyed(activity: Activity) {}
     }
 
+    private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
+
+    /**
+     * Sends the open ping for a new UTC day to an app that stayed in the
+     * foreground across midnight, where no activity resumes. Handler delays
+     * do not advance in deep sleep; the timer then fires late and the day
+     * guard decides.
+     */
+    private val rollover = object : Runnable {
+        override fun run() {
+            try {
+                if (isInForeground()) client?.sendDailyOpen()
+            } catch (t: Throwable) {
+                Log.d("RevenueHog", "open at day rollover failed: ${t.message}")
+            }
+            scheduleRollover()
+        }
+    }
+
+    private fun scheduleRollover() {
+        try {
+            mainHandler.removeCallbacks(rollover)
+            mainHandler.postDelayed(rollover, DayRollover.delayMs(System.currentTimeMillis(), Math.random()))
+        } catch (t: Throwable) {
+            Log.d("RevenueHog", "day rollover not scheduled: ${t.message}")
+        }
+    }
+
+    /**
+     * Whether this process is showing the UI the person is using right now.
+     * False for a process started for a push, a job, a broadcast or a
+     * foreground service.
+     */
+    private fun isInForeground(): Boolean = try {
+        val state = ActivityManager.RunningAppProcessInfo()
+        ActivityManager.getMyMemoryState(state)
+        state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+    } catch (t: Throwable) {
+        false
+    }
+
     /** Sets up the SDK. Call once, as early as possible. Never throws. */
     @JvmStatic
     @JvmOverloads
@@ -95,8 +137,13 @@ object RevenueHog {
             client = created
             autoTrigger = options.enableChurnSurveyAutoTrigger
             created.flush()
-            // No open ping here: configure() runs in Application.onCreate for
-            // background starts too. The first activity resume sends it.
+            // configure() runs in Application.onCreate for background starts
+            // too, so the first activity resume normally sends the open. An
+            // app that configures late (after a consent prompt, say) already
+            // has its activity resumed and would wait for the next one, so a
+            // process that is on screen right now sends it here.
+            if (isInForeground()) created.sendDailyOpen()
+            scheduleRollover()
             (app as? Application)?.let {
                 // Unregistering first keeps a second configure() from
                 // doubling the callback.

@@ -244,6 +244,41 @@ final class OpenPingTests: XCTestCase {
         XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 1)
     }
 
+    /// identify() called right after configure() must not overtake the open
+    /// ping: the server merges the anonymous user only if it exists by then.
+    func testIdentifyWaitsForTheOpenInFlight() async {
+        let transport = MockTransport()
+        let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: {
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            return "Production"
+        })
+        async let launch: Void = client.start()
+        // Let start() reach the open ping's wait for StoreKit.
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        async let login: Void = client.identify(userId: "user_1")
+        _ = await (launch, login)
+        let paths = transport.recorded.map(\.url.path)
+        let open = paths.firstIndex(of: "/api/sdk/v1/open")
+        let identify = paths.firstIndex(of: "/api/sdk/v1/identify")
+        XCTAssertNotNil(open)
+        XCTAssertNotNil(identify)
+        XCTAssertLessThan(open ?? .max, identify ?? .min)
+        let openBody = transport.recorded.first { $0.url.path == "/api/sdk/v1/open" }?.json
+        let identifyBody = transport.recorded.first { $0.url.path == "/api/sdk/v1/identify" }?.json
+        // The open went out under the anonymous id the identify then merges.
+        XCTAssertEqual(openBody?["appUserId"] as? String, identifyBody?["anonymousAppUserId"] as? String)
+        XCTAssertEqual(identifyBody?["appUserId"] as? String, "user_1")
+    }
+
+    func testDayRolloverWaitsUntilJustAfterUTCMidnight() {
+        let noon = Date(timeIntervalSince1970: 1_796_990_400) // 2026-12-11 12:00:00 UTC
+        XCTAssertEqual(DayRollover.secondsUntilNextUTCDay(from: noon), 43_200)
+        XCTAssertEqual(DayRollover.secondsUntilNextUTCDay(from: noon.addingTimeInterval(43_199)), 1)
+        XCTAssertEqual(DayRollover.secondsUntilNextUTCDay(from: noon.addingTimeInterval(43_200)), 86_400)
+        XCTAssertEqual(DayRollover.delay(from: noon, jitter: 0), 43_200 + 60)
+        XCTAssertEqual(DayRollover.delay(from: noon, jitter: 0.5), 43_200 + 60 + 120)
+    }
+
     /// Background refresh, a silent push or a notification action launches
     /// the app without the person opening it: no open that day.
     func testBackgroundLaunchSendsNoOpen() async {

@@ -387,7 +387,7 @@ current app user ID, from `configure()` and each time the app returns to the
 foreground. When the app was started in the background (`AppState` is
 `background` at `configure()`: an iOS background fetch or silent push, an
 Android headless task) the launch sends nothing, and the first change to
-`active` sends it instead. Every person who opens the app is a user in the dashboard, not
+`active` sends it instead. An app that stays in the foreground across UTC midnight sends the new day's ping a few minutes after midnight, so a session that spans two days counts on both. Every person who opens the app is a user in the dashboard, not
 only subscribers, and each day they open it counts toward daily, weekly and
 monthly active users. The ping carries the app version and, when known, the
 store environment (`storeEnvironment` in `configure()`, else `Xcode` in

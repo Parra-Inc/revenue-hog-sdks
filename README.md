@@ -44,7 +44,7 @@ reference and troubleshooting.
 | Guide | Package | Platform | Install |
 |---|---|---|---|
 | [Swift](swift/README.md) | `RevenueHog` | iOS 15+, macOS 12+, tvOS 15+, watchOS 8+ | Swift Package Manager, from this repo's URL |
-| [React Native](react-native/README.md) | `@revenuehog/react-native` | React Native and Expo (pure JS, works in Expo Go) | npm |
+| [React Native](react-native/README.md) | `@revenuehog/react-native` | React Native 0.74+ and Expo (works in Expo Go) | npm |
 | [Android](kotlin/README.md) | `com.revenuehog:revenuehog-android` | Android, minSdk 24 | Local Maven publish (not on Maven Central yet) |
 
 The wire format the SDKs share is in the
@@ -63,9 +63,11 @@ products to the dashboard, running paywall experiments and querying revenue.
 ```
 
 Setup is one line at app launch on every platform, and there is no API key.
-On iOS the SDK proves which app is calling with App Attest. React Native
-and Android calls are matched to your app by bundle ID or package name and
-labeled unverified in the dashboard.
+Each install proves which app is calling, once, with App Attest on iOS and
+Play Integrity on Android. An install that cannot (a simulator, an
+emulator, a debug Android build, Expo Go) still works: its calls are
+matched to your app by bundle ID or package name and labeled unverified in
+the dashboard.
 
 ## Feature parity
 
@@ -84,22 +86,22 @@ labeled unverified in the dashboard.
 | `track` (events) | Yes | Yes | Yes |
 | `sendFeedback` | Yes | Yes | Yes (callback) |
 | Apple Ads AdServices token | Automatic | `sendAdServicesToken(token)`, the app supplies the token | Not applicable |
-| App Attest device auth | Yes | No | No |
+| Device verification | App Attest | App Attest on iOS, Play Integrity on Android | Play Integrity |
 
 Why the platforms differ:
 
 - Swift reads StoreKit renewal info itself. React Native has no StoreKit
   access, and Play Billing needs an activity, so those take renewal state
   from the app.
-- AdServices is Apple-only, and a pure JS package cannot call
-  `AAAttribution`.
+- AdServices is Apple-only, and the React Native package's native code
+  only does device verification, so it does not call `AAAttribution`.
 - Swift and Android ship native survey UI. React Native ships a sheet
   component you mount, `<ChurnSurveyHost />`, or takes your own UI through
   the `churnSurveyPresenter` option.
-- Only iOS can attest today.
 
-All three share one version number and declare no third-party
-dependencies. Changes on `main` that are not in a release yet are listed
+All three share one version number. The only third-party dependency is
+Google's Play Integrity library on Android, which device verification
+needs. Changes on `main` that are not in a release yet are listed
 under "Unreleased" in the [changelog](CHANGELOG.md).
 
 ## Repo layout
@@ -116,8 +118,9 @@ Package Manager.
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md). In short: zero runtime
-dependencies, never crash the host app, keep it small, bring tests.
+See [CONTRIBUTING.md](CONTRIBUTING.md). In short: no runtime
+dependencies beyond Play Integrity, never crash the host app, keep it
+small, bring tests.
 
 ## License
 

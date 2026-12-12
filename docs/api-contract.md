@@ -11,8 +11,10 @@ that is not valid JSON returns `400`.
 
 ```
 POST /attest/challenge   {}
-                         -> { challenge }
-POST /attest             { keyId, attestation, challenge, bundleId }
+                         -> { challenge, playIntegrity?: { cloudProjectNumber } }
+POST /attest             iOS:     { keyId, attestation, challenge, bundleId }
+                         Android: { platform: "android", bundleId, challenge,
+                                    integrityToken, installId }
                          -> { deviceToken }
 
 POST /identify           { appUserId, bundleId, platform?, anonymousAppUserId?,
@@ -64,22 +66,42 @@ which treats a long ID that is not all digits as a Play purchase token.
 
 There is no API key.
 
-**Attested (iOS SDK).** The SDK asks `/attest/challenge` for a challenge,
-has Apple's App Attest service sign it, and posts the result to `/attest`.
-RevenueHog checks Apple's signature, matches the bundle ID to your account
-through your App Store Connect data, and returns a device token. Every
-later request carries it:
+**Attested.** Each install proves itself once and gets a device token.
+Every later request carries it:
 
 ```
 Authorization: Bearer dt_<32 hex characters>
 ```
 
-A challenge works once and lasts 5 minutes. `/attest` answers `401` for a
-bad challenge or a failed attestation, and `404` when no connected app has
-that bundle ID. The Swift SDK then waits 24 hours before trying again.
+- **iOS (Swift, and React Native on iOS).** The SDK asks `/attest/challenge`
+  for a challenge, has Apple's App Attest service sign it, and posts the
+  result to `/attest`. RevenueHog checks Apple's signature and matches the
+  bundle ID to your account through your App Store Connect data.
+- **Android (Kotlin, and React Native on Android).** The SDK asks
+  `/attest/challenge` for a challenge and for the Google Cloud project
+  number in `playIntegrity`, requests a classic Play Integrity token with
+  the challenge as its nonce, and posts it to `/attest` with
+  `platform: "android"` and its install ID. RevenueHog has Google decode
+  the token and accepts it when the verdict names this package and this
+  challenge, the binary is the one Google Play distributes, and the device
+  is genuine. Debug builds, sideloaded rebuilds and emulators do not pass.
+  The package must be a connected Google Play app.
 
-**Unattested (everything else).** A request with no token is matched to an
-app by `bundleId` alone:
+A challenge works once and lasts 5 minutes. `/attest` answers `401` for a
+bad challenge or a failed verification, `404` when no connected app has
+that bundle ID, and `503` when Android verification is unavailable. After a
+`404` the SDK waits 24 hours before trying again, and so does an Android
+SDK after a `401` from `/attest`, because each try spends a Play Integrity
+request. After anything else it tries again on the next launch. When `playIntegrity` is missing from the
+challenge response, Android verification is off and the SDK does not try.
+
+A request waits up to 10 seconds for an enrollment that is still running,
+then goes out unattested. The paywall request never waits.
+
+**Unattested (everything else).** Simulators, emulators, debug builds, an
+app without the native module (Expo Go), older SDK versions and raw HTTP
+calls carry no token. Such a request is matched to an app by `bundleId`
+alone:
 
 - With `platform: "android"`, the server looks for a connected Google Play
   app with that package name, then for an App Store app with the same ID.
@@ -92,8 +114,10 @@ app by `bundleId` alone:
 The dashboard labels unattested data unverified. An unattested call cannot
 change the device details or attributes of a user that an attested device
 created, and it cannot move a purchase link that is verified or owned by an
-attested user. Both cases still return `200`. The Swift SDK says why a
-request is unattested in an `X-RevenueHog-Unattested` header (`pending`,
+attested user. Both cases still return `200`. Unattested feedback is held:
+it is stored, but it stays out of the inbox and sends no notifications
+unless the app's owner has chosen to accept it. The SDKs say why a request
+is unattested in an `X-RevenueHog-Unattested` header (`pending`,
 `unsupported`, `simulator` or `enroll-failed`).
 
 **Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
@@ -109,13 +133,15 @@ StoreKit testing never verify.
 |---|---|---|
 | `200` | Accepted, or dropped because the app could not be resolved | Done |
 | `400` | Missing or invalid field | Log and drop, no retry |
-| `401` | Unknown device token | Swift re-enrolls once, then runs unattested for the session. React Native and Kotlin send no token, so they do not see it. |
+| `401` | Unknown device token | Clear the token, re-enroll once, then run unattested for the session |
 | `429` | Rate limited, with `retry-after: 60` | Back off, then queue |
 | `5xx` | Server error | Back off, then queue |
 
 Rate limits are per minute: 240 for an attested org, across all of its
 devices, and 30 per client IP and bundle ID for unattested calls.
-`/attest` and `/attest/challenge` allow 10 per IP each.
+`/attest` and `/attest/challenge` allow 10 per IP each. `/feedback` also
+allows 1 per attested device, or 1 per client IP and bundle ID when
+unattested, and an app keeps at most 200 unattested feedback items a day.
 
 ## Replays
 

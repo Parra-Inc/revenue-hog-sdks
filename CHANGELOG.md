@@ -5,6 +5,30 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 
 ## Unreleased
 
+### Added
+- Android and React Native: each install now verifies itself once and sends
+  a device token with every request, as the Swift SDK already did. Android
+  uses Google Play Integrity; React Native uses App Attest on iOS and Play
+  Integrity on Android through a small native module. Verified data is no
+  longer labeled unverified in the dashboard, and feedback from a verified
+  install reaches the inbox and sends notifications. Simulators, emulators,
+  debug builds and Expo Go still run unverified.
+- Android: only the build Google Play distributes verifies, on a genuine
+  device, and the app has to be connected to RevenueHog as a Google Play
+  app. Debug and sideloaded builds stay unverified.
+
+### Changed
+- Android: the SDK now depends on `com.google.android.play:integrity`. An
+  app may exclude it and run unverified.
+- React Native: the package now contains native code. Run `pod install`
+  (or `expo prebuild`) after updating, and add the App Attest capability to
+  the iOS target. It still works in Expo Go, without verification.
+- React Native: needs React Native 0.74 or later (was 0.64), and
+  `minSdkVersion` 23 on Android.
+- All SDKs: unverified feedback is held on the server. It is stored but
+  stays out of the inbox and sends no notifications unless the app is set
+  to accept it. Feedback from a verified install is unaffected.
+
 ### Fixed
 - All SDKs: an app that stays in the foreground across UTC midnight now
   sends the new day's open ping a few minutes after midnight. The ping only

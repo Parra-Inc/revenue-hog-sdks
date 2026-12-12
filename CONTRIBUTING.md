@@ -8,7 +8,11 @@ where the rules below come from.
 - **Zero runtime dependencies.** Every SDK in this repo ships with no
   third-party runtime dependencies, and a PR that adds one will be closed.
   Optional integrations (`react-native-iap`, Play Billing) are detected
-  lazily and wrapped in try/catch.
+  lazily and wrapped in try/catch. The one exception is Google's Play
+  Integrity library (`com.google.android.play:integrity`) on Android: there
+  is no other way to verify an install, so the Kotlin SDK and the React
+  Native Android module depend on it. It is still looked up lazily, and an
+  app that excludes it runs unverified instead of crashing.
 - **Never crash the host app.** All SDK errors are swallowed into the debug
   log. If your change can throw across the public API boundary, it is a bug.
 - **Small.** Use the platform's own APIs, and add code only when a feature

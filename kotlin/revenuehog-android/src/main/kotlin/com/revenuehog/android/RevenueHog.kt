@@ -23,9 +23,10 @@ import java.util.concurrent.Executors
  * RevenueHog.configure(this)
  * ```
  *
- * No API key: requests are unauthenticated and the server labels the
- * resulting identity data unverified until attestation support (Play
- * Integrity) lands.
+ * No API key: the install proves itself once with Play Integrity and gets
+ * a device token that every later request carries. Where that cannot happen
+ * (an emulator, no Play Store, Play Integrity not set up for the app) the
+ * SDK still works, and the server labels the data unverified.
  *
  * RevenueHog reads Google Play revenue server-side, so revenue tracking
  * never depends on this SDK. The SDK adds what the store cannot tell a
@@ -133,10 +134,12 @@ object RevenueHog {
                     Thread(runnable, "revenuehog").apply { isDaemon = true }
                 },
                 logSink = { Log.d("RevenueHog", it) },
+                integrity = PlatformIntegrityService.make(app),
+                isEmulator = Emulator.matches(Build.FINGERPRINT, Build.HARDWARE, Build.MODEL),
             )
             client = created
             autoTrigger = options.enableChurnSurveyAutoTrigger
-            created.flush()
+            created.start()
             // configure() runs in Application.onCreate for background starts
             // too, so the first activity resume normally sends the open. An
             // app that configures late (after a consent prompt, say) already

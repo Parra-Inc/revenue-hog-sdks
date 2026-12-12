@@ -1,9 +1,10 @@
 # RevenueHog Android SDK
 
 `com.revenuehog:revenuehog-android`, the Android SDK for
-[RevenueHog](https://revenuehog.dev). Kotlin, minSdk 24, no third-party
-dependencies: it uses `HttpURLConnection` and `org.json`, which ship with
-the platform.
+[RevenueHog](https://revenuehog.dev). Kotlin, minSdk 24, and one
+dependency: Google's Play Integrity library, which is how an install proves
+itself to RevenueHog (see [How auth works](#how-auth-works)). Everything
+else uses `HttpURLConnection` and `org.json`, which ship with the platform.
 
 RevenueHog reads your Google Play revenue from Google, so the live feed,
 metrics and push alerts work before you install anything. This SDK adds
@@ -74,9 +75,48 @@ re-attributed to `user_42`.
 
 There is no API key. The server maps requests to your org by package name,
 looking first for a connected Google Play app and then for an App Store app
-with the same ID. Identity data from this SDK is labeled **unverified** in
-the RevenueHog dashboard until attestation support lands (Play Integrity is
-planned).
+with the same ID.
+
+On its first launch the SDK enrolls the install with
+[Play Integrity](https://developer.android.com/google/play/integrity). It
+asks the server for a challenge, has Google Play turn it into an integrity
+token, and trades that for a device token. The device token is kept in the
+SDK's SharedPreferences and sent as `Authorization: Bearer dt_...` on every
+later request. `reset()` keeps it, because it identifies the install and
+not the user.
+
+Enrollment runs on its own background thread. A request made while it is
+under way waits for it, until 10 seconds after enrollment started, and then
+goes out without a token. `paywall` never waits. If the server stops
+accepting the token (`401`), the SDK clears it, enrolls again once in that
+session and resends the request. After a second `401` it runs without a
+token until the next launch.
+
+An install that cannot enroll still works. Its requests say why in an
+`X-RevenueHog-Unattested` header, and the dashboard labels their identity
+data **unverified**:
+
+| Reason | When |
+|---|---|
+| `pending` | Enrollment had not finished when the request went out. |
+| `simulator` | The app is running on an emulator, which never passes device integrity. Play Integrity is not called. |
+| `unsupported` | The device has no Play Store or an outdated one, the Play Integrity library was left out of the build, or the server has no Play Integrity set up. |
+| `enroll-failed` | Enrollment was tried and failed. The SDK tries again on the next launch, or after 24 hours when the server does not know the app yet or the build or device did not pass verification. |
+
+Only the build Google Play distributes passes, on a genuine device. A debug
+build, a build you sideload and a rooted device do not, so expect
+`enroll-failed` during development. The app also has to be connected to
+RevenueHog as a Google Play app.
+
+The library is `com.google.android.play:integrity`, and it comes with the
+SDK. To leave it out, exclude it. The SDK checks for it at runtime and
+runs unattested without it:
+
+```kotlin
+implementation("com.revenuehog:revenuehog-android:0.6.1") {
+    exclude(group = "com.google.android.play", module = "integrity")
+}
+```
 
 ### Attributing purchases
 
@@ -294,15 +334,16 @@ next UTC day.
 ## Behavior notes
 
 - **Never throws into your app.** Network and storage work runs on one
-  background thread, and every failure is caught. A call made before
-  `configure` does nothing: `paywall` hands back your fallback,
-  `sendFeedback` reports `Rejected` and `presentChurnSurvey` reports
-  `NotShown`, each on the calling thread.
+  background thread (enrollment has a second), and every failure is caught.
+  A call made before `configure` does nothing: `paywall` hands back your
+  fallback, `sendFeedback` reports `Rejected` and `presentChurnSurvey`
+  reports `NotShown`, each on the calling thread.
 - **Offline-safe.** Identify, attribute, events, feedback and survey
   answers retry on a network error, `429` or `5xx` with exponential backoff
   (3 attempts), then wait in a SharedPreferences queue (cap 100). The queue
   is replayed on `configure`, on `flush()`, on `identify`, and after any
-  request succeeds. Any other `4xx` is dropped. A full queue drops a new
+  request succeeds. Any other `4xx` is dropped, except a `401` for a device
+  token (see [How auth works](#how-auth-works)). A full queue drops a new
   event batch rather than an older request, and a request that needs room
   takes it from the oldest event batch first, so a backlog of events never
   takes a purchase's place in the queue.
@@ -319,11 +360,14 @@ next UTC day.
   user ID (or an anonymous UUID); package name, OS version, device model,
   locale and app version; attributes you pass; the events, feedback and
   churn survey answers your app sends; Play purchase tokens and product
-  IDs; and a per-install ID with each paywall request. The
-  [API contract](../docs/api-contract.md) lists every field.
-- **Unverified until attested.** Requests carry no credentials, so identity
-  data from this SDK is labeled unverified in the dashboard until attestation
-  support (Play Integrity) lands.
+  IDs; a per-install ID with each paywall request and with enrollment; and,
+  once per install, the Play Integrity token Google Play issues about the
+  app and the device. The [API contract](../docs/api-contract.md) lists
+  every field.
+- **Verified by Play Integrity.** An enrolled install sends a device token
+  with every request. One that could not enroll sends none, and its
+  identity data is labeled unverified in the dashboard (see
+  [How auth works](#how-auth-works)).
 - Requires the `INTERNET` permission (which your app almost certainly
   already declares).
 
@@ -332,8 +376,11 @@ next UTC day.
 - **Nothing in logcat**: filter by tag `RevenueHog`, and pass
   `Options(logLevel = LogLevel.DEBUG)` to see queueing and network errors.
   A request that succeeds logs nothing.
-- **Customer rows labeled unverified**: expected for this SDK today; the
-  label clears once attestation support ships.
+- **Customer rows labeled unverified**: the install did not enroll with
+  Play Integrity. That is expected on an emulator, in a debug or sideloaded
+  build, on a device without the Play Store, and for an app that is not
+  connected to RevenueHog as a Google Play app. Otherwise look for
+  "enrollment failed" in logcat, which says why.
 - **Purchases are not linked to users**: connect Google Play in the
   RevenueHog dashboard, and check that the package name there matches your
   app. Then call `identify` after login. Earlier purchases move to the real
@@ -348,5 +395,6 @@ cd kotlin && ./gradlew test
 ```
 
 Plain JVM unit tests (no Robolectric, no emulator): payload building, queue
-persistence, retry/backoff, identity aliasing, all against a fake transport
-and in-memory store.
+persistence, retry/backoff, identity aliasing and Play Integrity enrollment,
+all against a fake transport, a fake integrity service and an in-memory
+store.

@@ -33,8 +33,13 @@ android {
 }
 
 dependencies {
-    // ZERO runtime dependencies — org.json and HttpURLConnection ship with
-    // the Android platform. Test deps below are JVM-only.
+    // The only runtime dependency. Play Integrity is how an install proves
+    // itself to the server (device attestation), and Google ships that API
+    // only in this library. Everything else (org.json, HttpURLConnection)
+    // comes with the Android platform. A host app may exclude it: the SDK
+    // checks for the classes at runtime and then runs unattested.
+    implementation("com.google.android.play:integrity:1.6.0")
+    // Test deps below are JVM-only.
     testImplementation("junit:junit:4.13.2")
     // the mockable android.jar stubs org.json; unit tests need the real one
     testImplementation("org.json:json:20240303")

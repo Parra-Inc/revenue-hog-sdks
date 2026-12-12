@@ -33,6 +33,24 @@ internal object Payloads {
     const val CHURN_RESPONSE_PATH = "/api/sdk/v1/churn-survey/response"
     const val EVENTS_PATH = "/api/sdk/v1/events"
     const val FEEDBACK_PATH = "/api/sdk/v1/feedback"
+    const val ATTEST_CHALLENGE_PATH = "/api/sdk/v1/attest/challenge"
+    const val ATTEST_PATH = "/api/sdk/v1/attest"
+
+    /**
+     * The enrollment exchange: the Play Integrity token Google issued for
+     * [challenge], which the server verifies before minting a device token.
+     */
+    fun attest(
+        bundleId: String,
+        challenge: String,
+        integrityToken: String,
+        installId: String,
+    ): JSONObject = JSONObject()
+        .put("platform", "android")
+        .put("bundleId", bundleId)
+        .put("challenge", challenge)
+        .put("integrityToken", integrityToken)
+        .put("installId", installId)
 
     fun paywall(
         appUserId: String,

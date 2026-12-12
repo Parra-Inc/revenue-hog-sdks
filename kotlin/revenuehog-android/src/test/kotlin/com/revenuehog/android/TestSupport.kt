@@ -2,13 +2,17 @@ package com.revenuehog.android
 
 import org.json.JSONObject
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 
+/** Synchronized because enrollment tests touch it from a second thread. */
 internal class MemoryStore : KeyValueStore {
     private val values = mutableMapOf<String, String>()
 
+    @Synchronized
     override fun get(key: String): String? = values[key]
 
+    @Synchronized
     override fun put(key: String, value: String?) {
         if (value == null) values.remove(key) else values[key] = value
     }
@@ -33,6 +37,7 @@ internal class FakeTransport(vararg script: Int) : Transport {
     val requests = mutableListOf<Recorded>()
     val bodies = mutableListOf<String>()
 
+    @Synchronized
     override fun post(url: String, body: String, headers: Map<String, String>): Int {
         requests.add(Recorded(url, body, headers))
         val next = if (script.isEmpty()) 200 else script.removeAt(0)
@@ -43,6 +48,7 @@ internal class FakeTransport(vararg script: Int) : Transport {
     /** Bodies for GET responses, consumed in order (status from the script). */
     val getBodies = mutableListOf<String>()
 
+    @Synchronized
     override fun get(url: String, headers: Map<String, String>): TransportResponse {
         requests.add(Recorded(url, "", headers))
         val next = if (script.isEmpty()) 200 else script.removeAt(0)
@@ -50,6 +56,7 @@ internal class FakeTransport(vararg script: Int) : Transport {
         return TransportResponse(next, if (getBodies.isEmpty()) "" else getBodies.removeAt(0))
     }
 
+    @Synchronized
     override fun postForBody(
         url: String,
         body: String,
@@ -62,9 +69,48 @@ internal class FakeTransport(vararg script: Int) : Transport {
     }
 }
 
+/**
+ * Scriptable IntegrityService. [failures] are thrown in order; once they
+ * run dry every call succeeds with the same token.
+ */
+internal class FakeIntegrityService : IntegrityService {
+    var supported = true
+    val failures = mutableListOf<Throwable>()
+    val calls = mutableListOf<Pair<String, Long>>()
+
+    /** Opens when a call arrives. */
+    val entered = CountDownLatch(1)
+
+    /** When set, a call parks here until it opens (slow enrollment). */
+    var hold: CountDownLatch? = null
+
+    override val isSupported: Boolean get() = supported
+
+    override fun requestToken(nonce: String, cloudProjectNumber: Long): String {
+        val failure = synchronized(this) {
+            calls.add(nonce to cloudProjectNumber)
+            if (failures.isEmpty()) null else failures.removeAt(0)
+        }
+        entered.countDown()
+        hold?.await()
+        failure?.let { throw it }
+        return TOKEN
+    }
+
+    companion object {
+        const val TOKEN = "integrity-token"
+    }
+}
+
 internal object TestSupport {
     const val NETWORK_ERROR = -1
 
+    /**
+     * Enrollment is off unless a test asks for it: the default integrity
+     * service is the unsupported one, so tests about anything else see no
+     * enrollment traffic. It runs on the calling thread unless a test
+     * passes its own [enrollmentExecutor].
+     */
     fun makeClient(
         transport: FakeTransport,
         store: KeyValueStore = MemoryStore(),
@@ -72,6 +118,11 @@ internal object TestSupport {
         eventFlushDelayMs: Long = -1,
         scheduler: (Long, () -> Unit) -> Unit = { _, task -> task() },
         debuggable: Boolean = false,
+        integrity: IntegrityService = UnsupportedIntegrityService,
+        isEmulator: Boolean = false,
+        enrollmentWaitMs: Long = 5_000,
+        enrollmentExecutor: Executor = Executor { it.run() },
+        executor: Executor = Executor { it.run() }, // synchronous for deterministic tests
     ): HogClient = HogClient(
         options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
         device = DeviceInfo(
@@ -85,12 +136,16 @@ internal object TestSupport {
         ),
         store = store,
         transport = transport,
-        executor = Executor { it.run() }, // synchronous for deterministic tests
+        executor = executor,
         backoffMs = { 0 },
         sleep = { },
         logSink = { },
         now = now,
         eventFlushDelayMs = eventFlushDelayMs,
         scheduler = scheduler,
+        integrity = integrity,
+        isEmulator = isEmulator,
+        enrollmentWaitMs = enrollmentWaitMs,
+        enrollmentExecutor = enrollmentExecutor,
     )
 }

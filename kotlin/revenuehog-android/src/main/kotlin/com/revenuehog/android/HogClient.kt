@@ -3,11 +3,16 @@ package com.revenuehog.android
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executor
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.locks.ReentrantLock
+import kotlin.concurrent.withLock
 
 /**
  * All SDK state and networking. Every public entry point runs on [executor]
- * (a single background thread in production) and swallows every failure —
- * nothing here ever crashes the host app.
+ * (a single background thread in production) and swallows every failure, so
+ * nothing here ever crashes the host app. Only Play Integrity enrollment
+ * runs elsewhere, on [enrollmentExecutor], so requests can wait for it
+ * against a deadline.
  */
 internal class HogClient(
     private val options: Options,
@@ -33,16 +38,64 @@ internal class HogClient(
             }
         }, "revenuehog-events").apply { isDaemon = true }.start()
     },
+    /** Play Integrity behind a seam. Tests inject a fake. */
+    integrity: IntegrityService = UnsupportedIntegrityService,
+    /** Emulators never pass device integrity. Injectable so tests choose. */
+    isEmulator: Boolean = false,
+    /** Longest requests wait for an enrollment under way before going out unattested. */
+    private val enrollmentWaitMs: Long = 10_000,
+    /** Runs enrollment off the SDK thread. Tests inject a synchronous one. */
+    private val enrollmentExecutor: Executor = Executor { task ->
+        Thread(task, "revenuehog-attest").apply { isDaemon = true }.start()
+    },
 ) {
     private val log = logSink
         ?.let { Logger(options.logLevel, it) }
         ?: Logger(options.logLevel)
     private val queue = RequestQueue(store)
+    private val attestation = Attestation(
+        service = integrity,
+        transport = transport,
+        baseUrl = options.baseUrl,
+        bundleId = device.bundleId,
+        installId = ::installId,
+        store = store,
+        log = log,
+        isEmulator = isEmulator,
+        now = now,
+        backoffMs = backoffMs,
+        sleep = sleep,
+    )
+
+    // Enrollment resolves on its own thread, so its state sits behind a lock.
+    private val attestationLock = ReentrantLock()
+    private val attestationChanged = attestationLock.newCondition()
+    private var attestationOutcome: AttestationOutcome? = null
+    private var enrolling = false
+
+    /** `System.nanoTime()` past which requests stop waiting for the enrollment under way. */
+    private var enrollmentDeadline = 0L
+
+    /** SDK thread only. */
+    private var reenrolledAfter401 = false
+
+    /** Paywall fetches submitted and not yet started (see [resolveAttestation]). */
+    private val paywallsWaiting = AtomicInteger()
 
     @Volatile
     private var eventFlushScheduled = false
 
     // ── public surface (all fire-and-forget, all crash-proof) ──────────────
+
+    /**
+     * Called once from `configure()`: kicks off Play Integrity enrollment
+     * and replays anything still queued from a previous launch.
+     */
+    fun start() = run {
+        ensureEnrollmentStarted()
+        flushEvents()
+        flushQueue()
+    }
 
     fun identify(userId: String, attributes: Map<String, String>? = null) = run {
         val trimmed = userId.trim()
@@ -85,7 +138,8 @@ internal class HogClient(
         store.put(KEY_SENT_TXNS, null)
         store.put(KEY_PAYWALL_CACHE, null)
         // rh_install_id survives on purpose: it keys paywall experiment
-        // assignment to the DEVICE, not to a user. Queued requests and
+        // assignment to the DEVICE, not to a user. So does the device token
+        // from enrollment, which identifies the install. Queued requests and
         // buffered events keep the appUserId they were created with.
         store.put(KEY_ANON_ID, freshAnonId())
         log.info("reset, new anonymous id issued")
@@ -159,17 +213,24 @@ internal class HogClient(
         fallback: List<String>,
         forceVariant: String? = null,
         onResult: (Paywall) -> Unit,
-    ) = run {
-        val result = try {
-            paywallNow(entitlement.trim(), fallback, forceVariant)
-        } catch (t: Throwable) {
-            log.error("paywall failed: ${t.message}")
-            Paywall.fallback(entitlement, fallback)
-        }
-        try {
-            onResult(result)
-        } catch (t: Throwable) {
-            log.error("paywall onResult threw: ${t.message}")
+    ) {
+        // A request parked for enrollment ahead of this fetch would hold up
+        // the money path, so it is told to go out unattested instead.
+        paywallsWaiting.incrementAndGet()
+        attestationLock.withLock { attestationChanged.signalAll() }
+        run {
+            paywallsWaiting.decrementAndGet()
+            val result = try {
+                paywallNow(entitlement.trim(), fallback, forceVariant)
+            } catch (t: Throwable) {
+                log.error("paywall failed: ${t.message}")
+                Paywall.fallback(entitlement, fallback)
+            }
+            try {
+                onResult(result)
+            } catch (t: Throwable) {
+                log.error("paywall onResult threw: ${t.message}")
+            }
         }
     }
 
@@ -296,7 +357,7 @@ internal class HogClient(
         ).joinToString("&") { (k, v) -> "$k=" + java.net.URLEncoder.encode(v, "UTF-8") }
         val url = options.baseUrl.trimEnd('/') + Payloads.CHURN_SURVEY_PATH + "?" + query
         val response = try {
-            transport.get(url, emptyMap())
+            transport.get(url, requestHeaders())
         } catch (t: Throwable) {
             log.debug("network error on ${Payloads.CHURN_SURVEY_PATH}: ${t.message}")
             return null
@@ -546,10 +607,14 @@ internal class HogClient(
         JSONObject()
     }
 
-    /** One attempt against a short deadline; null on any failure. */
+    /**
+     * One attempt against a short deadline; null on any failure. No
+     * enrollment wait either: on a fresh install it would block the paywall,
+     * and the server answers unattested calls fine.
+     */
     private fun fetchPaywall(body: String): JSONObject? = try {
         val url = options.baseUrl.trimEnd('/') + Payloads.PAYWALL_PATH
-        val headers = mapOf("Content-Type" to "application/json")
+        val headers = requestHeaders(currentAttestation())
         val response = transport.postForBody(url, body, headers, PAYWALL_TIMEOUT_MS)
         if (response.status in 200..299) JSONObject(response.body) else {
             log.warn("${response.status} from ${Payloads.PAYWALL_PATH}")
@@ -639,22 +704,146 @@ internal class HogClient(
         }
     }
 
+    // ── attestation state ───────────────────────────────────────────────────
+
+    private fun ensureEnrollmentStarted() {
+        attestationLock.withLock {
+            if (enrolling || attestationOutcome != null) return
+            enrolling = true
+            enrollmentDeadline = System.nanoTime() + enrollmentWaitMs * 1_000_000
+        }
+        val failed = AttestationOutcome.Unattested(UnattestedReason.ENROLL_FAILED)
+        try {
+            // Only the network part needs the other thread.
+            attestation.settled()?.let { return enrollmentResolved(it) }
+            enrollmentExecutor.execute {
+                val outcome = try {
+                    attestation.enroll()
+                } catch (t: Throwable) {
+                    log.error("swallowed: ${t.message}")
+                    failed
+                }
+                enrollmentResolved(outcome)
+            }
+        } catch (t: Throwable) {
+            log.error("swallowed: ${t.message}")
+            enrollmentResolved(failed)
+        }
+    }
+
+    private fun enrollmentResolved(outcome: AttestationOutcome) = attestationLock.withLock {
+        attestationOutcome = outcome
+        enrolling = false
+        attestationChanged.signalAll()
+    }
+
     /**
-     * True when delivered — or permanently rejected (a request the server
+     * The session's attestation outcome, waiting for an enrollment under way
+     * until [enrollmentWaitMs] after it started. Past that, and whenever a
+     * paywall fetch is queued behind this request, the answer is `pending`:
+     * the request goes out unattested and a later one can still pick up the
+     * token. The deadline belongs to the enrollment, not the request, so a
+     * slow enrollment holds this single thread up once and not per request.
+     */
+    private fun resolveAttestation(): AttestationOutcome {
+        ensureEnrollmentStarted()
+        return attestationLock.withLock {
+            try {
+                while (attestationOutcome == null && paywallsWaiting.get() == 0) {
+                    val left = enrollmentDeadline - System.nanoTime()
+                    if (left <= 0) break
+                    attestationChanged.awaitNanos(left)
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            attestationOutcome ?: AttestationOutcome.Unattested(UnattestedReason.PENDING)
+        }
+    }
+
+    /** The outcome as it stands RIGHT NOW, no waiting. The paywall path uses this. */
+    private fun currentAttestation(): AttestationOutcome {
+        ensureEnrollmentStarted()
+        return attestationLock.withLock {
+            attestationOutcome ?: AttestationOutcome.Unattested(UnattestedReason.PENDING)
+        }
+    }
+
+    /**
+     * A 401 with a token means the server no longer accepts it. Clear it
+     * and re-enroll once per session; a second 401 goes unattested.
+     */
+    private fun handleUnauthorized() {
+        attestation.forgetDeviceToken()
+        if (reenrolledAfter401) {
+            log.error("401 after re-enrollment, continuing unattested this session")
+            attestationLock.withLock {
+                attestationOutcome = AttestationOutcome.Unattested(UnattestedReason.ENROLL_FAILED)
+            }
+        } else {
+            reenrolledAfter401 = true
+            log.warn("401 with device token, re-enrolling once")
+            attestationLock.withLock { attestationOutcome = null }
+            ensureEnrollmentStarted()
+        }
+    }
+
+    /**
+     * Enrolled requests carry the device token; everything else says why
+     * it does not, so the server can label the write.
+     */
+    private fun requestHeaders(
+        outcome: AttestationOutcome = resolveAttestation(),
+    ): Map<String, String> {
+        val headers = mutableMapOf("Content-Type" to "application/json")
+        when (outcome) {
+            is AttestationOutcome.Enrolled -> headers["Authorization"] = "Bearer ${outcome.deviceToken}"
+            is AttestationOutcome.Unattested -> headers["X-RevenueHog-Unattested"] = outcome.reason.wire
+        }
+        return headers
+    }
+
+    // ── delivery ────────────────────────────────────────────────────────────
+
+    /**
+     * True when delivered, or permanently rejected (a request the server
      * will never accept is dropped, not retried forever).
      */
+    private fun deliver(path: String, body: String, attempts: Int): Boolean =
+        attempt(path, attempts) { url, headers ->
+            TransportResponse(transport.post(url, body, headers), "")
+        } != null
+
     /**
      * The final response when delivered (2xx) or permanently rejected; null
      * when the request should be queued (network error, 429, 5xx).
      */
-    private fun deliverResponse(path: String, body: String, attempts: Int): TransportResponse? {
+    private fun deliverResponse(path: String, body: String, attempts: Int): TransportResponse? =
+        attempt(path, attempts) { url, headers ->
+            transport.postForBody(url, body, headers, 15_000)
+        }
+
+    private fun attempt(
+        path: String,
+        attempts: Int,
+        request: (String, Map<String, String>) -> TransportResponse,
+    ): TransportResponse? {
         val url = options.baseUrl.trimEnd('/') + path
-        val headers = mapOf("Content-Type" to "application/json")
-        for (attempt in 0 until attempts) {
+        var attempt = 0
+        while (attempt < attempts) {
+            val headers = requestHeaders()
             try {
-                val response = transport.postForBody(url, body, headers, 15_000)
+                val response = request(url, headers)
                 when (response.status) {
                     in 200..299 -> return response
+                    401 -> {
+                        if ("Authorization" !in headers) {
+                            log.error("401 from $path while unattested, dropped")
+                            return response // never accepted; don't retry forever
+                        }
+                        handleUnauthorized()
+                        continue // resend with refreshed auth; bounded by handleUnauthorized
+                    }
                     429, in 500..599 -> log.warn("${response.status} from $path, backing off")
                     else -> {
                         log.error("${response.status} from $path, dropped")
@@ -664,9 +853,10 @@ internal class HogClient(
             } catch (t: Throwable) {
                 log.debug("network error on $path: ${t.message}")
             }
-            if (attempt < attempts - 1) {
+            attempt++
+            if (attempt < attempts) {
                 try {
-                    sleep(backoffMs(attempt))
+                    sleep(backoffMs(attempt - 1))
                 } catch (_: InterruptedException) {
                     Thread.currentThread().interrupt()
                     return null
@@ -674,34 +864,6 @@ internal class HogClient(
             }
         }
         return null
-    }
-
-    private fun deliver(path: String, body: String, attempts: Int): Boolean {
-        val url = options.baseUrl.trimEnd('/') + path
-        val headers = mapOf("Content-Type" to "application/json")
-        for (attempt in 0 until attempts) {
-            try {
-                when (val status = transport.post(url, body, headers)) {
-                    in 200..299 -> return true
-                    429, in 500..599 -> log.warn("$status from $path — backing off")
-                    else -> {
-                        log.error("$status from $path — dropped")
-                        return true
-                    }
-                }
-            } catch (t: Throwable) {
-                log.debug("network error on $path: ${t.message}")
-            }
-            if (attempt < attempts - 1) {
-                try {
-                    sleep(backoffMs(attempt))
-                } catch (_: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    return false
-                }
-            }
-        }
-        return false
     }
 
     /** Submits work to the executor; any escaped throwable is swallowed. */

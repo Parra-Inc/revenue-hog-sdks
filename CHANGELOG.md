@@ -5,6 +5,8 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 
 ## Unreleased
 
+## 0.7.0 (2026-12-11)
+
 ### Added
 - Android and React Native: each install now verifies itself once and sends
   a device token with every request, as the Swift SDK already did. Android

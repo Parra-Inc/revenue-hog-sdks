@@ -13,6 +13,8 @@ xcuserdata/
 react-native/node_modules/
 react-native/dist/
 react-native/coverage/
+react-native/android/build/
+react-native/android/.gradle/
 npm-debug.log*
 
 # Gradle / Android

@@ -1,0 +1,24 @@
+import type { TurboModule } from 'react-native';
+import { TurboModuleRegistry } from 'react-native';
+
+// Read by React Native's codegen when the host app builds, to generate the
+// native interfaces under ios/ and android/. The SDK itself looks the module
+// up by name (src/attestation.ts) and never imports this file, so it stays
+// out of the bundle where the module is missing (Expo Go).
+//
+// One spec serves both platforms: each implements its own primitives and
+// rejects the other's.
+export interface Spec extends TurboModule {
+  isSupported(): Promise<boolean>;
+  // An iOS simulator build or an Android emulator.
+  isSimulator(): Promise<boolean>;
+  // iOS: a new App Attest key id.
+  generateKey(): Promise<string>;
+  // iOS: attests keyId over SHA-256 of the base64url challenge. Resolves the
+  // attestation object as standard base64.
+  attestKey(keyId: string, challenge: string): Promise<string>;
+  // Android: a classic Play Integrity token for nonce.
+  requestIntegrityToken(nonce: string, cloudProjectNumber: string): Promise<string>;
+}
+
+export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

@@ -97,8 +97,10 @@ function withClient(name: string, work: (c: HogClient) => Promise<void>): Promis
  * RevenueHog.configure();
  * ```
  *
- * No API key: requests are unauthenticated and the server labels the
- * resulting identity data unverified until attestation support lands.
+ * No API key: the SDK enrolls the device once per install (App Attest on
+ * iOS, Play Integrity on Android) and sends the resulting device token.
+ * Where it cannot attest (Expo Go, a simulator) requests go out
+ * unattested and the server labels the resulting data unverified.
  * RevenueHog's revenue tracking works entirely server-side without this SDK
  * — install it only for user-level attribution.
  */
@@ -115,6 +117,8 @@ export const RevenueHog = {
       const created = new HogClient(config);
       client = created;
       presenter = config.churnSurveyPresenter;
+      // Before the first request, so it rarely has to wait for the token.
+      created.ensureEnrollmentStarted();
       void client.flush();
       // Only the person bringing the app forward counts as an open: a
       // background launch waits for the first 'active' change instead.
@@ -261,8 +265,8 @@ export const RevenueHog = {
   /**
    * iOS only: store the Apple Ads attribution token from
    * `AAAttribution.attributionToken()` so RevenueHog can resolve which Apple
-   * Ads campaign produced this install. This SDK is pure JS and cannot read
-   * the token itself; get it from a small native module (see the README)
+   * Ads campaign produced this install. The SDK does not read the token
+   * itself; get it from a small native module (see the README)
    * and pass it here once at launch. Sent once per install; later calls are
    * no-ops. Ignored on Android.
    */

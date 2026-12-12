@@ -3,7 +3,7 @@ import { memoryStorage } from '../src/storage';
 import { makeClient, mockFetch } from './helpers';
 
 describe('HogClient', () => {
-  it('identify posts the full payload with no Authorization header', async () => {
+  it('identify posts the full payload, unattested where there is no native module', async () => {
     const transport = mockFetch();
     const { client } = makeClient(transport);
 
@@ -12,6 +12,7 @@ describe('HogClient', () => {
     const request = transport.requests[0];
     expect(request?.url).toBe('https://example.test/api/sdk/v1/identify');
     expect(request?.headers.Authorization).toBeUndefined();
+    expect(request?.headers['X-RevenueHog-Unattested']).toBe('unsupported');
     expect(request?.headers['Content-Type']).toBe('application/json');
     expect(request?.body).toMatchObject({
       appUserId: 'user_42',

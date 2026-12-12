@@ -1,0 +1,127 @@
+package dev.revenuehog.reactnative
+
+import android.content.Context
+import android.os.Build
+import com.facebook.react.bridge.Promise
+import com.facebook.react.bridge.ReactApplicationContext
+import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.module.annotations.ReactModule
+import com.google.android.play.core.integrity.IntegrityManagerFactory
+import com.google.android.play.core.integrity.IntegrityServiceException
+import com.google.android.play.core.integrity.IntegrityTokenRequest
+import com.google.android.play.core.integrity.model.IntegrityErrorCode
+
+/**
+ * Play Integrity primitives for the SDK. The enrollment protocol lives in
+ * TypeScript (src/attestation.ts), where it is tested without a device.
+ * Rejections carry a stable code (`transient`, `unsupported`, `failed`) so
+ * that state machine can react.
+ */
+@ReactModule(name = RevenueHogAttestModule.NAME)
+class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
+    NativeRevenueHogAttestSpec(reactContext) {
+
+  override fun getName(): String = NAME
+
+  @ReactMethod
+  override fun isSupported(promise: Promise) {
+    promise.resolve(playIntegrityPresent())
+  }
+
+  @ReactMethod
+  override fun isSimulator(promise: Promise) {
+    promise.resolve(isEmulator(Build.FINGERPRINT, Build.HARDWARE, Build.MODEL))
+  }
+
+  @ReactMethod
+  override fun generateKey(promise: Promise) {
+    promise.reject(UNSUPPORTED, "App Attest is iOS only.")
+  }
+
+  @ReactMethod
+  override fun attestKey(keyId: String, challenge: String, promise: Promise) {
+    promise.reject(UNSUPPORTED, "App Attest is iOS only.")
+  }
+
+  @ReactMethod
+  override fun requestIntegrityToken(nonce: String, cloudProjectNumber: String, promise: Promise) {
+    if (!playIntegrityPresent()) {
+      promise.reject(UNSUPPORTED, "Play Integrity is not linked into this app.")
+      return
+    }
+    try {
+      PlayIntegrity.requestToken(
+          reactApplicationContext.applicationContext, nonce, cloudProjectNumber.toLong(), promise)
+    } catch (error: Throwable) {
+      // A project number that is not a number, or a library that only half links.
+      promise.reject(if (error is LinkageError) UNSUPPORTED else FAILED, error.toString(), error)
+    }
+  }
+
+  companion object {
+    const val NAME = "RevenueHogAttest"
+    internal const val TRANSIENT = "transient"
+    internal const val UNSUPPORTED = "unsupported"
+    internal const val FAILED = "failed"
+
+    /** A host app may exclude the dependency; nothing below touches it before this says yes. */
+    internal fun playIntegrityPresent(): Boolean =
+        try {
+          Class.forName("com.google.android.play.core.integrity.IntegrityManagerFactory")
+          true
+        } catch (_: Throwable) {
+          false
+        }
+
+    /** Cheap emulator detection from `android.os.Build` values. */
+    internal fun isEmulator(fingerprint: String?, hardware: String?, model: String?): Boolean {
+      val print = fingerprint.orEmpty().lowercase()
+      val board = hardware.orEmpty().lowercase()
+      val name = model.orEmpty().lowercase()
+      return print.startsWith("generic") ||
+          print.contains("sdk_gphone") ||
+          board.contains("goldfish") ||
+          board.contains("ranchu") ||
+          name.contains("sdk_gphone") ||
+          name.contains("emulator") ||
+          name.contains("android sdk built for")
+    }
+  }
+}
+
+/**
+ * The only code that calls into the Play Integrity library, kept apart so
+ * the module still loads in an app that excluded it.
+ */
+private object PlayIntegrity {
+  /** The classic API: one token per request, bound to the server's nonce. */
+  fun requestToken(context: Context, nonce: String, cloudProjectNumber: Long, promise: Promise) {
+    val request =
+        IntegrityTokenRequest.builder()
+            .setNonce(nonce)
+            .setCloudProjectNumber(cloudProjectNumber)
+            .build()
+    IntegrityManagerFactory.create(context)
+        .requestIntegrityToken(request)
+        .addOnSuccessListener { response -> promise.resolve(response.token()) }
+        .addOnFailureListener { error ->
+          promise.reject(codeFor(error), error.toString(), error)
+        }
+  }
+
+  /** What the state machine should do about a classic `IntegrityErrorCode`. */
+  private fun codeFor(error: Throwable): String =
+      when ((error as? IntegrityServiceException)?.errorCode) {
+        IntegrityErrorCode.NETWORK_ERROR,
+        IntegrityErrorCode.TOO_MANY_REQUESTS,
+        IntegrityErrorCode.GOOGLE_SERVER_UNAVAILABLE,
+        IntegrityErrorCode.CLIENT_TRANSIENT_ERROR,
+        IntegrityErrorCode.INTERNAL_ERROR -> RevenueHogAttestModule.TRANSIENT
+        IntegrityErrorCode.API_NOT_AVAILABLE,
+        IntegrityErrorCode.PLAY_STORE_NOT_FOUND,
+        IntegrityErrorCode.PLAY_SERVICES_NOT_FOUND,
+        IntegrityErrorCode.PLAY_STORE_VERSION_OUTDATED,
+        IntegrityErrorCode.PLAY_SERVICES_VERSION_OUTDATED -> RevenueHogAttestModule.UNSUPPORTED
+        else -> RevenueHogAttestModule.FAILED
+      }
+}

@@ -109,7 +109,7 @@ export interface AttributePurchaseInput {
    * StoreKit 2 signed transaction (`jwsRepresentationIos` on a
    * react-native-iap purchase). When present the server verifies the
    * transaction against Apple's signature, so the purchase link is trusted
-   * even before attestation support lands.
+   * even from a device that is not attested.
    */
   jws?: string;
 }

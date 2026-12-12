@@ -3,6 +3,14 @@ import { EVENTS_PATH, PersistentQueue } from './queue';
 import { detectAsyncStorage, memoryStorage } from './storage';
 import { detectDevice, type DeviceContext } from './device';
 import {
+  Attestation,
+  attestationHeaders,
+  detectAttestModule,
+  DEVICE_TOKEN_KEY,
+  type AttestationOutcome,
+  type AttestModule,
+} from './attestation';
+import {
   inSample,
   isCapped,
   newlyCancelled,
@@ -62,6 +70,10 @@ export interface ClientSeams {
   now?: () => number;
   /** How long a tracked event may wait before its batch goes out. Negative disables the timer. */
   eventFlushDelayMs?: number;
+  /** The attestation native module. Tests inject a fake, or `null` for a binary without it. */
+  attestModule?: AttestModule | null;
+  /** Longest a request waits for enrollment before going out unattested. */
+  enrollmentWaitMs?: number;
 }
 
 /** One `track` call, persisted until it goes out in a batch. */
@@ -126,6 +138,13 @@ export class HogClient {
   private readonly now: () => number;
   private readonly eventFlushDelayMs: number;
   private eventTimer: ReturnType<typeof setTimeout> | undefined;
+  private readonly attestation: Attestation;
+  private readonly enrollmentWaitMs: number;
+  private enrollment: Promise<void> | undefined;
+  /** `Date.now()` past which requests stop waiting for the enrollment under way. */
+  private enrollmentDeadline = 0;
+  private attestationOutcome: AttestationOutcome | undefined;
+  private reenrolledAfter401 = false;
   /** serializes all operations so identify/attribute keep their order */
   private ops: Promise<void> = Promise.resolve();
 
@@ -148,6 +167,36 @@ export class HogClient {
           '(or install expo-application / react-native-device-info)'
       );
     }
+    this.enrollmentWaitMs = seams.enrollmentWaitMs ?? 10_000;
+    const attestModule = seams.attestModule;
+    this.attestation = new Attestation({
+      module: () => (attestModule === undefined ? detectAttestModule() : attestModule ?? undefined),
+      fetch: this.fetchFn,
+      baseUrl: this.baseUrl,
+      platform: this.device.platform,
+      bundleId: this.device.bundleId,
+      installId: () => this.installId(),
+      storage: this.storage,
+      log: this.log,
+      now: this.now,
+      backoff: (attempt) => sleep(this.backoffMs(attempt)),
+    });
+  }
+
+  /**
+   * Starts device enrollment (App Attest on iOS, Play Integrity on Android)
+   * unless it is under way or has resolved. Called once from `configure()`;
+   * the first request starts it otherwise.
+   */
+  ensureEnrollmentStarted(): void {
+    if (this.enrollment || this.attestationOutcome) return;
+    this.enrollmentDeadline = Date.now() + this.enrollmentWaitMs;
+    this.enrollment = this.attestation
+      .enroll()
+      .catch((): AttestationOutcome => ({ unattested: 'enroll-failed' }))
+      .then((outcome) => {
+        this.attestationOutcome = outcome;
+      });
   }
 
   /** Enqueue an operation; never rejects. */
@@ -205,8 +254,10 @@ export class HogClient {
       await this.storage.removeItem('rh_sent_txns');
       await this.storage.removeItem(PAYWALL_CACHE_KEY);
       // rh_install_id survives on purpose: it keys experiment assignment
-      // to the DEVICE, not to a user. Queued requests and buffered events
-      // keep the appUserId they were created with and still deliver.
+      // to the DEVICE, not to a user. Device enrollment (the device token
+      // and the App Attest key id) survives too: it is not tied to a user.
+      // Queued requests and buffered events keep the appUserId they were
+      // created with and still deliver.
       await this.storage.setItem('rh_anon_id', freshAnonId());
       this.log.info('reset, new anonymous id issued');
     });
@@ -703,7 +754,7 @@ export class HogClient {
     try {
       const res = await this.fetchFn(`${this.baseUrl}${CHURN_SURVEY_PATH}?${params}`, {
         method: 'GET',
-        headers: {},
+        headers: attestationHeaders(await this.resolveAttestation()),
       });
       if (res.status < 200 || res.status >= 300 || typeof res.text !== 'function') {
         this.log.warn(`${res.status} from ${CHURN_SURVEY_PATH}`);
@@ -749,12 +800,19 @@ export class HogClient {
     }
   }
 
-  /** One attempt against a short deadline; null on any failure. */
+  /**
+   * One attempt against a short deadline; null on any failure. No enrollment
+   * wait either: on a fresh install that grace would block the paywall, and
+   * the server answers unattested calls fine.
+   */
   private async fetchPaywall(body: string): Promise<Record<string, unknown> | null> {
     try {
       const request = this.fetchFn(`${this.baseUrl}${PAYWALL_PATH}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...attestationHeaders(this.currentAttestation()),
+        },
         body,
       });
       const res = await Promise.race([
@@ -929,6 +987,59 @@ export class HogClient {
   }
 
   /**
+   * The session's attestation outcome, waiting for an enrollment under way
+   * until `enrollmentWaitMs` after it started. Past that the answer is
+   * `pending`: the request goes unattested, and a later one can still pick
+   * up the token. The deadline belongs to the enrollment, not the request:
+   * requests run one at a time, so a slow enrollment would otherwise hold
+   * up every queued call for the full wait in turn.
+   */
+  private async resolveAttestation(): Promise<AttestationOutcome> {
+    if (this.attestationOutcome) return this.attestationOutcome;
+    this.ensureEnrollmentStarted();
+    const enrollment = this.enrollment;
+    const left = this.enrollmentDeadline - Date.now();
+    if (enrollment && left > 0) {
+      // Whichever lands first lets the request go; enrollment keeps running.
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, left);
+        void enrollment.then(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    return this.currentAttestation();
+  }
+
+  /** The outcome as it stands right now, no waiting. The paywall path uses this. */
+  private currentAttestation(): AttestationOutcome {
+    return this.attestationOutcome ?? { unattested: 'pending' };
+  }
+
+  /**
+   * A 401 with a token means the server no longer accepts it. Clear it and
+   * re-enroll once per session; a second 401 goes unattested.
+   */
+  private async handleUnauthorized(): Promise<void> {
+    try {
+      await this.storage.removeItem(DEVICE_TOKEN_KEY);
+    } catch {
+      // the outcome below still drops the token for this session
+    }
+    this.enrollment = undefined;
+    if (this.reenrolledAfter401) {
+      this.log.error('401 after re-enrollment, continuing unattested this session');
+      this.attestationOutcome = { unattested: 'enroll-failed' };
+    } else {
+      this.reenrolledAfter401 = true;
+      this.log.warn('401 with device token, re-enrolling once');
+      this.attestationOutcome = undefined;
+      this.ensureEnrollmentStarted();
+    }
+  }
+
+  /**
    * The final response when delivered (2xx) or permanently rejected; null
    * when the request should be queued (network error, 429, 5xx).
    */
@@ -937,16 +1048,21 @@ export class HogClient {
     body: string,
     attempts: number
   ): Promise<{ status: number; text?: () => Promise<string> } | null> {
-    for (let attempt = 0; attempt < attempts; attempt++) {
+    let attempt = 0;
+    while (attempt < attempts) {
+      const headers = {
+        'Content-Type': 'application/json',
+        ...attestationHeaders(await this.resolveAttestation()),
+      };
       try {
-        const res = await this.fetchFn(`${this.baseUrl}${path}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body,
-        });
+        const res = await this.fetchFn(`${this.baseUrl}${path}`, { method: 'POST', headers, body });
         if (res.status >= 200 && res.status < 300) return res;
+        if (res.status === 401 && 'Authorization' in headers) {
+          await this.handleUnauthorized();
+          continue; // resend with refreshed auth; bounded by handleUnauthorized
+        }
         if (res.status === 429 || res.status >= 500) {
-          this.log.warn(`${res.status} from ${path} — backing off`);
+          this.log.warn(`${res.status} from ${path}, backing off`);
         } else {
           this.log.error(`${res.status} from ${path}, dropped`);
           return res;
@@ -956,7 +1072,8 @@ export class HogClient {
           `network error on ${path}: ${e instanceof Error ? e.message : String(e)}`
         );
       }
-      if (attempt < attempts - 1) await sleep(this.backoffMs(attempt));
+      attempt++;
+      if (attempt < attempts) await sleep(this.backoffMs(attempt - 1));
     }
     return null;
   }

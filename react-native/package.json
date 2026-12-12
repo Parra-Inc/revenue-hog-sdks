@@ -1,7 +1,7 @@
 {
   "name": "@revenuehog/react-native",
   "version": "0.6.1",
-  "description": "RevenueHog SDK for React Native: purchases linked to your user IDs, paywall products from the dashboard, churn surveys and funnel events. Pure JS, works in Expo Go.",
+  "description": "RevenueHog SDK for React Native: purchases linked to your user IDs, paywall products from the dashboard, churn surveys and funnel events. Attests the device with App Attest and Play Integrity; still works in Expo Go.",
   "license": "MIT",
   "author": "Parra, Inc.",
   "repository": {
@@ -13,6 +13,11 @@
   "types": "dist/index.d.ts",
   "files": [
     "dist",
+    "specs",
+    "ios",
+    "android/build.gradle",
+    "android/src",
+    "RevenueHogReactNative.podspec",
     "README.md"
   ],
   "sideEffects": false,
@@ -25,7 +30,7 @@
   "peerDependencies": {
     "@react-native-async-storage/async-storage": "*",
     "react": ">=17",
-    "react-native": ">=0.64",
+    "react-native": ">=0.74",
     "react-native-iap": "*"
   },
   "peerDependenciesMeta": {
@@ -40,6 +45,19 @@
     },
     "react-native-iap": {
       "optional": true
+    }
+  },
+  "codegenConfig": {
+    "name": "RevenueHogAttestSpec",
+    "type": "modules",
+    "jsSrcsDir": "specs",
+    "android": {
+      "javaPackageName": "dev.revenuehog.reactnative"
+    },
+    "ios": {
+      "modulesProvider": {
+        "RevenueHogAttest": "RevenueHogAttest"
+      }
     }
   },
   "devDependencies": {

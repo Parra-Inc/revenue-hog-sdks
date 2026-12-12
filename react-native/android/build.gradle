@@ -1,0 +1,76 @@
+buildscript {
+  repositories {
+    google()
+    mavenCentral()
+  }
+}
+
+def safeExtGet(prop, fallback) {
+  rootProject.ext.has(prop) ? rootProject.ext.get(prop) : fallback
+}
+
+def isNewArchitectureEnabled() {
+  return project.hasProperty("newArchEnabled") && project.newArchEnabled == "true"
+}
+
+apply plugin: "com.android.library"
+
+// Android Gradle Plugin 9 compiles Kotlin itself, and applying the Kotlin
+// plugin on top of it fails the build. Apply it only where AGP does not:
+// AGP 8 and older, or AGP 9 with android.builtInKotlin=false.
+def shouldApplyKotlinPlugin() {
+  def agpMajor = com.android.Version.ANDROID_GRADLE_PLUGIN_VERSION.tokenize(".")[0].toInteger()
+  if (agpMajor <= 8) {
+    return true
+  }
+  if (agpMajor >= 10) {
+    return false
+  }
+  def builtInKotlin = providers.gradleProperty("android.builtInKotlin").orNull
+  return builtInKotlin != null && !builtInKotlin.toBoolean()
+}
+
+if (shouldApplyKotlinPlugin()) {
+  apply plugin: "org.jetbrains.kotlin.android"
+}
+
+// Generates NativeRevenueHogAttestSpec from specs/ (see codegenConfig in package.json).
+if (isNewArchitectureEnabled()) {
+  apply plugin: "com.facebook.react"
+}
+
+android {
+  namespace "dev.revenuehog.reactnative"
+
+  compileSdkVersion safeExtGet("compileSdkVersion", 35)
+
+  defaultConfig {
+    minSdkVersion safeExtGet("minSdkVersion", 23)
+    buildConfigField "boolean", "IS_NEW_ARCHITECTURE_ENABLED", isNewArchitectureEnabled().toString()
+  }
+
+  buildFeatures {
+    buildConfig true
+  }
+
+  sourceSets.main {
+    java {
+      // The legacy architecture has no codegen, so the spec is written out by hand.
+      if (!isNewArchitectureEnabled()) {
+        srcDirs += "src/oldarch/java"
+      }
+    }
+  }
+}
+
+repositories {
+  google()
+  mavenCentral()
+}
+
+dependencies {
+  // The host app's React Native Gradle plugin picks the version.
+  implementation "com.facebook.react:react-android"
+  // The one runtime dependency in this SDK: Play Integrity has no platform API.
+  implementation "com.google.android.play:integrity:1.6.0"
+}

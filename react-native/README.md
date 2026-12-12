@@ -1,7 +1,9 @@
 # @revenuehog/react-native
 
-The React Native SDK for [RevenueHog](https://revenuehog.dev). Pure
-TypeScript with no native code, so it works in Expo Go. Zero runtime
+The React Native SDK for [RevenueHog](https://revenuehog.dev). TypeScript,
+plus a small native module that proves each install is your real app (App
+Attest on iOS, Play Integrity on Android). It still runs in Expo Go, where
+that module is missing and the SDK does everything else. Zero npm runtime
 dependencies.
 
 RevenueHog reads your revenue from App Store Connect and Google Play, so
@@ -26,6 +28,24 @@ for Swift and Android.
 ```sh
 npm install @revenuehog/react-native
 ```
+
+The package ships native code, which autolinking picks up. Rebuild the app
+once after installing:
+
+- **Expo (development build or EAS):** `npx expo prebuild`, then build as
+  usual. No config plugin is needed.
+- **Bare React Native:** `cd ios && pod install`, then rebuild both apps.
+- **iOS:** add the **App Attest** capability to the app target (Signing &
+  Capabilities, + Capability, App Attest). With Expo, set
+  `ios.entitlements` in `app.json` to
+  `{ "com.apple.developer.devicecheck.appattest-environment": "production" }`.
+- **Android:** nothing to do. The module brings in
+  `com.google.android.play:integrity`, which needs `minSdkVersion` 23.
+
+It needs React Native 0.74 or later and works on both the new and the
+legacy architecture. In **Expo Go** there is no native module, so the SDK
+skips attestation and everything else works as before (see
+[Verification](#verification)).
 
 This guide describes `main`. Anything listed under "Unreleased" in the
 [changelog](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/CHANGELOG.md)
@@ -63,11 +83,52 @@ re-attributed to `user_42` automatically.
 ### How auth works
 
 There is no API key. The server maps requests to your org by bundle ID or
-Android package name, and identity data from this SDK is labeled **unverified** in the RevenueHog
-dashboard until attestation support lands (integration with
-`expo-app-integrity` is planned). One exception: on iOS, purchases attributed
-with a StoreKit 2 signed transaction (`jws`, see below) are verified against
-Apple's signature, so the purchase link itself is trusted today.
+Android package name. On its first launch the SDK enrolls the install with
+the platform's own attestation service and receives a device token, which
+it sends as `Authorization: Bearer dt_...` on every later request. See
+[Verification](#verification) for the details and for what happens when an
+install cannot enroll.
+
+Separately, on iOS, purchases attributed with a StoreKit 2 signed
+transaction (`jws`, see below) are verified against Apple's signature, so
+the purchase link is trusted even from an install that is not enrolled.
+
+### Verification
+
+Enrollment happens once per install, started by `configure()`:
+
+- **iOS** uses [App Attest](https://developer.apple.com/documentation/devicecheck).
+  The SDK asks the server for a challenge, has Apple attest a key over it,
+  and trades the attestation for the device token.
+- **Android** uses [Play Integrity](https://developer.android.com/google/play/integrity).
+  The SDK asks the server for a challenge, has Google Play turn it into an
+  integrity token, and trades that for the device token.
+
+The device token is kept in the SDK's [storage](#storage). `reset()` keeps
+it, because it identifies the install and not the user.
+
+A request made while enrollment is under way waits for it, until 10
+seconds after enrollment started, and then goes out without a token. `paywall` never waits. If the
+server stops accepting the token (`401`), the SDK clears it, enrolls again
+once in that session and resends the request. After a second `401` it runs
+without a token until the next launch.
+
+An install that cannot enroll still works. Its requests say why in an
+`X-RevenueHog-Unattested` header, and the dashboard labels their identity
+data **unverified**:
+
+| Reason | When |
+|---|---|
+| `pending` | Enrollment had not finished when the request went out. |
+| `simulator` | The app is running on an iOS simulator or an Android emulator. Neither can attest. |
+| `unsupported` | The native module is not in the binary (Expo Go, or an app not rebuilt since installing the package), the device has no App Attest or no current Play Store, or the server has no Play Integrity set up. |
+| `enroll-failed` | Enrollment was tried and failed. The SDK tries again on the next launch. It waits 24 hours instead when the server does not know the app yet, and on Android when the build or device did not pass verification. |
+
+On Android only the build Google Play distributes passes, on a genuine
+device. A debug build, a build you sideload and a rooted device do not, so
+expect `enroll-failed` during development. The app also has to be connected
+to RevenueHog as a Google Play app. On iOS, development builds on a
+physical device do enroll.
 
 ### Attributing purchases
 
@@ -184,15 +245,15 @@ the server reads as production.
 
 ### Storage
 
-The SDK keeps the anonymous ID, the install ID, the offline queue, unsent
-events and its once-only markers in storage. `StorageAdapter` is
+The SDK keeps the anonymous ID, the install ID, the device token, the
+offline queue, unsent events and its once-only markers in storage. `StorageAdapter` is
 `{ getItem, setItem, removeItem }` returning promises, the AsyncStorage
 shape, so an MMKV wrapper works. `memoryStorage()` is exported for tests.
 
 Without async-storage or your own adapter the SDK uses memory. Every launch
 then starts over: a new anonymous ID and install ID, so paywall experiment
-assignment changes and the open ping and Apple Ads token are sent again,
-and the offline queue is lost. That is fine in Expo Go during development.
+assignment changes, the install enrolls again, the open ping and Apple Ads
+token are sent again, and the offline queue is lost. That is fine in Expo Go during development.
 Install async-storage for production.
 
 ## Paywall products from the dashboard
@@ -270,10 +331,10 @@ characters), `rating` is an integer from 1 to 5, and `data` and `metadata`
 are limited to 8 KB of JSON each. On Android, `osVersion` is the API
 level.
 
-**Apple Ads (AdServices).** This package is pure JS, so it cannot call
-`AAAttribution.attributionToken()` itself (the Swift SDK does this
-automatically). Read the token in a few lines of native code and hand it
-over once at launch. With Expo, a local module (`npx create-expo-module
+**Apple Ads (AdServices).** This package's native code only does
+attestation, so it does not call `AAAttribution.attributionToken()` itself
+(the Swift SDK does this automatically). Read the token in a few lines of
+native code and hand it over once at launch. With Expo, a local module (`npx create-expo-module
 --local adservices`) whose Swift function is:
 
 ```swift
@@ -442,13 +503,18 @@ next UTC day.
   and churn survey answers your app sends; purchase and product IDs, with
   the Apple-signed transaction on iOS or the Play purchase token on
   Android; a per-install ID with each paywall request and the Apple Ads
-  token; and the Apple Ads token itself if your app passes one. The
+  token; the Apple Ads token itself if your app passes one; and, once per
+  install, the App Attest attestation or the Play Integrity token that
+  enrolls it. The
   [API contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/api-contract.md)
   lists every field.
-- **Unverified until attested.** Requests carry no credentials, so identity
-  data from this SDK is labeled unverified in the dashboard until attestation
-  support lands. JWS-carrying purchases are transaction-verified regardless.
-- **Works in Expo Go.** No native modules.
+- **Verified by attestation.** An enrolled install sends a device token
+  with every request. One that could not enroll sends none, and its
+  identity data is labeled unverified in the dashboard (see
+  [Verification](#verification)). JWS-carrying purchases are
+  transaction-verified regardless.
+- **Works in Expo Go.** The native module is looked up at runtime. Without
+  it the SDK runs unattested and everything else behaves the same.
 
 ## Troubleshooting
 
@@ -459,8 +525,12 @@ next UTC day.
   errors. A request that succeeds logs nothing.
 - **No device model on customer profiles**: install
   `react-native-device-info`.
-- **Customer rows labeled unverified**: expected for this SDK today; the
-  label clears once attestation support ships.
+- **Customer rows labeled unverified**: the install did not enroll. That is
+  expected in Expo Go, on a simulator or an emulator, and in a binary built
+  before the package was installed. On a physical iPhone it usually means
+  the App Attest capability is missing from the app target. On Android it
+  means a debug or sideloaded build, a device without a current Play Store,
+  or an app that is not connected to RevenueHog as a Google Play app. See [Verification](#verification).
 - **Android purchases are not linked to users**: connect Google Play in
   the RevenueHog dashboard first. With `react-native-iap` the SDK sends the
   Play purchase token for you. In a manual call, pass the token as
@@ -475,4 +545,5 @@ cd react-native && npm install && npm test && npm run build
 ```
 
 Queueing, payload shapes, retry/backoff, identity aliasing, JWS pass-through,
-and never-crash behavior are covered with a mocked `fetch`, no network needed.
+device enrollment and never-crash behavior are covered with a mocked `fetch`
+and a fake native module, no network or device needed.

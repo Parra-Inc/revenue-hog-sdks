@@ -26,6 +26,11 @@ export interface AttestModule {
   attestKey(keyId: string, challenge: string): Promise<string>;
   /** Android. A classic Play Integrity token for `nonce`. */
   requestIntegrityToken(nonce: string, cloudProjectNumber: string): Promise<string>;
+  /**
+   * Device and app context for the open ping (see src/context.ts). Optional:
+   * binaries built before 0.8.0 do not have it.
+   */
+  getDeviceContext?(): Promise<Record<string, unknown>>;
 }
 
 /**

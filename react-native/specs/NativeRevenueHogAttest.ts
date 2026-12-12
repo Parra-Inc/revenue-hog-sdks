@@ -19,6 +19,10 @@ export interface Spec extends TurboModule {
   attestKey(keyId: string, challenge: string): Promise<string>;
   // Android: a classic Play Integrity token for nonce.
   requestIntegrityToken(nonce: string, cloudProjectNumber: string): Promise<string>;
+  // Both: device and app context for the daily open ping, as string fields
+  // (buildNumber, storefront, appLanguage, pushPermission, deviceClass,
+  // installSource), each omitted when unknown. See src/context.ts.
+  getDeviceContext(): Promise<Object>;
 }
 
 export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

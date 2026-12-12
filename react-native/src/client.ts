@@ -2,6 +2,7 @@ import { Logger } from './logger';
 import { EVENTS_PATH, PersistentQueue } from './queue';
 import { detectAsyncStorage, memoryStorage } from './storage';
 import { detectDevice, type DeviceContext } from './device';
+import { detectRuntimeContext, nonEmpty, readNativeContext, type RuntimeContext, withSdkHeader } from './context';
 import {
   Attestation,
   attestationHeaders,
@@ -74,6 +75,10 @@ export interface ClientSeams {
   attestModule?: AttestModule | null;
   /** Longest a request waits for enrollment before going out unattested. */
   enrollmentWaitMs?: number;
+  /** Time zone and framework versions for the open ping. Tests inject fixed ones. */
+  runtimeContext?: () => RuntimeContext;
+  /** Longest the open ping waits for the native context before going without it. */
+  nativeContextWaitMs?: number;
 }
 
 /** One `track` call, persisted until it goes out in a batch. */
@@ -145,6 +150,9 @@ export class HogClient {
   private enrollmentDeadline = 0;
   private attestationOutcome: AttestationOutcome | undefined;
   private reenrolledAfter401 = false;
+  private readonly runtimeContext: () => RuntimeContext;
+  private readonly nativeContextWaitMs: number;
+  private readonly nativeModule: () => AttestModule | undefined;
   /** serializes all operations so identify/attribute keep their order */
   private ops: Promise<void> = Promise.resolve();
 
@@ -152,7 +160,8 @@ export class HogClient {
     this.baseUrl = (config.baseUrl ?? 'https://revenuehog.dev').replace(/\/+$/, '');
     this.storage = config.storage ?? detectAsyncStorage() ?? memoryStorage();
     this.queue = new PersistentQueue(this.storage);
-    this.fetchFn = config.fetch ?? ((url, init) => fetch(url, init));
+    // Every request, attestation included, carries the SDK header.
+    this.fetchFn = withSdkHeader(config.fetch ?? ((url, init) => fetch(url, init)));
     this.log = new Logger(config.logLevel ?? 'warn');
     this.device = seams.device ?? detectDevice();
     if (config.bundleId) this.device.bundleId = config.bundleId;
@@ -168,7 +177,11 @@ export class HogClient {
       );
     }
     this.enrollmentWaitMs = seams.enrollmentWaitMs ?? 10_000;
+    this.runtimeContext = seams.runtimeContext ?? detectRuntimeContext;
+    this.nativeContextWaitMs = seams.nativeContextWaitMs ?? 1000;
     const attestModule = seams.attestModule;
+    this.nativeModule = () =>
+      attestModule === undefined ? detectAttestModule() : attestModule ?? undefined;
     this.attestation = new Attestation({
       module: () => (attestModule === undefined ? detectAttestModule() : attestModule ?? undefined),
       fetch: this.fetchFn,
@@ -437,6 +450,7 @@ export class HogClient {
         ...(this.device.locale ? { locale: this.device.locale } : {}),
         ...(this.device.appVersion ? { appVersion: this.device.appVersion } : {}),
         ...(this.paywallEnvironment() ? { environment: this.paywallEnvironment() } : {}),
+        ...(await this.openContext()),
       });
       if (await this.deliver(OPEN_PATH, body, 2)) {
         await this.storage.setItem('rh_last_open_day', today);
@@ -537,6 +551,39 @@ export class HogClient {
   }
 
   // ── internals ────────────────────────────────────────────────────────────
+
+  /**
+   * The open ping's device and app context: the native module's fields (a
+   * build without it, such as Expo Go, sends none of them) plus the time
+   * zone and framework versions read here. Native values win; the build
+   * number falls back to what expo-application or react-native-device-info
+   * reported. Unknown fields are omitted.
+   */
+  private async openContext(): Promise<Record<string, string>> {
+    const native = await readNativeContext(this.nativeModule(), this.nativeContextWaitMs);
+    let runtime: RuntimeContext = {};
+    try {
+      runtime = this.runtimeContext();
+    } catch {
+      // best-effort
+    }
+    const merged: Record<string, string | undefined> = {
+      buildNumber: native.buildNumber ?? this.device.buildNumber,
+      storefront: native.storefront,
+      timeZone: runtime.timeZone,
+      framework: runtime.framework,
+      appLanguage: native.appLanguage,
+      pushPermission: native.pushPermission,
+      deviceClass: native.deviceClass,
+      installSource: native.installSource,
+    };
+    const out: Record<string, string> = {};
+    for (const [key, value] of Object.entries(merged)) {
+      const clean = nonEmpty(value);
+      if (clean) out[key] = clean;
+    }
+    return out;
+  }
 
   /** The environment declared on paywall fetches and the open ping (see `storeEnvironment`). */
   private paywallEnvironment(): string | undefined {

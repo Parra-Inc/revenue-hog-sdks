@@ -1,4 +1,5 @@
 import { HogClient } from './client';
+import { SDK_VERSION } from './version';
 import { Logger } from './logger';
 import { tryHookReactNativeIap, tryReadAndroidRenewals } from './autoAttribution';
 import { tryHookAppState, tryLaunchedInBackground, tryStartDayRollover } from './foreground';
@@ -105,6 +106,9 @@ function withClient(name: string, work: (c: HogClient) => Promise<void>): Promis
  * — install it only for user-level attribution.
  */
 export const RevenueHog = {
+  /** This SDK's version, sent on every request as `X-RevenueHog-SDK: react-native/<version>`. */
+  sdkVersion: SDK_VERSION,
+
   /** Set up the SDK. Call once at app startup. Never throws. */
   configure(config: RevenueHogConfig = {}): void {
     try {

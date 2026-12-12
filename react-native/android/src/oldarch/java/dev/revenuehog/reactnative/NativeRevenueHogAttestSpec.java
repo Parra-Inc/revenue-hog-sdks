@@ -24,4 +24,6 @@ public abstract class NativeRevenueHogAttestSpec extends ReactContextBaseJavaMod
 
   public abstract void requestIntegrityToken(
       String nonce, String cloudProjectNumber, Promise promise);
+
+  public abstract void getDeviceContext(Promise promise);
 }

@@ -2,6 +2,7 @@ package dev.revenuehog.reactnative
 
 import android.content.Context
 import android.os.Build
+import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactMethod
@@ -56,6 +57,19 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
       // A project number that is not a number, or a library that only half links.
       promise.reject(if (error is LinkageError) UNSUPPORTED else FAILED, error.toString(), error)
     }
+  }
+
+  /**
+   * Device and app context for the daily open ping. Mirrors the Kotlin SDK
+   * (kotlin/.../SdkContext.kt). Every field is best-effort and left out when
+   * unknown. Storefront is iOS only: Play needs the Billing library for it.
+   */
+  @ReactMethod
+  override fun getDeviceContext(promise: Promise) {
+    val app = reactApplicationContext.applicationContext
+    val out = Arguments.createMap()
+    for ((key, value) in DeviceContext.read(app)) out.putString(key, value)
+    promise.resolve(out)
   }
 
   companion object {

@@ -11,6 +11,11 @@ export interface DeviceContext {
   locale?: string;
   /** Marketing version (CFBundleShortVersionString / versionName). */
   appVersion?: string;
+  /**
+   * Build number (CFBundleVersion / versionCode), from expo-application or
+   * react-native-device-info. The native module's value wins when present.
+   */
+  buildNumber?: string;
 }
 
 export function detectDevice(): DeviceContext {
@@ -34,9 +39,11 @@ export function detectDevice(): DeviceContext {
     const expoApp = require('expo-application') as {
       applicationId?: string;
       nativeApplicationVersion?: string | null;
+      nativeBuildVersion?: string | null;
     };
     if (expoApp?.applicationId) context.bundleId = expoApp.applicationId;
     if (expoApp?.nativeApplicationVersion) context.appVersion = expoApp.nativeApplicationVersion;
+    if (expoApp?.nativeBuildVersion) context.buildNumber = expoApp.nativeBuildVersion;
   } catch {
     // not installed
   }
@@ -47,6 +54,7 @@ export function detectDevice(): DeviceContext {
         getBundleId?: () => string;
         getModel?: () => string;
         getVersion?: () => string;
+        getBuildNumber?: () => string;
       };
     };
     const impl = dInfo?.default ?? (dInfo as never);
@@ -55,6 +63,9 @@ export function detectDevice(): DeviceContext {
     }
     if (!context.appVersion && typeof impl?.getVersion === 'function') {
       context.appVersion = impl.getVersion();
+    }
+    if (!context.buildNumber && typeof impl?.getBuildNumber === 'function') {
+      context.buildNumber = impl.getBuildNumber();
     }
     if (typeof impl?.getModel === 'function') {
       context.deviceModel = impl.getModel();

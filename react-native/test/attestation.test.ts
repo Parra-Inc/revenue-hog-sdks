@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { detectAttestModule } from '../src/attestation';
+import { SDK_HEADER_VALUE } from '../src/context';
 import type { ClientSeams } from '../src/client';
 import { memoryStorage } from '../src/storage';
 import type { StorageAdapter } from '../src/types';
@@ -83,7 +84,10 @@ describe('attestation: App Attest (iOS)', () => {
       '/api/sdk/v1/identify',
     ]);
     expect(transport.requests[0]?.body).toEqual({});
-    expect(transport.requests[0]?.headers).toEqual({ 'Content-Type': 'application/json' });
+    expect(transport.requests[0]?.headers).toEqual({
+      'Content-Type': 'application/json',
+      'X-RevenueHog-SDK': SDK_HEADER_VALUE,
+    });
     expect(native.generateKeyCalls).toBe(1);
     expect(native.attestKeyCalls).toEqual([{ keyId: 'key_1', challenge: 'aGVsbG8' }]);
     expect(transport.requests[1]?.body).toEqual({
@@ -626,7 +630,10 @@ describe('attestation: the rest of the SDK', () => {
     await c.churnSurvey();
 
     expect(transport.requests[0]?.method).toBe('GET');
-    expect(transport.requests[0]?.headers).toEqual({ 'X-RevenueHog-Unattested': 'unsupported' });
+    expect(transport.requests[0]?.headers).toEqual({
+      'X-RevenueHog-Unattested': 'unsupported',
+      'X-RevenueHog-SDK': SDK_HEADER_VALUE,
+    });
   });
 
   it('reset keeps the device token and the key id', async () => {

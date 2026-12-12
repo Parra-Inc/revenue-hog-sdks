@@ -64,6 +64,13 @@ RCT_EXPORT_METHOD(requestIntegrityToken:(NSString *)nonce
   reject(@"unsupported", @"Play Integrity is Android only.", nil);
 }
 
+RCT_EXPORT_METHOD(getDeviceContext:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+{
+  [RevenueHogContextImpl readWithCompletion:^(NSDictionary<NSString *, NSString *> *context) {
+    resolve(context);
+  }];
+}
+
 #ifdef RCT_NEW_ARCH_ENABLED
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
     (const facebook::react::ObjCTurboModule::InitParams &)params

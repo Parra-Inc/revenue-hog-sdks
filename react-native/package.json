@@ -1,6 +1,6 @@
 {
   "name": "@revenuehog/react-native",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "description": "RevenueHog SDK for React Native: purchases linked to your user IDs, paywall products from the dashboard, churn surveys and funnel events. Attests the device with App Attest and Play Integrity; still works in Expo Go.",
   "license": "MIT",
   "author": "Parra, Inc.",

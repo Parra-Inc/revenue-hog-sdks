@@ -18,7 +18,7 @@ internal class HogClient(
     private val options: Options,
     private val device: DeviceInfo,
     private val store: KeyValueStore,
-    private val transport: Transport = HttpUrlConnectionTransport(),
+    transport: Transport = HttpUrlConnectionTransport(),
     private val executor: Executor,
     /** ms before retry n (0-indexed). Tests inject `{ 0 }`. */
     private val backoffMs: (Int) -> Long = { attempt -> 500L shl attempt },
@@ -48,14 +48,21 @@ internal class HogClient(
     private val enrollmentExecutor: Executor = Executor { task ->
         Thread(task, "revenuehog-attest").apply { isDaemon = true }.start()
     },
+    /** Time zone, app language and push permission, read for each open ping. */
+    private val openContext: () -> OpenContext = { OpenContext() },
 ) {
+    /** Every request, attestation included, carries the SDK header. */
+    private val transport: Transport = SdkHeaderTransport(transport)
+
     private val log = logSink
         ?.let { Logger(options.logLevel, it) }
         ?: Logger(options.logLevel)
     private val queue = RequestQueue(store)
     private val attestation = Attestation(
         service = integrity,
-        transport = transport,
+        // `this.`: in an initializer the bare name is the constructor
+        // parameter, which is the unwrapped transport.
+        transport = this.transport,
         baseUrl = options.baseUrl,
         bundleId = device.bundleId,
         installId = ::installId,
@@ -264,7 +271,8 @@ internal class HogClient(
             log.debug("open already sent today, skipped")
             return@run
         }
-        val body = Payloads.open(appUserId(), device).toString()
+        val context = runCatching(openContext).getOrDefault(OpenContext())
+        val body = Payloads.open(appUserId(), device, context).toString()
         if (deliver(Payloads.OPEN_PATH, body, attempts = 2)) store.put(KEY_LAST_OPEN_DAY, today)
     }
 

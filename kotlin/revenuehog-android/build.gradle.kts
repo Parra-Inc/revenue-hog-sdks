@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.revenuehog"
-version = "0.7.0"
+version = "0.8.0"
 
 android {
     namespace = "com.revenuehog.android"
@@ -14,6 +14,13 @@ android {
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
+        // The single source of the SDK version the X-RevenueHog-SDK header
+        // carries: the published Maven version above.
+        buildConfigField("String", "SDK_VERSION", "\"${project.version}\"")
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     compileOptions {

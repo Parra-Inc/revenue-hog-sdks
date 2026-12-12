@@ -35,6 +35,13 @@ import java.util.concurrent.Executors
  * to the current user.
  */
 object RevenueHog {
+    /**
+     * This SDK's version. Every request carries it as
+     * `X-RevenueHog-SDK: android/<version>`.
+     */
+    @JvmStatic
+    val sdkVersion: String get() = SdkInfo.VERSION
+
     @Volatile
     private var client: HogClient? = null
 
@@ -128,6 +135,9 @@ object RevenueHog {
                         app.packageManager.getPackageInfo(app.packageName, 0).versionName
                     }.getOrNull(),
                     debuggable = (app.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0,
+                    buildNumber = AndroidContext.buildNumber(app),
+                    deviceClass = AndroidContext.deviceClass(app),
+                    installSource = AndroidContext.installSource(app),
                 ),
                 store = SharedPreferencesStore(prefs),
                 executor = Executors.newSingleThreadExecutor { runnable ->
@@ -136,6 +146,7 @@ object RevenueHog {
                 logSink = { Log.d("RevenueHog", it) },
                 integrity = PlatformIntegrityService.make(app),
                 isEmulator = Emulator.matches(Build.FINGERPRINT, Build.HARDWARE, Build.MODEL),
+                openContext = { AndroidContext.openContext(app) },
             )
             client = created
             autoTrigger = options.enableChurnSurveyAutoTrigger

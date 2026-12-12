@@ -20,6 +20,12 @@ data class DeviceInfo(
      * work and dev traffic stays out of experiment results and user counts.
      */
     val debuggable: Boolean = false,
+    /** versionCode (longVersionCode), so builds sharing a versionName can be told apart. */
+    val buildNumber: String? = null,
+    /** `phone`, `tablet`, `foldable`, `desktop`, `tv` or `watch`. */
+    val deviceClass: String? = null,
+    /** The installer's package name ("com.android.vending"), or `sideload`. */
+    val installSource: String? = null,
 )
 
 /** Builds the JSON bodies for the two SDK endpoints. Null fields are omitted. */
@@ -110,11 +116,19 @@ internal object Payloads {
      * counts need. `appVersion` splits users by version; `environment` keeps
      * debug builds out of production counts. Play has no store environment
      * to read, so a release build says nothing rather than claim Production.
+     * The rest is device and app context for the dashboard's audience
+     * breakdowns; unknown values are omitted.
      */
-    fun open(appUserId: String, device: DeviceInfo): JSONObject {
+    fun open(appUserId: String, device: DeviceInfo, context: OpenContext = OpenContext()): JSONObject {
         val json = identify(appUserId, device, null)
         device.appVersion?.let { json.put("appVersion", it) }
         if (device.debuggable) json.put("environment", "Sandbox")
+        ContextMappers.nonEmpty(device.buildNumber)?.let { json.put("buildNumber", it) }
+        ContextMappers.nonEmpty(context.timeZone)?.let { json.put("timeZone", it) }
+        ContextMappers.nonEmpty(context.appLanguage)?.let { json.put("appLanguage", it) }
+        ContextMappers.nonEmpty(context.pushPermission)?.let { json.put("pushPermission", it) }
+        ContextMappers.nonEmpty(device.deviceClass)?.let { json.put("deviceClass", it) }
+        ContextMappers.nonEmpty(device.installSource)?.let { json.put("installSource", it) }
         return json
     }
 

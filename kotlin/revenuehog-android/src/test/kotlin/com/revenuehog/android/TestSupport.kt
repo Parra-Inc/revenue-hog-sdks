@@ -123,9 +123,7 @@ internal object TestSupport {
         enrollmentWaitMs: Long = 5_000,
         enrollmentExecutor: Executor = Executor { it.run() },
         executor: Executor = Executor { it.run() }, // synchronous for deterministic tests
-    ): HogClient = HogClient(
-        options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
-        device = DeviceInfo(
+        device: DeviceInfo = DeviceInfo(
             bundleId = "com.example.app",
             platform = "android",
             osVersion = "14",
@@ -134,6 +132,10 @@ internal object TestSupport {
             appVersion = "2.1.0",
             debuggable = debuggable,
         ),
+        openContext: () -> OpenContext = { OpenContext() },
+    ): HogClient = HogClient(
+        options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
+        device = device,
         store = store,
         transport = transport,
         executor = executor,
@@ -147,5 +149,6 @@ internal object TestSupport {
         isEmulator = isEmulator,
         enrollmentWaitMs = enrollmentWaitMs,
         enrollmentExecutor = enrollmentExecutor,
+        openContext = openContext,
     )
 }

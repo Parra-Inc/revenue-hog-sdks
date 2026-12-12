@@ -5,6 +5,42 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 
 ## Unreleased
 
+## 0.8.0 (2026-12-12)
+
+### Added
+- All SDKs: every request carries `X-RevenueHog-SDK: <name>/<version>`
+  (`swift/0.8.0`, `android/0.8.0`, `react-native/0.8.0`), so the dashboard
+  can tell which SDK release an app runs. `RevenueHog.sdkVersion` exposes the
+  version, and `scripts/check-versions.sh` keeps the three SDKs in step.
+- All SDKs: the daily open ping adds device and app context for the
+  dashboard's audience breakdowns. Each field is optional and left out when
+  unknown, none is an identifier, and a slow read never holds the ping.
+  - `buildNumber`: `CFBundleVersion` on iOS, `longVersionCode` on Android.
+  - `timeZone`: the IANA time zone id.
+  - `appLanguage`: the app's UI language. On Android, the per-app language
+    on Android 13 and later, else the device's.
+  - `pushPermission`: read without prompting. iOS reports `authorized`,
+    `denied`, `notDetermined`, `provisional` or `ephemeral`; Android only
+    `authorized` or `denied`.
+  - `deviceClass`: `phone`, `tablet`, `mac`, `tv`, `vision` or `watch` on
+    Apple platforms (an iPhone or iPad app on a Mac reports `mac`);
+    `phone`, `tablet`, `foldable`, `desktop` (ChromeOS), `tv` or `watch` on
+    Android.
+  - `installSource`: `app_store`, `testflight` or `xcode` on iOS, from the
+    StoreKit environment; the installer package (`com.android.vending`) or
+    `sideload` on Android.
+  - `storefront`: the App Store country. iOS only: the Play country needs
+    the Play Billing library, which the Android SDKs do not depend on.
+  - `framework`: React Native only, `react-native/0.79.2` plus
+    `expo/54.0.0` on Expo.
+- React Native: the native module gains `getDeviceContext`. Run `pod install`
+  (or `expo prebuild`) after updating. Without it, as in Expo Go, the ping
+  sends the time zone, the framework versions and, when `expo-application` or
+  `react-native-device-info` is installed, the build number.
+- Swift: the privacy manifest declares the open ping's device and app
+  context as other data types, linked to the user, for analytics, not used
+  for tracking.
+
 ## 0.7.0 (2026-12-11)
 
 ### Added

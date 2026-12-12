@@ -454,6 +454,16 @@ monthly active users. The ping carries the app version and, when known, the
 store environment (`storeEnvironment` in `configure()`, else `Xcode` in
 `__DEV__`), so development and TestFlight opens stay out of production user
 counts.
+It also carries context for the dashboard's audience breakdowns. JavaScript
+reads the time zone and the framework versions (`react-native/0.79.2`, plus
+`expo/54.0.0` on Expo). The native module reads the build number, the App
+Store country (iOS only), the app's UI language, notification permission
+(read without prompting), device class and install source (`app_store`,
+`testflight` or `xcode` on iOS, the installer package or `sideload` on
+Android). Where the native module is missing, as in Expo Go, only the
+JavaScript fields go out, plus a build number from `expo-application` or
+`react-native-device-info` when installed. Each field is left out when
+unknown, and a slow native read never holds the ping.
 The first `identify()` sends the anonymous ID along so the server merges the
 two. After `reset()`, the new anonymous user gets its first open ping on the
 next UTC day.

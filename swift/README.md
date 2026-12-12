@@ -30,7 +30,7 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.7.0")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.8.0")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
@@ -280,6 +280,12 @@ only subscribers, and each day they open it counts toward daily, weekly and
 monthly active users. The ping carries the app version and, when StoreKit
 reports it, the store environment, so TestFlight and debug opens stay out of
 production user counts.
+It also carries context for the dashboard's audience breakdowns: the build
+number (`CFBundleVersion`), App Store country, time zone, the app's resolved
+UI language, notification permission (read without prompting), device class
+(`phone`, `tablet`, `mac`, `tv`, `vision` or `watch`) and install source
+(`app_store`, `testflight` or `xcode`, from the StoreKit environment). Each
+is left out when unknown, and a slow read never holds the ping.
 The first `identify(userId:)` sends the anonymous ID along so the server merges the
 two; it waits for an open ping still in flight, so calling it right after
 `configure()` is safe. After `reset()`, the new anonymous user gets its first open ping on the
@@ -352,8 +358,11 @@ your own manifest. It declares:
 - **Collected data**, all linked to the user and none used for tracking:
   purchase history, device ID (the install ID and anonymous user ID), user
   ID, product interaction (events, opens, paywall impressions), customer
-  support (feedback), other user content (churn survey answers) and
-  advertising data (the Apple Ads token).
+  support (feedback), other user content (churn survey answers),
+  advertising data (the Apple Ads token) and other data types (the device
+  and app context on the daily open: OS version, device model and class,
+  locale, time zone, App Store country, app version and build, UI language,
+  notification permission and install source, none of it an identifier).
 - **Required-reason APIs**: `UserDefaults`, with reason `CA92.1`.
 
 The manifest lists everything the SDK can collect. Some of it only goes out

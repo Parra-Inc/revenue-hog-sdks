@@ -39,7 +39,7 @@ Then add `mavenLocal()` to your repositories and depend on it:
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.revenuehog:revenuehog-android:0.7.0")
+    implementation("com.revenuehog:revenuehog-android:0.8.0")
 }
 ```
 
@@ -113,7 +113,7 @@ SDK. To leave it out, exclude it. The SDK checks for it at runtime and
 runs unattested without it:
 
 ```kotlin
-implementation("com.revenuehog:revenuehog-android:0.7.0") {
+implementation("com.revenuehog:revenuehog-android:0.8.0") {
     exclude(group = "com.google.android.play", module = "integrity")
 }
 ```
@@ -313,6 +313,14 @@ only subscribers, and each day they open it counts toward daily, weekly and
 monthly active users. The ping carries the app version and, on a debuggable
 build, a non-production environment, so development opens stay out of
 production user counts.
+It also carries context for the dashboard's audience breakdowns: the build
+number (`longVersionCode`), time zone, the app's UI language (the per-app
+language on Android 13 and later, else the device's), notification
+permission (`authorized` or `denied`), device class (`phone`, `tablet`,
+`foldable`, `desktop`, `tv` or `watch`) and install source (the installer's
+package name, such as `com.android.vending`, or `sideload`). The Play
+country is not sent: reading it needs the Play Billing library, which the
+SDK does not depend on. Each field is left out when unknown.
 The first `identify()` sends the anonymous ID along so the server merges the
 two. After `reset()`, the new anonymous user gets its first open ping on the
 next UTC day.

@@ -16,7 +16,10 @@ tell a server: who your users are, and what your paywall shows them.
   purchase is linked to the user ID your app already uses.
 - **Device details and custom attributes.** OS version, device model and
   locale on every customer profile, plus any flat key and value pairs you
-  set (`plan`, `cohort`).
+  set (`plan`, `cohort`). The daily open adds the app's build number, time
+  zone, App Store country (iOS), UI language, notification permission,
+  device class and install source, for the dashboard's audience
+  breakdowns. None of these is an identifier.
 - **Paywall products from the dashboard.** Change which products a paywall
   offers and in what order, or A/B test them, without an app update.
 - **A churn survey.** Ask a leaving subscriber why, with options you edit in
@@ -34,7 +37,9 @@ Revenue numbers never depend on the SDK. If it is offline or missing, your
 revenue data is unaffected and customers stay anonymous. The SDKs do not
 read the IDFA or the Android advertising ID, and they do no fingerprinting.
 The Swift package ships an Apple privacy manifest that declares what it
-collects.
+collects. Every request names the SDK and its version in an
+`X-RevenueHog-SDK` header (`swift/0.8.0`, `android/0.8.0`,
+`react-native/0.8.0`), so the dashboard can tell which release an app runs.
 
 ## Guides
 

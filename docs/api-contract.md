@@ -25,7 +25,9 @@ POST /attribute          { appUserId, bundleId, originalTransactionId,
                          -> { ok }
 POST /open               { appUserId, bundleId, platform?, osVersion?,
                            deviceModel?, locale?, appVersion?,
-                           environment? }
+                           environment?, buildNumber?, storefront?,
+                           timeZone?, framework?, appLanguage?,
+                           pushPermission?, deviceClass?, installSource? }
                          -> { ok, id, counted }
 
 POST /paywall            { appUserId, bundleId, installId, entitlement,
@@ -119,6 +121,24 @@ it is stored, but it stays out of the inbox and sends no notifications
 unless the app's owner has chosen to accept it. The SDKs say why a request
 is unattested in an `X-RevenueHog-Unattested` header (`pending`,
 `unsupported`, `simulator` or `enroll-failed`).
+
+**SDK header.** Every request from 0.8.0 on, attestation included, carries
+`X-RevenueHog-SDK: <name>/<version>`, where the name is `swift`, `android`
+or `react-native`.
+
+**Open context (0.8.0 and later).** All optional strings, never empty, left
+out when unknown:
+
+| Field | Values |
+|---|---|
+| `buildNumber` | `CFBundleVersion` on iOS, `longVersionCode` on Android |
+| `storefront` | App Store country as StoreKit gives it, alpha-3 (`USA`). iOS only |
+| `timeZone` | IANA id, `America/New_York` |
+| `framework` | React Native only: `react-native/0.79.2`, plus ` expo/54.0.0` on Expo |
+| `appLanguage` | The app's UI language: iOS `preferredLocalizations.first` (`en`, `pt-BR`), Android a BCP 47 tag (`de-DE`) |
+| `pushPermission` | `authorized`, `denied`, `notDetermined`, `provisional` or `ephemeral`. Android sends only the first two |
+| `deviceClass` | `phone`, `tablet`, `mac`, `vision`, `tv`, `watch`, `foldable` or `desktop` |
+| `installSource` | iOS `app_store`, `testflight` or `xcode`. Android the installer package (`com.android.vending`) or `sideload` |
 
 **Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
 transaction in `jws`. When Apple's signature verifies, the purchase link is

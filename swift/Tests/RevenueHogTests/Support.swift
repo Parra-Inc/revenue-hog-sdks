@@ -230,6 +230,15 @@ enum TestSupport {
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { _ in false },
         eventFlushDelay: TimeInterval = 3_600,
         storeEnvironmentSource: @escaping @Sendable () async -> String? = { nil },
+        openContext: @escaping @Sendable () async -> OpenContext = { OpenContext() },
+        device: DeviceInfo = DeviceInfo(
+            bundleId: "com.example.app",
+            platform: "ios",
+            osVersion: "17.0.0",
+            deviceModel: "iPhone15,2",
+            locale: "en_US",
+            appVersion: "2.1.0"
+        ),
         isForeground: @escaping @Sendable () async -> Bool = { true }
     ) -> HogClient {
         HogClient(
@@ -239,14 +248,7 @@ enum TestSupport {
             secureStore: secureStore,
             attestService: attestService,
             queueDirectory: queueDirectory,
-            device: DeviceInfo(
-                bundleId: "com.example.app",
-                platform: "ios",
-                osVersion: "17.0.0",
-                deviceModel: "iPhone15,2",
-                locale: "en_US",
-                appVersion: "2.1.0"
-            ),
+            device: device,
             isSimulator: isSimulator,
             enrollmentWait: enrollmentWait,
             paywallTimeout: paywallTimeout,
@@ -257,6 +259,7 @@ enum TestSupport {
             legacyAdServicesFlag: legacyAdServicesFlag,
             eventFlushDelay: eventFlushDelay,
             storeEnvironmentSource: storeEnvironmentSource,
+            openContext: openContext,
             isForeground: isForeground
         )
     }

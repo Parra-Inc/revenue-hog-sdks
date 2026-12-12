@@ -30,6 +30,20 @@ struct OpenPayload: Codable, Equatable {
     /// TestFlight and debug opens stay out of production user counts.
     /// Omitted when it could not be read.
     var environment: String? = nil
+    /// `CFBundleVersion`.
+    var buildNumber: String? = nil
+    /// The App Store storefront country (StoreKit's alpha-3 code, "USA").
+    var storefront: String? = nil
+    /// IANA time zone id.
+    var timeZone: String? = nil
+    /// The app's resolved UI localization.
+    var appLanguage: String? = nil
+    /// `authorized` | `denied` | `notDetermined` | `provisional` | `ephemeral`.
+    var pushPermission: String? = nil
+    /// `phone` | `tablet` | `mac` | `tv` | `vision` | `watch`.
+    var deviceClass: String? = nil
+    /// `app_store` | `testflight` | `xcode`, from the StoreKit environment.
+    var installSource: String? = nil
 }
 
 /// Response from `GET /api/sdk/v1/churn-survey`. Everything is optional so a

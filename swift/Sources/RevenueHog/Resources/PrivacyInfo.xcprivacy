@@ -70,6 +70,24 @@
 				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
 			</array>
 		</dict>
+		<!--
+		  Device and app context on the daily open: OS version, device model and class,
+		  locale, time zone, App Store country, app version and build, the app's UI
+		  language, notification permission status and install source (App Store,
+		  TestFlight or Xcode). None of it is an identifier.
+		-->
+		<dict>
+			<key>NSPrivacyCollectedDataType</key>
+			<string>NSPrivacyCollectedDataTypeOtherDataTypes</string>
+			<key>NSPrivacyCollectedDataTypeLinked</key>
+			<true/>
+			<key>NSPrivacyCollectedDataTypeTracking</key>
+			<false/>
+			<key>NSPrivacyCollectedDataTypePurposes</key>
+			<array>
+				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
+			</array>
+		</dict>
 		<!-- Bug reports, ideas and questions from sendFeedback. -->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>

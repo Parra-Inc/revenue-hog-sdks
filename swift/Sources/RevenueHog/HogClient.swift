@@ -45,6 +45,14 @@ actor HogClient {
     /// Production results.
     static let storeEnvironmentWait: TimeInterval = 1
 
+    /// Push permission and device class for the open ping. Injectable so
+    /// tests never touch UIKit or UserNotifications.
+    private let openContext: @Sendable () async -> OpenContext
+
+    /// Longest the open ping waits for its asynchronous context before going
+    /// without it.
+    static let openContextWait: TimeInterval = 1
+
     /// Whether the app is in the foreground. Injectable so tests can launch
     /// in the background.
     private let isForeground: @Sendable () async -> Bool
@@ -98,15 +106,19 @@ actor HogClient {
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { UserDefaults.standard.bool(forKey: $0) },
         eventFlushDelay: TimeInterval = 10,
         storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current,
+        openContext: @escaping @Sendable () async -> OpenContext = OpenContextSource.current,
         isForeground: @escaping @Sendable () async -> Bool = { await Lifecycle.isActive() }
     ) {
         self.storeEnvironmentSource = storeEnvironmentSource
+        self.openContext = openContext
         self.isForeground = isForeground
         self.legacyAdServicesFlag = legacyAdServicesFlag
         self.adServicesToken = adServicesToken
         self.storefront = storefront
         self.eventFlushDelay = eventFlushDelay
         self.options = options
+        // Every request, attestation included, carries the SDK header.
+        let transport = SDKHeaderTransport(inner: transport)
         self.transport = transport
         self.storage = Storage(store: store, secure: secureStore)
         self.device = device
@@ -196,6 +208,7 @@ actor HogClient {
         // field, so a cold-start ping waits for StoreKit like a paywall
         // fetch does, then goes without it.
         await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
+        let context = await gatherOpenContext()
         let payload = OpenPayload(
             appUserId: appUserId,
             bundleId: device.bundleId,
@@ -204,12 +217,39 @@ actor HogClient {
             deviceModel: device.deviceModel,
             locale: device.locale,
             appVersion: device.appVersion,
-            environment: storeEnvironment
+            environment: storeEnvironment,
+            buildNumber: device.buildNumber,
+            storefront: context.storefront,
+            timeZone: device.timeZone,
+            appLanguage: device.appLanguage,
+            pushPermission: context.pushPermission,
+            deviceClass: context.deviceClass,
+            installSource: ContextMappers.installSource(environment: storeEnvironment)
         )
         guard let body = try? Payloads.encoder.encode(payload) else { return }
         if await deliver(path: "/api/sdk/v1/open", body: body, attempts: 2) {
             storage.lastOpenDay = today
         }
+    }
+
+    /// Storefront, push permission and device class, read together and
+    /// given `openContextWait` at most: a slow read drops its field, never
+    /// the ping.
+    private func gatherOpenContext() async -> OpenContext {
+        let readContext = openContext
+        let readStorefront = storefront
+        let context = await firstResult(within: Self.openContextWait) {
+            async let base = readContext()
+            async let country = readStorefront()
+            var out = await base
+            out.storefront = await country
+            return out
+        } ?? OpenContext()
+        return OpenContext(
+            storefront: ContextMappers.nonEmpty(context.storefront),
+            pushPermission: ContextMappers.nonEmpty(context.pushPermission),
+            deviceClass: ContextMappers.nonEmpty(context.deviceClass)
+        )
     }
 
     /// Suspends until the open ping in flight, if any, has finished.

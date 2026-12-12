@@ -10,6 +10,14 @@ struct DeviceInfo: Sendable {
     var locale: String?
     /// `CFBundleShortVersionString`, sent with feedback and AdServices.
     var appVersion: String? = nil
+    /// `CFBundleVersion`, so builds that share a marketing version can be
+    /// told apart. Sent on the open ping.
+    var buildNumber: String? = nil
+    /// IANA time zone id ("America/New_York"), sent on the open ping.
+    var timeZone: String? = nil
+    /// The localization the app resolved for its UI ("en", "pt-BR"), which
+    /// can differ from the device locale. Sent on the open ping.
+    var appLanguage: String? = nil
 
     /// Compile-time simulator flag, passed through an init parameter so
     /// tests can exercise the simulator path on any host.
@@ -35,7 +43,10 @@ struct DeviceInfo: Sendable {
             osVersion: "\(os.majorVersion).\(os.minorVersion).\(os.patchVersion)",
             deviceModel: model,
             locale: Locale.current.identifier,
-            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+            appVersion: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
+            buildNumber: ContextMappers.nonEmpty(Bundle.main.infoDictionary?["CFBundleVersion"] as? String),
+            timeZone: ContextMappers.nonEmpty(TimeZone.current.identifier),
+            appLanguage: ContextMappers.nonEmpty(Bundle.main.preferredLocalizations.first)
         )
     }
 }

@@ -38,3 +38,13 @@ The SDKs speak to the endpoints in [docs/api-contract.md](docs/api-contract.md).
 Update that file in the same PR as any change to what an SDK sends.
 Contract changes land in the backend first and stay backward compatible,
 because SDKs already in shipped apps update slowly.
+
+## Releasing
+
+The three SDKs share one version number. A release bumps it everywhere at
+once: `RevenueHog.sdkVersion` in `swift/Sources/RevenueHog/SDKContext.swift`,
+`version` in `kotlin/revenuehog-android/build.gradle.kts`, `react-native`'s
+`package.json`, `package-lock.json` and `src/version.ts`, and the install
+lines in the Swift and Kotlin READMEs. Each SDK sends its version in the
+`X-RevenueHog-SDK` header, so run `scripts/check-versions.sh` before tagging;
+it fails when any of them disagree.

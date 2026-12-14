@@ -12,6 +12,7 @@ import type {
   FeedbackKind,
   FeedbackResult,
   PropertyValue,
+  UserProperties,
   ChurnSurvey,
   ChurnSurveyOption,
   ChurnSurveyPresenter,
@@ -159,6 +160,17 @@ export const RevenueHog = {
   /** Attach flat string key/values to the current user's profile. */
   setAttributes(attributes: Record<string, string>): Promise<void> {
     return withClient('setAttributes', (c) => c.setAttributes(attributes));
+  },
+
+  /**
+   * Set typed user properties the dashboard can split by, e.g.
+   * `{ cook_frequency: 'daily', sells_on: ['app_store', 'stripe'] }`. Keys
+   * follow event-name rules (snake_case, no `rh_`). Values are strings,
+   * numbers, booleans or string lists; `null` clears a key. Up to 20 per call
+   * and 32 distinct keys per app. Retried and queued offline.
+   */
+  setUserProperties(properties: UserProperties): Promise<void> {
+    return withClient('setUserProperties', (c) => c.setUserProperties(properties));
   },
 
   /**
@@ -342,6 +354,7 @@ export type {
   FeedbackKind,
   FeedbackResult,
   PropertyValue,
+  UserProperties,
   ChurnSurvey,
   ChurnSurveyOption,
   ChurnSurveyPresenter,

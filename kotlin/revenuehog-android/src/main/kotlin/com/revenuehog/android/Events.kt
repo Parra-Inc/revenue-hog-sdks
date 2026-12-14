@@ -40,20 +40,32 @@ internal object EventRules {
         return name
     }
 
-    /** Flat event properties: strings, numbers, booleans and nulls only. */
+    const val MAX_PROPERTIES_PER_CALL = 20
+
+    /**
+     * Flat event or user properties: strings, numbers, booleans, nulls and
+     * lists of strings (a `List`, `Set` or `Array`, sent as a JSON array;
+     * non-string items are stringified).
+     */
     fun properties(map: Map<String, Any?>?): JSONObject? {
         if (map.isNullOrEmpty()) return null
         val json = JSONObject()
-        for ((key, value) in map) {
-            when (value) {
-                null -> json.put(key, JSONObject.NULL)
-                is String, is Boolean, is Int, is Long, is Double, is Float -> json.put(key, value)
-                is Number -> json.put(key, value.toDouble())
-                else -> json.put(key, value.toString())
-            }
-        }
+        for ((key, value) in map) json.put(key, flatValue(value))
         return json
     }
+
+    private fun flatValue(value: Any?): Any = when (value) {
+        null -> JSONObject.NULL
+        is String, is Boolean, is Int, is Long, is Double -> value
+        is Float -> value.toDouble()
+        is Number -> value.toDouble()
+        is Iterable<*> -> stringArray(value)
+        is Array<*> -> stringArray(value.asIterable())
+        else -> value.toString()
+    }
+
+    private fun stringArray(items: Iterable<*>): JSONArray =
+        JSONArray().also { arr -> items.forEach { if (it != null) arr.put(it.toString()) } }
 
     /** Any JSON-shaped map (nested maps and lists allowed) for feedback data/metadata. */
     fun objectOf(map: Map<String, Any?>): JSONObject {

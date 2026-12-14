@@ -30,7 +30,7 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.8.1")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.9.0")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
@@ -111,6 +111,7 @@ Apple's sandbox automatically, so `production` is always the right value.
 | `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
 | `RevenueHog.setAttributes(_:)` | Attaches a flat `[String: String]` map to the user's profile (plan, cohort, …). |
 | `RevenueHog.attributePurchase(originalTransactionId:productId:jws:)` | Manual attribution. Only needed when auto-attribution is off. `jws` is the StoreKit 2 signed transaction, verified server-side. |
+| `RevenueHog.setUserProperties(_:)` | Sets typed user properties (`[String: PropertyValue?]`: string, number, bool or `.strings([...])` list; `nil` clears a key) the dashboard can split by. Max 20 per call, 32 keys per app. Retried and queued offline like events. |
 | `RevenueHog.track(_:properties:)` | Records a funnel milestone (snake_case name, flat `[String: PropertyValue]` properties). Buffered across launches, sent in batches of up to 50. |
 | `await RevenueHog.sendFeedback(kind:message:rating:data:metadata:)` | Sends in-app feedback (`.bug`, `.idea`, `.question`, `.praise`) with device context. Returns `.sent(id:)`, `.queued` (offline or rate limited, delivered later) or `.rejected(reason:)` (invalid input, refused by the server, or could not be saved). Never throws. |
 | `await RevenueHog.flush()` | Sends buffered events and retries the offline queue now. |
@@ -154,6 +155,12 @@ let result = try await product.purchase(options: options)
 ```swift
 RevenueHog.track("onboarding_step", properties: ["step": "welcome", "index": 0])
 RevenueHog.track("trial_started")
+
+// A multi-select onboarding answer: a string list (up to 10 values)
+RevenueHog.track("onboarding_step", properties: ["step": "goals", "index": 1, "answer": .strings(["save_money", "track_spending"])])
+
+// User properties for dashboard splits; nil clears a key
+RevenueHog.setUserProperties(["cook_frequency": "daily", "sells_on": .strings(["app_store", "stripe"]), "old_key": nil])
 
 let result = await RevenueHog.sendFeedback(
     kind: .bug, message: "Export crashes on iPad", rating: 2,

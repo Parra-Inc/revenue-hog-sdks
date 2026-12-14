@@ -136,6 +136,28 @@ internal class HogClient(
         send(Payloads.IDENTIFY_PATH, Payloads.identify(appUserId(), device, attributes))
     }
 
+    fun setUserProperties(properties: Map<String, Any?>) = run {
+        val clean = LinkedHashMap<String, Any?>()
+        for ((rawKey, value) in properties) {
+            val key = EventRules.validName(rawKey)
+            if (key == null) {
+                log.warn("setUserProperties: invalid key \"$rawKey\" (snake_case, max 48 chars, no rh_ prefix), dropped")
+                continue
+            }
+            clean[key] = value
+        }
+        if (clean.size > EventRules.MAX_PROPERTIES_PER_CALL) {
+            log.warn("setUserProperties: more than ${EventRules.MAX_PROPERTIES_PER_CALL} properties, the server keeps the first ${EventRules.MAX_PROPERTIES_PER_CALL}")
+        }
+        val props = EventRules.properties(clean) ?: return@run
+        val payload = JSONObject()
+            .put("appUserId", appUserId())
+            .put("bundleId", device.bundleId)
+            .put("platform", device.platform)
+            .put("properties", props)
+        send(Payloads.PROPERTIES_PATH, payload)
+    }
+
     fun attributePurchase(originalTransactionId: String, productId: String? = null) = run {
         attributeNow(originalTransactionId.trim(), productId)
     }

@@ -25,6 +25,8 @@ import type {
   AdServicesTokenOptions,
   AttributePayload,
   EventProperties,
+  PropertyValue,
+  UserProperties,
   FeedbackInput,
   FeedbackResult,
   ChurnSurvey,
@@ -49,6 +51,8 @@ const OPEN_PATH = '/api/sdk/v1/open';
 const CHURN_SURVEY_PATH = '/api/sdk/v1/churn-survey';
 const CHURN_RESPONSE_PATH = '/api/sdk/v1/churn-survey/response';
 const FEEDBACK_PATH = '/api/sdk/v1/feedback';
+const PROPERTIES_PATH = '/api/sdk/v1/properties';
+const MAX_PROPERTIES_PER_CALL = 20;
 const ADSERVICES_PATH = '/api/sdk/v1/adservices';
 const EVENT_BUFFER_KEY = 'rh_event_buffer';
 const ADSERVICES_SENT_KEY = 'rh_adservices_sent';
@@ -255,6 +259,36 @@ export class HogClient {
   setAttributes(attributes: Record<string, string>): Promise<void> {
     return this.run(async () => {
       await this.send(IDENTIFY_PATH, await this.identifyPayload(attributes));
+    });
+  }
+
+  setUserProperties(properties: UserProperties): Promise<void> {
+    return this.run(async () => {
+      if (!properties || typeof properties !== 'object' || Array.isArray(properties)) return;
+      const clean: Record<string, PropertyValue> = {};
+      for (const [rawKey, value] of Object.entries(properties)) {
+        const key = validEventName(rawKey);
+        if (!key) {
+          this.log.warn(
+            `setUserProperties: invalid key "${rawKey}" (snake_case, max 48 chars, no rh_ prefix), dropped`
+          );
+          continue;
+        }
+        clean[key] = value === undefined ? null : value;
+      }
+      const count = Object.keys(clean).length;
+      if (count === 0) return;
+      if (count > MAX_PROPERTIES_PER_CALL) {
+        this.log.warn(
+          `setUserProperties: more than ${MAX_PROPERTIES_PER_CALL} properties, the server keeps the first ${MAX_PROPERTIES_PER_CALL}`
+        );
+      }
+      await this.send(PROPERTIES_PATH, {
+        appUserId: await this.appUserId(),
+        bundleId: this.device.bundleId,
+        platform: this.device.platform,
+        properties: clean,
+      });
     });
   }
 

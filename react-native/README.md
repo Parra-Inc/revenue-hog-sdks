@@ -203,6 +203,7 @@ storage adapter, so it changes on reinstall.
 | `RevenueHog.configure(config?)` | Sets up the SDK. Call at startup. Never throws. Calling it again replaces the previous setup. |
 | `RevenueHog.identify(userId)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
 | `RevenueHog.setAttributes(attrs)` | Attaches a flat `Record<string, string>` to the user's profile. |
+| `RevenueHog.setUserProperties(props)` | Sets typed user properties the dashboard can split by: strings, numbers, booleans or string arrays (`['app_store', 'stripe']`); `null` clears a key. Max 20 per call, 32 keys per app. Retried and queued offline. Event properties also accept string arrays, e.g. a multi-select onboarding `answer`. |
 | `RevenueHog.attributePurchase({ originalTransactionId, productId?, jws? })` | Links a purchase to the current user. `jws` is the StoreKit 2 signed transaction (iOS); when present the server verifies it against Apple's signature and it is sent in the `jws` field of `POST /api/sdk/v1/attribute`. |
 | `RevenueHog.reset()` | Forgets the user on logout and issues a fresh anonymous ID. The install ID survives. Queued requests and unsent events still deliver under the user they were recorded for. |
 | `RevenueHog.flush()` | Sends buffered events and retries the offline queue, for example when connectivity returns. |

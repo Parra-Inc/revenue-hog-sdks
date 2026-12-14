@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## 0.9.0 (unreleased)
+## 0.9.0 (2026-12-14)
 
 ### Added
 - All SDKs: `RevenueHog.setUserProperties(...)` sends typed user properties

@@ -1,3 +1,4 @@
+import { SDK_VERSION } from './version';
 import { Logger } from './logger';
 import { EVENTS_PATH, PersistentQueue } from './queue';
 import { detectAsyncStorage, memoryStorage } from './storage';
@@ -424,8 +425,9 @@ export class HogClient {
   }
 
   /**
-   * One `POST /api/sdk/v1/open` per device per UTC day, under the current
-   * app user id (anonymous before login). The server creates the user on
+   * One `POST /api/sdk/v1/open` per device per UTC day (and one more after
+   * an app or SDK update that day), under the current app user id
+   * (anonymous before login). The server creates the user on
    * first open and records the day as active. Called each time the app
    * returns to the foreground, and at launch unless the app was started in
    * the background, so a session resumed on a new day still counts and a
@@ -436,7 +438,7 @@ export class HogClient {
    */
   sendDailyOpen(): Promise<void> {
     return this.run(async () => {
-      const today = utcDay(this.now());
+      const today = openKey(utcDay(this.now()), this.device);
       if ((await this.storage.getItem('rh_last_open_day')) === today) {
         this.log.debug('open already sent today, skipped');
         return;
@@ -1182,4 +1184,13 @@ function sleep(ms: number): Promise<void> {
   return ms <= 0
     ? Promise.resolve()
     : new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * The once-a-day key: the UTC day plus the app version, build and SDK
+ * version, so an update installed during the day sends one more ping and the
+ * dashboard shows the new versions at once, not tomorrow.
+ */
+export function openKey(day: string, device: Pick<DeviceContext, 'appVersion' | 'buildNumber'>): string {
+  return `${day}|${device.appVersion ?? ''}|${device.buildNumber ?? ''}|${SDK_VERSION}`;
 }

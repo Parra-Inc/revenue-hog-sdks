@@ -199,6 +199,34 @@ final class OpenPingTests: XCTestCase {
         XCTAssertEqual(transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" }.count, 2)
     }
 
+    func testSendsAgainAfterAnUpdateTheSameDay() async {
+        let store = MemoryStore()
+        let transport = MockTransport()
+        let clock = Clock(Date(timeIntervalSince1970: 1_800_000_000))
+        let opens = { transport.recorded.filter { $0.url.path == "/api/sdk/v1/open" } }
+        let before = TestSupport.makeClient(transport: transport, store: store, now: { clock.value })
+        await before.sendDailyOpen()
+        XCTAssertEqual(opens().count, 1)
+
+        let updated = TestSupport.makeClient(
+            transport: transport,
+            store: store,
+            now: { clock.value },
+            device: DeviceInfo(
+                bundleId: "com.example.app",
+                platform: "ios",
+                osVersion: "17.0.0",
+                deviceModel: "iPhone15,2",
+                locale: "en_US",
+                appVersion: "2.2.0"
+            )
+        )
+        await updated.sendDailyOpen()
+        await updated.sendDailyOpen()
+        XCTAssertEqual(opens().count, 2)
+        XCTAssertEqual(opens().last?.json["appVersion"] as? String, "2.2.0")
+    }
+
     func testOpenCarriesAppVersionAndStoreEnvironment() async {
         let transport = MockTransport()
         let client = TestSupport.makeClient(transport: transport, storeEnvironmentSource: { "Sandbox" })

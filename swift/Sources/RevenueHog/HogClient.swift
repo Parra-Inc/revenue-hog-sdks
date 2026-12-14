@@ -181,15 +181,15 @@ actor HogClient {
         await flush()
     }
 
-    /// One `POST /api/sdk/v1/open` per device per UTC day, under the current
-    /// app user id (the anonymous id before login). The server creates the
+    /// One `POST /api/sdk/v1/open` per device per UTC day (and one more
+    /// after an app or SDK update that day), under the current app user id (the anonymous id before login). The server creates the
     /// user on first open and records the day as active. Called when the
     /// app becomes active, and at launch if it already is, so a session
     /// resumed from the background on a new day still counts and a
     /// background launch does not. Best-effort and never queued: a
     /// missed day is simply retried on the next launch or foreground.
     func sendDailyOpen() async {
-        let today = Self.utcDay(now())
+        let today = Self.openKey(day: Self.utcDay(now()), device: device)
         guard storage.lastOpenDay != today else {
             log.debug("open already sent today, skipped")
             return
@@ -230,6 +230,13 @@ actor HogClient {
         if await deliver(path: "/api/sdk/v1/open", body: body, attempts: 2) {
             storage.lastOpenDay = today
         }
+    }
+
+    /// The once-a-day key: the UTC day plus the app version, build and SDK
+    /// version, so an update installed during the day sends one more ping
+    /// and the dashboard shows the new versions at once, not tomorrow.
+    static func openKey(day: String, device: DeviceInfo) -> String {
+        "\(day)|\(device.appVersion ?? "")|\(device.buildNumber ?? "")|\(RevenueHog.sdkVersion)"
     }
 
     /// Storefront, push permission and device class, read together and

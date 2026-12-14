@@ -193,6 +193,21 @@ describe('daily open ping', () => {
     expect(opens).toHaveLength(2);
   });
 
+  it('sends once more after an app update the same day', async () => {
+    const transport = mockFetch();
+    const storage = memoryStorage();
+    const now = () => Date.UTC(2026, 10, 10, 9);
+    const opens = () => transport.requests.filter((r) => r.url.endsWith('/api/sdk/v1/open'));
+    await makeClient(transport, {}, storage, now).client.sendDailyOpen();
+    expect(opens()).toHaveLength(1);
+    const device = { bundleId: 'com.example.app', platform: 'ios' as const, appVersion: '2.2.0' };
+    const { client: updated } = makeClient(transport, {}, storage, now, { device });
+    await updated.sendDailyOpen();
+    await updated.sendDailyOpen();
+    expect(opens()).toHaveLength(2);
+    expect(opens()[1].body.appVersion).toBe('2.2.0');
+  });
+
   it('carries the app version, and the store environment when configured', async () => {
     const transport = mockFetch();
     const { client } = makeClient(transport, { storeEnvironment: 'Sandbox' });

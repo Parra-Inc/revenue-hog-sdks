@@ -147,6 +147,33 @@ class ChurnSurveyTest {
     }
 
     @Test
+    fun dailyOpenSendsAgainAfterAnUpdateTheSameDay() {
+        val transport = FakeTransport()
+        val store = MemoryStore()
+        val now = 1_800_000_000_000L
+        val opens = { transport.requests.count { it.url.endsWith("/api/sdk/v1/open") } }
+        TestSupport.makeClient(transport, store = store, now = { now }).sendDailyOpen()
+        assertEquals(1, opens())
+        val updated = TestSupport.makeClient(
+            transport,
+            store = store,
+            now = { now },
+            device = DeviceInfo(
+                bundleId = "com.example.app",
+                platform = "android",
+                osVersion = "14",
+                deviceModel = "Pixel 8",
+                locale = "en_US",
+                appVersion = "2.2.0",
+            ),
+        )
+        updated.sendDailyOpen()
+        updated.sendDailyOpen()
+        assertEquals(2, opens())
+        assertEquals("2.2.0", transport.requests.last { it.url.endsWith("/api/sdk/v1/open") }.json.getString("appVersion"))
+    }
+
+    @Test
     fun dailyOpenCarriesAppVersionAndNoEnvironmentOnReleaseBuilds() {
         val transport = FakeTransport()
         TestSupport.makeClient(transport).sendDailyOpen()

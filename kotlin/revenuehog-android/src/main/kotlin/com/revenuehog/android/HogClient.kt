@@ -258,15 +258,16 @@ internal class HogClient(
     }
 
     /**
-     * One `POST /api/sdk/v1/open` per device per UTC day, under the current
-     * app user id (anonymous before login). The server creates the user on
+     * One `POST /api/sdk/v1/open` per device per UTC day (and one more after
+     * an app or SDK update that day), under the current app user id
+     * (anonymous before login). The server creates the user on
      * first open and records the day as active. Called each time an activity
      * resumes, so a session resumed from the background on a new day still
      * counts and a process started in the background does not. Best-effort,
      * never queued: a missed day retries on the next resume.
      */
     fun sendDailyOpen() = run {
-        val today = ChurnSurveyRules.utcDay(now())
+        val today = openKey(ChurnSurveyRules.utcDay(now()), device)
         if (store.get(KEY_LAST_OPEN_DAY) == today) {
             log.debug("open already sent today, skipped")
             return@run
@@ -898,6 +899,14 @@ internal class HogClient(
         const val KEY_INSTALL_ID = "rh_install_id"
         const val KEY_PAYWALL_CACHE = "rh_paywall_cache"
         const val KEY_LAST_OPEN_DAY = "rh_last_open_day"
+
+        /**
+         * The once-a-day key: the UTC day plus the app version, build and SDK
+         * version, so an update installed during the day sends one more ping
+         * and the dashboard shows the new versions at once, not tomorrow.
+         */
+        internal fun openKey(day: String, device: DeviceInfo): String =
+            "$day|${device.appVersion.orEmpty()}|${device.buildNumber.orEmpty()}|${SdkInfo.VERSION}"
         const val KEY_CHURN_SHOWN_AT = "rh_churn_shown_at"
         const val KEY_CHURN_HANDLED = "rh_churn_handled"
         const val KEY_EVENT_BUFFER = "rh_event_buffer"

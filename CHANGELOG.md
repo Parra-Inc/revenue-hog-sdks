@@ -5,6 +5,11 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 
 ## Unreleased
 
+### Changed
+- All SDKs: the daily open ping is sent once more on a day the app version,
+  build number or SDK version changes, so the dashboard shows an update the
+  same day instead of the next. Still at most one ping per version per day.
+
 ## 0.8.0 (2026-12-12)
 
 ### Added

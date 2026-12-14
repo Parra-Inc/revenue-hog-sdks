@@ -3,6 +3,23 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.9.0 (unreleased)
+
+### Added
+- All SDKs: `RevenueHog.setUserProperties(...)` sends typed user properties
+  to `POST /api/sdk/v1/properties` for dashboard splits. Values are strings,
+  numbers, booleans or string lists, and `null` clears a key. Keys follow
+  event-name rules and invalid ones are dropped on device with a warning.
+  Same auth as events, retried and queued offline. Swift takes
+  `[String: PropertyValue?]`, Android `Map<String, Any?>`, React Native
+  `Record<string, PropertyValue | null>`.
+- All SDKs: event and user property values can be a list of strings, so an
+  `onboarding_step` `answer` can be a multi-select (the server keeps up to 10
+  values). Swift adds `PropertyValue.strings([String])` (also from an array
+  literal); Android sends any `List`, `Set` or `Array` as a JSON array of
+  strings (previously stringified); React Native's `PropertyValue` adds
+  `string[]`.
+
 ## 0.8.1 (2026-12-13)
 
 ### Changed

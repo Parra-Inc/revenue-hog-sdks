@@ -7,26 +7,33 @@ import AdServices
 #endif
 
 /// A flat JSON value for event properties and feedback data/metadata.
-/// Literals work directly: `["step": "welcome", "index": 0, "skipped": false]`.
+/// Literals work directly: `["step": "welcome", "index": 0, "skipped": false]`,
+/// and a string array literal is a `.strings` list: `["answer": ["a", "b"]]`.
 public enum PropertyValue: Sendable, Equatable, Codable,
     ExpressibleByStringLiteral, ExpressibleByIntegerLiteral,
-    ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral
+    ExpressibleByFloatLiteral, ExpressibleByBooleanLiteral,
+    ExpressibleByArrayLiteral
 {
     case string(String)
     case int(Int)
     case double(Double)
     case bool(Bool)
+    /// A list of strings, encoded as a JSON array. The server keeps the
+    /// first 10 distinct non-empty values, each capped at 64 characters.
+    case strings([String])
 
     public init(stringLiteral value: String) { self = .string(value) }
     public init(integerLiteral value: Int) { self = .int(value) }
     public init(floatLiteral value: Double) { self = .double(value) }
     public init(booleanLiteral value: Bool) { self = .bool(value) }
+    public init(arrayLiteral elements: String...) { self = .strings(elements) }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.singleValueContainer()
         if let v = try? c.decode(Bool.self) { self = .bool(v) }
         else if let v = try? c.decode(Int.self) { self = .int(v) }
         else if let v = try? c.decode(Double.self) { self = .double(v) }
+        else if let v = try? c.decode([String].self) { self = .strings(v) }
         else { self = .string(try c.decode(String.self)) }
     }
 
@@ -37,6 +44,7 @@ public enum PropertyValue: Sendable, Equatable, Codable,
         case .int(let v): try c.encode(v)
         case .double(let v): try c.encode(v)
         case .bool(let v): try c.encode(v)
+        case .strings(let v): try c.encode(v)
         }
     }
 }
@@ -73,6 +81,36 @@ struct EventBatchPayload: Encodable {
     var events: [BufferedEvent]
 }
 
+/// Body for `POST /api/sdk/v1/properties`. A nil value encodes as JSON
+/// null, which clears that property on the server.
+struct UserPropertiesPayload: Encodable {
+    var appUserId: String
+    var bundleId: String
+    var platform: String
+    var properties: [String: PropertyValue?]
+
+    enum CodingKeys: String, CodingKey { case appUserId, bundleId, platform, properties }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(appUserId, forKey: .appUserId)
+        try c.encode(bundleId, forKey: .bundleId)
+        try c.encode(platform, forKey: .platform)
+        var props = c.nestedContainer(keyedBy: AnyKey.self, forKey: .properties)
+        for (key, value) in properties {
+            let k = AnyKey(stringValue: key)
+            if let value { try props.encode(value, forKey: k) } else { try props.encodeNil(forKey: k) }
+        }
+    }
+
+    struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+}
+
 /// Body for `POST /api/sdk/v1/feedback`.
 struct FeedbackPayload: Encodable {
     var bundleId: String
@@ -103,6 +141,7 @@ enum EventRules {
     static let batchThreshold = 20
     static let maxBuffered = 1_000
     static let maxPropertiesBytes = 2_048
+    static let maxPropertiesPerCall = 20
     static let maxFeedbackMessage = 5_000
     static let maxFeedbackJSONBytes = 8_192
 
@@ -209,6 +248,34 @@ extension HogClient {
     private func eventFlushTimerFired() async {
         eventFlushTask = nil
         await flushEvents()
+    }
+
+    // MARK: - User properties
+
+    static let propertiesPath = "/api/sdk/v1/properties"
+
+    /// Sends user properties for the current user. Invalid keys are dropped
+    /// on device (same rules as event names); a nil value clears the key.
+    /// Delivery retries like events and queues on disk when offline.
+    func setUserProperties(_ properties: [String: PropertyValue?]) async {
+        var clean: [String: PropertyValue?] = [:]
+        for (rawKey, value) in properties {
+            guard let key = EventRules.validName(rawKey) else {
+                log.warn("setUserProperties: invalid key \"\(rawKey)\" (snake_case, max 48 chars, no rh_ prefix), dropped")
+                continue
+            }
+            clean[key] = .some(value)
+        }
+        if clean.count > EventRules.maxPropertiesPerCall {
+            log.warn("setUserProperties: more than \(EventRules.maxPropertiesPerCall) properties, the server keeps the first \(EventRules.maxPropertiesPerCall)")
+        }
+        guard !clean.isEmpty else { return }
+        await send(Self.propertiesPath, UserPropertiesPayload(
+            appUserId: appUserId,
+            bundleId: device.bundleId,
+            platform: device.platform,
+            properties: clean
+        ))
     }
 
     // MARK: - Feedback

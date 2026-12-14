@@ -39,7 +39,7 @@ Then add `mavenLocal()` to your repositories and depend on it:
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.revenuehog:revenuehog-android:0.8.1")
+    implementation("com.revenuehog:revenuehog-android:0.9.0")
 }
 ```
 
@@ -113,7 +113,7 @@ SDK. To leave it out, exclude it. The SDK checks for it at runtime and
 runs unattested without it:
 
 ```kotlin
-implementation("com.revenuehog:revenuehog-android:0.8.1") {
+implementation("com.revenuehog:revenuehog-android:0.9.0") {
     exclude(group = "com.google.android.play", module = "integrity")
 }
 ```
@@ -158,6 +158,7 @@ delegate untouched.
 | `RevenueHog.configure(context, options = Options())` | Sets up the SDK. Call once in `Application.onCreate()`. Never throws. |
 | `RevenueHog.identify(userId)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
 | `RevenueHog.setAttributes(map)` | Attaches flat string key/values to the user's profile. |
+| `RevenueHog.setUserProperties(map)` | Sets typed user properties the dashboard can split by: strings, numbers, booleans or lists of strings (`listOf("app_store", "stripe")`); `null` clears a key. Max 20 per call, 32 keys per app. Retried and queued offline. Event properties also accept string lists, e.g. a multi-select onboarding `answer`. |
 | `RevenueHog.attributePurchase(purchaseToken, productId?)` | Links a Play purchase to the current user. |
 | `RevenueHog.billingListener(delegate?)` | Reflection-based `PurchasesUpdatedListener` wrapper (see above). |
 | `RevenueHog.reset()` | Forgets the user on logout and issues a fresh anonymous ID. The install ID survives. Queued requests and unsent events still deliver under the user they were recorded for. |

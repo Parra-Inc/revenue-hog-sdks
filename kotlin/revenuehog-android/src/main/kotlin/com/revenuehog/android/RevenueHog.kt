@@ -185,6 +185,19 @@ object RevenueHog {
     }
 
     /**
+     * Sets typed user properties the dashboard can split by, for example
+     * `mapOf("cook_frequency" to "daily", "sells_on" to listOf("app_store", "stripe"))`.
+     * Keys follow event-name rules (snake_case, no `rh_`). Values are strings,
+     * numbers, booleans or lists of strings; `null` clears that key. Up to 20
+     * per call and 32 distinct keys per app; the server drops extra keys.
+     * Retried and queued offline like other requests.
+     */
+    @JvmStatic
+    fun setUserProperties(properties: Map<String, Any?>) {
+        withClient("setUserProperties") { it.setUserProperties(properties) }
+    }
+
+    /**
      * Links a purchase to the current user. Pass the Play Billing
      * `purchaseToken`, which every Play event for the subscription carries,
      * so the purchase joins its Google Play customer in RevenueHog.

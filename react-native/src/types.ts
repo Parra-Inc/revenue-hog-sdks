@@ -188,10 +188,17 @@ export type FetchLike = (
   // satisfies it structurally. Only the paywall path reads a body.
 ) => Promise<{ status: number; text?: () => Promise<string> }>;
 
-/** A flat JSON value for event properties and feedback data/metadata. */
-export type PropertyValue = string | number | boolean | null;
+/**
+ * A flat JSON value for event properties, user properties and feedback
+ * data/metadata. A string array is a list (the server keeps the first 10
+ * distinct non-empty values); `null` clears a user property.
+ */
+export type PropertyValue = string | number | boolean | string[] | null;
 
 export type EventProperties = Record<string, PropertyValue>;
+
+/** Values for `setUserProperties`; `null` (or `undefined`) clears a key. */
+export type UserProperties = Record<string, PropertyValue | undefined>;
 
 export type FeedbackKind = 'bug' | 'idea' | 'question' | 'praise';
 

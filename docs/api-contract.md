@@ -51,6 +51,10 @@ POST /churn-survey/response
 POST /events             { bundleId, platform?,
                            events: [{ name, appUserId, properties?, at? }] }
                          -> { ok, stored, dropped?, rejectedNames? }
+POST /properties         { appUserId, bundleId, platform?,
+                           properties: { key: string | number | boolean
+                                              | string[] | null } }
+                         -> { ok, stored, dropped?, rejectedKeys?, readOnly? }
 POST /feedback           { bundleId, kind, message, platform?, appUserId?,
                            rating?, data?, metadata? }
                          -> { ok, id }
@@ -175,6 +179,7 @@ A request whose response was lost may be sent again. What happens then:
 | `/adservices` | Ignored after the first for an install |
 | `/churn-survey/response` | Ignored when it carries the same `responseId` |
 | `/events` | Stored again. The server keeps no ID for events. |
+| `/properties` | Merged. The last write for a key wins. |
 | `/feedback` | Stored again |
 | `/paywall/impression` | Counted again |
 
@@ -218,7 +223,21 @@ results and shown as a separate count.
   server uses its own clock.
 - The reserved `onboarding_step` event takes `{ step, index, value? }`.
   `step` follows the name rules, `index` is an integer from 0 to 99, and
-  `value` is cut to 48 characters.
+  `value` is cut to 48 characters. An optional `answer` (a string or a
+  list of up to 10 strings) is also written as a user property, keyed by
+  `properties.property` or else the step name.
+
+**Properties.**
+
+- Keys follow the event name rules. Values are a string (trimmed, 64
+  characters), a finite number, a boolean, a list of strings (the first 10
+  distinct non-empty values, 64 characters each) or `null`, which clears the
+  key. Values are shallow-merged into the user's attributes.
+- At most 20 properties per call. An invalid key or value drops that entry
+  and lists it in `dropped`.
+- An app keeps at most 32 distinct keys. Further keys are dropped and listed
+  in `rejectedKeys`. An unattested call cannot change an attested user and
+  answers `readOnly: true`.
 
 **Feedback.** `kind` is `bug`, `idea`, `question` or `praise`. `message`
 is required, at most 5,000 characters. `rating` is an integer from 1 to 5.

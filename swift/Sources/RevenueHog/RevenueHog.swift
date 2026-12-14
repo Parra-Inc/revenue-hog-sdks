@@ -82,6 +82,16 @@ public enum RevenueHog {
         withClient { await $0.setAttributes(attributes) }
     }
 
+    /// Sets typed user properties (for example `["cook_frequency": "daily",
+    /// "sells_on": .strings(["app_store", "stripe"])]`) that the dashboard can
+    /// split by. Keys follow event-name rules (snake_case, no `rh_`); values
+    /// are strings, numbers, booleans or string lists. A `nil` value clears
+    /// that key. Up to 20 per call and 32 distinct keys per app; extra keys
+    /// are dropped by the server. Retried and queued offline like events.
+    public static func setUserProperties(_ properties: [String: PropertyValue?]) {
+        withClient { await $0.setUserProperties(properties) }
+    }
+
     /// Manually links a purchase to the current user. Only needed when
     /// `enableAutoAttribution` is off or purchases happen outside StoreKit 2.
     /// `jws` is the StoreKit 2 signed transaction

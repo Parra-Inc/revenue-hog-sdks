@@ -80,6 +80,7 @@ the dashboard.
 |---|---|---|---|
 | `configure` (one line) | Yes | Yes | Yes |
 | `identify`, `setAttributes`, `reset` | Yes | Yes | Yes |
+| `setUserProperties` (string, number, bool, string list; null clears) | Yes | Yes | Yes |
 | `attributePurchase` | Yes (`jws` optional) | Yes (`jws` optional) | Yes (Play token) |
 | Automatic purchase attribution | StoreKit 2 listener | `react-native-iap` hook | `billingListener` wrapper |
 | Install ID | `installId`, `appAccountToken` | `getInstallId()` | `installId` |

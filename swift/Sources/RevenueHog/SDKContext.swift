@@ -11,7 +11,7 @@ extension RevenueHog {
     /// `X-RevenueHog-SDK: swift/<version>`, so the server can tell which SDK
     /// release an app runs. `scripts/check-versions.sh` keeps it in step
     /// with the Android and React Native SDKs.
-    public static let sdkVersion = "0.8.0"
+    public static let sdkVersion = "0.8.1"
 }
 
 /// Adds the SDK header to every request, whichever code path sends it, so no

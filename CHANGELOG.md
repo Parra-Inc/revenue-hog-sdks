@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## Unreleased
+## 0.8.1 (2026-12-13)
 
 ### Changed
 - All SDKs: the daily open ping is sent once more on a day the app version,

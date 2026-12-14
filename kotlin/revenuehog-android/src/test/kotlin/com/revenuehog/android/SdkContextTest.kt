@@ -27,7 +27,7 @@ class SdkContextTest {
     @Test
     fun `the header names the android sdk and its gradle version`() {
         assertEquals("android/${BuildConfig.SDK_VERSION}", SdkInfo.HEADER_VALUE)
-        assertEquals("0.8.0", RevenueHog.sdkVersion)
+        assertEquals("0.8.1", RevenueHog.sdkVersion)
     }
 
     @Test
@@ -39,7 +39,7 @@ class SdkContextTest {
         client.churnSurvey(automatic = false) { }
         assertTrue(transport.requests.size >= 3)
         for (request in transport.requests) {
-            assertEquals(request.url, "android/0.8.0", request.headers["X-RevenueHog-SDK"])
+            assertEquals(request.url, "android/0.8.1", request.headers["X-RevenueHog-SDK"])
         }
     }
 
@@ -54,7 +54,7 @@ class SdkContextTest {
         client.identify("user_1")
         val attest = transport.requests.filter { it.url.contains("/attest") }
         assertEquals(2, attest.size)
-        assertTrue(attest.all { it.headers["X-RevenueHog-SDK"] == "android/0.8.0" })
+        assertTrue(attest.all { it.headers["X-RevenueHog-SDK"] == "android/0.8.1" })
     }
 
     // ── open ping ───────────────────────────────────────────────────────────

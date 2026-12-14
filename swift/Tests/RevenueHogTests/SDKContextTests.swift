@@ -32,10 +32,10 @@ final class SDKHeaderTests: XCTestCase {
     }
 
     func testHeaderValueNamesTheSwiftSDK() {
-        XCTAssertEqual(SDKHeaderTransport.headerValue, "swift/0.8.0")
+        XCTAssertEqual(SDKHeaderTransport.headerValue, "swift/0.8.1")
         XCTAssertEqual(
             SDKHeaderTransport.tagged(["Content-Type": "application/json"]),
-            ["Content-Type": "application/json", "X-RevenueHog-SDK": "swift/0.8.0"]
+            ["Content-Type": "application/json", "X-RevenueHog-SDK": "swift/0.8.1"]
         )
     }
 }

@@ -40,18 +40,28 @@ public struct Options: Sendable {
     /// prompt. Platforms without AdServices skip it silently.
     public var enableAdServicesAttribution: Bool
 
+    /// When `false` (default) the SDK turns itself off in unit tests, UI
+    /// tests and Xcode previews: `configure()` sends nothing, every call is
+    /// a no-op and `paywall(for:fallback:)` returns your fallback list. Set
+    /// it to `true` to exercise the integration from a test. A UI test can
+    /// also pass `REVENUEHOG_ENABLE_IN_TESTS=1` in the app's launch
+    /// environment. `REVENUEHOG_DISABLED=1` turns the SDK off for any launch.
+    public var enableInTests: Bool
+
     public init(
         baseURL: URL = URL(string: "https://revenuehog.dev")!,
         enableAutoAttribution: Bool = true,
         logLevel: LogLevel = .warn,
         enableChurnSurveyAutoTrigger: Bool = true,
-        enableAdServicesAttribution: Bool = true
+        enableAdServicesAttribution: Bool = true,
+        enableInTests: Bool = false
     ) {
         self.baseURL = baseURL
         self.enableAutoAttribution = enableAutoAttribution
         self.logLevel = logLevel
         self.enableChurnSurveyAutoTrigger = enableChurnSurveyAutoTrigger
         self.enableAdServicesAttribution = enableAdServicesAttribution
+        self.enableInTests = enableInTests
     }
 }
 

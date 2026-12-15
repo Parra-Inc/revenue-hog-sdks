@@ -11,11 +11,18 @@ enum class LogLevel { DEBUG, INFO, WARN, ERROR, SILENT }
  * @property enableChurnSurveyAutoTrigger when `true` (default),
  *   [RevenueHog.checkPurchasesForChurn] shows the churn survey the first time
  *   it sees a subscription with auto-renew off.
+ * @property enableInTests when `false` (default) the SDK turns itself off
+ *   under instrumented tests (Espresso, UI Automator, Compose tests),
+ *   Robolectric, Firebase Test Lab (which runs the Play pre-launch report)
+ *   and a monkey or test harness: [RevenueHog.configure] sends nothing,
+ *   every call is a no-op and [RevenueHog.paywall] returns your fallback
+ *   list. Set it to `true` to exercise the integration from a test.
  */
 data class Options(
     val baseUrl: String = "https://revenuehog.dev",
     val logLevel: LogLevel = LogLevel.WARN,
     val enableChurnSurveyAutoTrigger: Boolean = true,
+    val enableInTests: Boolean = false,
 )
 
 internal class Logger(

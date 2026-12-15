@@ -72,6 +72,19 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
     promise.resolve(out)
   }
 
+  /**
+   * Why this launch looks like a test, or `""` for an ordinary one.
+   * Synchronous: configure() has to know before its first request. The
+   * answer is weighed in src/automatedRun.ts.
+   */
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  override fun automatedRun(): String =
+      try {
+        AutomatedRun.reason(AutomatedRun.liveSignals(reactApplicationContext.applicationContext))
+      } catch (_: Throwable) {
+        ""
+      }
+
   companion object {
     const val NAME = "RevenueHogAttest"
     internal const val TRANSIENT = "transient"

@@ -23,6 +23,10 @@ export interface Spec extends TurboModule {
   // (buildNumber, storefront, appLanguage, pushPermission, deviceClass,
   // installSource), each omitted when unknown. See src/context.ts.
   getDeviceContext(): Promise<Object>;
+  // Both, synchronous: why this launch looks like a test ("ui-test",
+  // "unit-test", "preview", "switched-off", "test-lab", "monkey"), or "" for
+  // an ordinary launch. See src/automatedRun.ts.
+  automatedRun(): string;
 }
 
 export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

@@ -31,6 +31,13 @@ export interface AttestModule {
    * binaries built before 0.8.0 do not have it.
    */
   getDeviceContext?(): Promise<Record<string, unknown>>;
+  /**
+   * Synchronous. Why this launch looks like a test (`ui-test`, `unit-test`,
+   * `preview`, `switched-off`, `test-lab`, `monkey`) or `''` for an ordinary
+   * launch. See src/automatedRun.ts. Optional: binaries built before 0.10.0
+   * do not have it.
+   */
+  automatedRun?(): string;
 }
 
 /**

@@ -26,4 +26,6 @@ public abstract class NativeRevenueHogAttestSpec extends ReactContextBaseJavaMod
       String nonce, String cloudProjectNumber, Promise promise);
 
   public abstract void getDeviceContext(Promise promise);
+
+  public abstract String automatedRun();
 }

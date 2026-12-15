@@ -4,6 +4,13 @@ import { Logger } from './logger';
 import { tryHookReactNativeIap, tryReadAndroidRenewals } from './autoAttribution';
 import { tryHookAppState, tryLaunchedInBackground, tryStartDayRollover } from './foreground';
 import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSurveySheet';
+import { detectAttestModule } from './attestation';
+import {
+  automatedRunMessage,
+  detectAutomatedRun,
+  readAutomatedRunSignals,
+  type AutomatedRun,
+} from './automatedRun';
 import type {
   AdServicesTokenOptions,
   AttributePurchaseInput,
@@ -32,6 +39,10 @@ let unhookIap: (() => void) | undefined;
 let unhookForeground: (() => void) | undefined;
 let stopDayRollover: (() => void) | undefined;
 let presenter: ChurnSurveyPresenter | undefined;
+/** Set when configure() found a test or a preview and stayed off. */
+let offReason: AutomatedRun | undefined;
+/** Sends nothing: it only answers getInstallId() while the SDK is off. */
+let dormant: HogClient | undefined;
 
 async function presentWith(
   c: HogClient,
@@ -84,9 +95,12 @@ function autoTriggerAtLaunch(c: HogClient): Promise<void> {
 
 function withClient(name: string, work: (c: HogClient) => Promise<void>): Promise<void> {
   if (!client) {
-    new Logger('warn').warn(
-      `${name} called before configure, call RevenueHog.configure() first`
-    );
+    // A launch that is off on purpose stays quiet after its one line.
+    if (!offReason) {
+      new Logger('warn').warn(
+        `${name} called before configure, call RevenueHog.configure() first`
+      );
+    }
     return Promise.resolve();
   }
   return work(client);
@@ -119,6 +133,18 @@ export const RevenueHog = {
       unhookForeground = undefined;
       stopDayRollover?.();
       stopDayRollover = undefined;
+      offReason = detectAutomatedRun(
+        readAutomatedRunSignals(detectAttestModule()),
+        config.enableInTests === true
+      );
+      if (offReason) {
+        client = undefined;
+        presenter = undefined;
+        dormant = new HogClient(config);
+        new Logger(config.logLevel ?? 'warn').warn(automatedRunMessage(offReason));
+        return;
+      }
+      dormant = undefined;
       const created = new HogClient(config);
       client = created;
       presenter = config.churnSurveyPresenter;
@@ -192,7 +218,7 @@ export const RevenueHog = {
    */
   presentChurnSurvey(options: PresentChurnSurveyOptions = {}): Promise<ChurnSurveyResult> {
     if (!client) {
-      new Logger('warn').warn('presentChurnSurvey called before configure');
+      if (!offReason) new Logger('warn').warn('presentChurnSurvey called before configure');
       return Promise.resolve({ type: 'notShown' });
     }
     return presentWith(client, false, options.productId).catch(() => ({ type: 'notShown' as const }));
@@ -228,12 +254,15 @@ export const RevenueHog = {
    * before `configure()`.
    */
   getInstallId(): Promise<string> {
-    if (!client) {
+    // Off in a test, the id is still the real one: it comes from storage and
+    // costs no request, so a purchase flow under test keeps working.
+    const source = client ?? dormant;
+    if (!source) {
       return Promise.reject(
         new Error('getInstallId called before configure: call RevenueHog.configure() first')
       );
     }
-    return client.installId();
+    return source.installId();
   },
 
   /** Forget the current user (call on logout); issues a fresh anonymous id. */
@@ -270,6 +299,7 @@ export const RevenueHog = {
    */
   sendFeedback(input: FeedbackInput): Promise<FeedbackResult> {
     if (!client) {
+      if (offReason) return Promise.resolve({ status: 'rejected', reason: 'off for this launch' });
       new Logger('warn').warn('sendFeedback called before configure');
       return Promise.resolve({ status: 'rejected', reason: 'not configured' });
     }
@@ -305,9 +335,11 @@ export const RevenueHog = {
     options?: PaywallOptions
   ): Promise<Paywall> {
     if (!client) {
-      new Logger('warn').warn(
-        'paywall called before configure — serving the compiled-in fallback'
-      );
+      if (!offReason) {
+        new Logger('warn').warn(
+          'paywall called before configure, serving the compiled-in fallback'
+        );
+      }
       return Promise.resolve({
         entitlement,
         skus: fallback.map((productId) => ({ productId, kind: 'unknown' as const })),

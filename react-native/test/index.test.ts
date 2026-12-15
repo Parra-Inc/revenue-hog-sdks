@@ -21,6 +21,7 @@ describe('RevenueHog singleton', () => {
       bundleId: 'com.example.app',
       storage,
       logLevel: 'silent',
+      enableInTests: true,
       fetch: async () => ({ status: 200 }),
       autoAttribution: false,
     });
@@ -43,6 +44,7 @@ describe('RevenueHog singleton', () => {
       bundleId: 'com.example.app',
       storage: memoryStorage(),
       logLevel: 'silent',
+      enableInTests: true,
       fetch: fetchFn,
       autoAttribution: false,
     });
@@ -58,6 +60,7 @@ describe('RevenueHog singleton', () => {
       bundleId: 'com.example.app',
       storage: memoryStorage(),
       logLevel: 'silent',
+      enableInTests: true,
       fetch: async () => ({ status: 200 }),
       autoAttribution: false,
     });
@@ -71,6 +74,7 @@ describe('RevenueHog singleton', () => {
         bundleId: 'com.example.app',
         storage: memoryStorage(),
         logLevel: 'silent',
+        enableInTests: true,
         fetch: async () => ({ status: 200 }),
         autoAttribution: true, // react-native-iap absent in tests → silent no-op
       })

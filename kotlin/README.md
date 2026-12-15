@@ -39,7 +39,7 @@ Then add `mavenLocal()` to your repositories and depend on it:
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.revenuehog:revenuehog-android:0.9.0")
+    implementation("com.revenuehog:revenuehog-android:0.10.0")
 }
 ```
 
@@ -113,7 +113,7 @@ SDK. To leave it out, exclude it. The SDK checks for it at runtime and
 runs unattested without it:
 
 ```kotlin
-implementation("com.revenuehog:revenuehog-android:0.9.0") {
+implementation("com.revenuehog:revenuehog-android:0.10.0") {
     exclude(group = "com.google.android.play", module = "integrity")
 }
 ```
@@ -182,12 +182,48 @@ RevenueHog.configure(this, Options(
     baseUrl = "https://hog.internal.example", // self-hosted or dev
     logLevel = LogLevel.DEBUG,                // default WARN
     enableChurnSurveyAutoTrigger = true,      // default
+    enableInTests = false,                    // default
 ))
 ```
 
 `logLevel` is `DEBUG`, `INFO`, `WARN`, `ERROR` or `SILENT`. Set
 `enableChurnSurveyAutoTrigger = false` to make `checkPurchasesForChurn` and
 `autoRenewChanged` do nothing.
+
+### Tests and store robots
+
+A test run is not a person using your app, so the SDK turns itself off for
+it. You do not have to configure anything:
+
+| Launch | How the SDK knows |
+|---|---|
+| Instrumented tests (Espresso, UI Automator, Compose tests, Detox) | An instrumentation is registered in the app's process. |
+| Robolectric | `Build.FINGERPRINT` is `robolectric`. |
+| Firebase Test Lab, including the Play pre-launch report | The `firebase.test.lab` system setting. |
+| `adb shell monkey`, test harness mode | `ActivityManager.isUserAMonkey()` and `isRunningInUserTestHarness()`. |
+
+While it is off, `configure()` logs one line
+(`Off for this launch: …`, tag `RevenueHog`) and sends nothing: no open
+ping, no events and no Play Integrity enrollment. Every call is a no-op,
+`paywall` delivers your fallback list, `installId` is `null`, and
+`sendFeedback` delivers `Rejected`.
+
+To exercise the integration from a test, turn it back on with
+`Options(enableInTests = true)`, or for one test run with a runner argument:
+
+```kotlin
+android {
+    defaultConfig {
+        testInstrumentationRunnerArguments["revenuehogEnableInTests"] = "true"
+    }
+}
+```
+
+Call `configure` from `Application.onCreate()`. Earlier than that (a
+`ContentProvider`, an App Startup initializer) the instrumentation is not
+registered yet and the SDK cannot see the test. A tool that drives the
+device from another process, without instrumenting your app, cannot be seen
+from inside the app either; skip `configure` in the builds you test that way.
 
 ### Install ID
 
@@ -407,3 +443,10 @@ Plain JVM unit tests (no Robolectric, no emulator): payload building, queue
 persistence, retry/backoff, identity aliasing and Play Integrity enrollment,
 all against a fake transport, a fake integrity service and an in-memory
 store.
+
+One test needs a device or an emulator, because only a real instrumented
+run can prove the SDK sees one:
+
+```sh
+cd kotlin && ./gradlew connectedAndroidTest
+```

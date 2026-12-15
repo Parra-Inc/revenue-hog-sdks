@@ -30,7 +30,7 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.9.0")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.10.0")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
@@ -130,12 +130,54 @@ RevenueHog.configure(options: Options(
     enableAutoAttribution: true,                            // default
     logLevel: .debug,                                       // default .warn
     enableChurnSurveyAutoTrigger: true,                     // default
-    enableAdServicesAttribution: true                       // default
+    enableAdServicesAttribution: true,                      // default
+    enableInTests: false                                    // default
 ))
 ```
 
 `logLevel` is `.debug`, `.info`, `.warn`, `.error` or `.silent`. The SDK
 prints with a `[revenuehog]` prefix.
+
+### Tests and previews
+
+A test run is not a person using your app, so the SDK turns itself off for
+it. You do not have to configure anything:
+
+| Launch | How the SDK knows |
+|---|---|
+| Unit tests hosted in the app | XCTest is loaded into the process, or Xcode's test variables are set. |
+| UI tests (XCUITest and tools that drive the app through it) | The system's UI automation setting is on for as long as the test session runs. |
+| Detox | The `-detoxServer` launch argument. |
+| Xcode previews | `XCODE_RUNNING_FOR_PREVIEWS` is `1`. |
+
+While it is off, `configure()` prints one line
+(`[revenuehog] Off for this launch: …`) and sends nothing: no open ping, no
+events and no App Attest enrollment. Every call is a no-op,
+`paywall(for:fallback:)` returns your fallback list, `installId` and
+`appAccountToken` are `nil`, and `sendFeedback` returns `.rejected`.
+
+To exercise the integration from a test, turn it back on:
+
+```swift
+RevenueHog.configure(options: Options(enableInTests: true))
+```
+
+or, for one UI test, from the test itself:
+
+```swift
+let app = XCUIApplication()
+app.launchEnvironment["REVENUEHOG_ENABLE_IN_TESTS"] = "1"
+app.launch()
+```
+
+`REVENUEHOG_DISABLED=1` in the launch environment turns the SDK off for any
+launch, previews and `enableInTests` included.
+
+The UI automation check is compiled into debug and simulator builds only,
+so App Store binaries never contain it. If you run UI tests against a
+release build on a device, set `REVENUEHOG_DISABLED=1` in
+`launchEnvironment`. A test that drives the app from outside without
+XCUITest cannot be seen from inside the app; set the same variable there.
 
 ### StoreKit `appAccountToken`
 

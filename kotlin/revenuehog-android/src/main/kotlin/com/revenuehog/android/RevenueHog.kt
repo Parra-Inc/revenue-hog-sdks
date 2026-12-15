@@ -48,6 +48,10 @@ object RevenueHog {
     @Volatile
     private var autoTrigger = true
 
+    /** Set when [configure] found a test or a store robot and stayed off. */
+    @Volatile
+    private var offReason: AutomatedRun? = null
+
     /**
      * Sends the daily open ping. Only an activity resuming counts as an open,
      * because that is the person bringing the app to the foreground; a
@@ -115,12 +119,28 @@ object RevenueHog {
         false
     }
 
-    /** Sets up the SDK. Call once, as early as possible. Never throws. */
+    /**
+     * Sets up the SDK. Call once, as early as possible. Never throws.
+     *
+     * Under an instrumented test, Robolectric, Firebase Test Lab or a monkey
+     * the SDK stays off and sends nothing, unless [Options.enableInTests]
+     * says otherwise.
+     */
     @JvmStatic
     @JvmOverloads
     fun configure(context: Context, options: Options = Options()) {
         try {
             val app = context.applicationContext
+            val off = AutomatedRun.detect(AutomatedRun.liveSignals(app), options.enableInTests)
+            if (off != null) {
+                client = null
+                offReason = off
+                (app as? Application)?.unregisterActivityLifecycleCallbacks(foreground)
+                runCatching { mainHandler.removeCallbacks(rollover) }
+                if (options.logLevel != LogLevel.SILENT) Log.i("RevenueHog", off.message)
+                return
+            }
+            offReason = null
             val prefs = app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE)
             val created = HogClient(
                 options = options,
@@ -270,9 +290,12 @@ object RevenueHog {
     ) {
         val current = client
         if (current == null) {
-            Log.d("RevenueHog", "sendFeedback called before configure")
+            val off = offReason != null
+            if (!off) Log.d("RevenueHog", "sendFeedback called before configure")
             try {
-                onResult?.invoke(FeedbackResult.Rejected("not configured"))
+                onResult?.invoke(
+                    FeedbackResult.Rejected(if (off) "off for this launch" else "not configured"),
+                )
             } catch (_: Throwable) {
             }
             return
@@ -307,7 +330,9 @@ object RevenueHog {
     ) {
         val current = client
         if (current == null) {
-            Log.d("RevenueHog", "paywall called before configure — serving the compiled-in fallback")
+            if (offReason == null) {
+                Log.d("RevenueHog", "paywall called before configure, serving the compiled-in fallback")
+            }
             try {
                 onResult(Paywall.fallback(entitlement, fallback))
             } catch (_: Throwable) {
@@ -352,7 +377,7 @@ object RevenueHog {
     ) {
         val current = client
         if (current == null) {
-            Log.d("RevenueHog", "presentChurnSurvey called before configure")
+            if (offReason == null) Log.d("RevenueHog", "presentChurnSurvey called before configure")
             onResult?.invoke(ChurnSurveyResult.NotShown)
             return
         }
@@ -508,7 +533,10 @@ object RevenueHog {
     private inline fun withClient(name: String, work: (HogClient) -> Unit) {
         val current = client
         if (current == null) {
-            Log.d("RevenueHog", "$name called before configure — call RevenueHog.configure(context) first")
+            // A launch that is off on purpose stays quiet after its one line.
+            if (offReason == null) {
+                Log.d("RevenueHog", "$name called before configure, call RevenueHog.configure(context) first")
+            }
             return
         }
         try {

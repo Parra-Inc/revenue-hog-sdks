@@ -93,6 +93,7 @@ the dashboard.
 | `sendFeedback` | Yes | Yes | Yes (callback) |
 | Apple Ads AdServices token | Automatic | `sendAdServicesToken(token)`, the app supplies the token | Not applicable |
 | Device verification | App Attest | App Attest on iOS, Play Integrity on Android | Play Integrity |
+| Off in tests by default (`enableInTests` turns it on) | Unit tests, UI tests, Detox, previews | Jest, Vitest, UI tests on both platforms, Detox, Firebase Test Lab | Instrumented tests, Robolectric, Firebase Test Lab, monkey |
 
 Why the platforms differ:
 

@@ -71,6 +71,12 @@ RCT_EXPORT_METHOD(getDeviceContext:(RCTPromiseResolveBlock)resolve reject:(RCTPr
   }];
 }
 
+// Synchronous: configure() has to know before its first request.
+RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD(NSString *, automatedRun)
+{
+  return [RevenueHogAutomatedRun current];
+}
+
 #ifdef RCT_NEW_ARCH_ENABLED
 - (std::shared_ptr<facebook::react::TurboModule>)getTurboModule:
     (const facebook::react::ObjCTurboModule::InitParams &)params

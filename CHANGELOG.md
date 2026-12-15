@@ -3,6 +3,39 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.10.0 (2026-12-14)
+
+### Changed
+- All SDKs: the SDK turns itself off when a test is running the app, so test
+  runs no longer reach the dashboard. `configure()` logs one line
+  (`Off for this launch: ...`) and sends nothing: no open ping, no events and
+  no device enrollment. Every call is a no-op and `paywall` returns your
+  fallback list. Nothing changes for an ordinary launch, a debug build
+  included.
+  - Swift: unit tests hosted in the app, UI tests (the system's UI
+    automation setting, which XCUITest turns on for the length of a test
+    session), Detox and Xcode previews.
+  - Android: instrumented tests (Espresso, UI Automator, Compose tests,
+    Detox), Robolectric, Firebase Test Lab (which runs the Play pre-launch
+    report) and a monkey or test harness.
+  - React Native: Jest and Vitest, plus everything above through a new
+    synchronous native method, `automatedRun()`. It needs a native build
+    from this version on and does nothing in Expo Go. `getInstallId()` keeps
+    resolving the real ID while the SDK is off.
+- The iOS UI automation check is compiled into debug and simulator builds
+  only. App Store binaries never contain it.
+
+### Added
+- All SDKs: `enableInTests` (`Options.enableInTests` in Swift and Kotlin,
+  `enableInTests` in the React Native config) turns the SDK back on in
+  tests. One run can opt in without a code change:
+  `REVENUEHOG_ENABLE_IN_TESTS=1` in an iOS launch environment, or the
+  Android runner argument `revenuehogEnableInTests=true`.
+- Swift and React Native: `REVENUEHOG_DISABLED=1` in the environment turns
+  the SDK off for any launch.
+- Android: an on-device test (`./gradlew connectedAndroidTest`) that checks
+  the SDK sees an instrumented run from `Application.onCreate()`.
+
 ## 0.9.0 (2026-12-14)
 
 ### Added

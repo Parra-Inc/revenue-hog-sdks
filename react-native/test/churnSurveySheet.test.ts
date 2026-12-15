@@ -113,6 +113,7 @@ describe('built-in presenter', () => {
       bundleId: 'com.example.app',
       storage: memoryStorage(),
       logLevel: 'silent',
+      enableInTests: true,
       fetch: fetchFn,
       autoAttribution: false,
       churnSurveyAutoTrigger: false,

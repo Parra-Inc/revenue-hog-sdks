@@ -230,6 +230,7 @@ RevenueHog.configure({
   storeEnvironment: 'Sandbox',    // 'Production' | 'Sandbox' | 'Xcode'
   churnSurveyPresenter: showMine, // your own survey UI (see Churn survey)
   churnSurveyAutoTrigger: true,   // default, Android with react-native-iap
+  enableInTests: false,           // default (see Tests)
 });
 ```
 
@@ -243,6 +244,46 @@ paywall requests and churn survey answers, and it sets the default
 environment for the Apple Ads token. Unset, a `__DEV__` build declares
 `'Xcode'` on paywall requests and a release build declares nothing, which
 the server reads as production.
+
+### Tests and previews
+
+A test run is not a person using your app, so the SDK turns itself off for
+it. You do not have to configure anything:
+
+| Launch | How the SDK knows |
+|---|---|
+| Jest and Vitest | `JEST_WORKER_ID` or `VITEST` is set. |
+| iOS UI tests (XCUITest and tools that drive the app through it) | The system's UI automation setting is on for as long as the test session runs. |
+| Detox | The `-detoxServer` launch argument on iOS, the instrumentation on Android. |
+| Android instrumented tests (Espresso, UI Automator) | An instrumentation is registered in the app's process. |
+| Firebase Test Lab, including the Play pre-launch report | The `firebase.test.lab` system setting. |
+| Xcode previews, `adb shell monkey`, test harness mode | The platform says so. |
+
+While it is off, `configure()` prints one line
+(`[revenuehog] Off for this launch: …`) and sends nothing: no open ping, no
+events and no device enrollment. Every call resolves without doing
+anything, `paywall()` resolves your fallback list and `sendFeedback()`
+resolves `{ status: 'rejected' }`. `getInstallId()` still resolves the real
+ID, because it comes from storage and costs no request, so a purchase flow
+under test keeps working.
+
+To exercise the integration from a test, pass `enableInTests: true`. In a
+unit test also pass `fetch`, so nothing reaches a real server:
+
+```ts
+RevenueHog.configure({ enableInTests: true, storage: memoryStorage(), fetch: myFakeFetch });
+```
+
+`REVENUEHOG_DISABLED=1` in the environment turns the SDK off for any
+launch, `enableInTests` included.
+
+Everything except Jest and Vitest is read by the native module, so it needs
+a native build from 0.10.0 or later, and it does not work in Expo Go. The
+iOS UI automation check is compiled into debug and simulator builds only,
+so App Store binaries never contain it. A tool that drives the device from
+outside without instrumenting the app (Maestro on Android, for example)
+cannot be seen from inside the app; skip `configure()` in the builds you
+test that way.
 
 ### Storage
 

@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.revenuehog"
-version = "0.9.0"
+version = "0.10.0"
 
 android {
     namespace = "com.revenuehog.android"
@@ -14,6 +14,8 @@ android {
     defaultConfig {
         minSdk = 24
         consumerProguardFiles("consumer-rules.pro")
+        // For src/androidTest only (./gradlew connectedAndroidTest).
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // The single source of the SDK version the X-RevenueHog-SDK header
         // carries: the published Maven version above.
         buildConfigField("String", "SDK_VERSION", "\"${project.version}\"")
@@ -50,6 +52,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // the mockable android.jar stubs org.json; unit tests need the real one
     testImplementation("org.json:json:20240303")
+    // Device tests only: never part of the published library.
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 }
 
 publishing {

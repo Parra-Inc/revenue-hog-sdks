@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- A real Application, so the test can see what configure() would see
+         from Application.onCreate(), where the README says to call it. -->
+    <application android:name="com.revenuehog.android.ProbeApplication" />
+</manifest>

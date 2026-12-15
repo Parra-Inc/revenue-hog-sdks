@@ -23,16 +23,40 @@ public enum RevenueHog {
     private static var listener: Task<Void, Never>?
     private static var foregroundObserver: NSObjectProtocol?
     private static var rolloverTask: Task<Void, Never>?
+    /// Set when `configure()` found a test or a preview and stayed off.
+    private static var offReason: AutomatedRun?
 
     /// Sets up the SDK. Call once, as early as possible. Safe to call
     /// again (reconfigures); safe to never call (everything else no-ops).
+    ///
+    /// In a unit test, a UI test or an Xcode preview the SDK stays off and
+    /// sends nothing, unless `Options.enableInTests` says otherwise.
     public static func configure(options: Options = Options()) {
+        configure(options: options, signals: AutomatedRun.liveSignals())
+    }
+
+    /// `signals` is a seam for tests; the app always gets the live ones.
+    static func configure(options: Options, signals: AutomatedRun.Signals) {
         lock.lock()
         defer { lock.unlock() }
         listener?.cancel()
+        let log = Logger(level: options.logLevel)
+        if let reason = AutomatedRun.detect(signals, enableInTests: options.enableInTests) {
+            listener = nil
+            if let observer = foregroundObserver {
+                NotificationCenter.default.removeObserver(observer)
+            }
+            foregroundObserver = nil
+            rolloverTask?.cancel()
+            rolloverTask = nil
+            client = nil
+            offReason = reason
+            log.warn(reason.message)
+            return
+        }
+        offReason = nil
         let client = HogClient(options: options)
         self.client = client
-        let log = Logger(level: options.logLevel)
         Task.detached(priority: .utility) { EntitlementCheck.run(log: log) }
         Task {
             await client.start()
@@ -136,8 +160,7 @@ public enum RevenueHog {
     ) async -> FeedbackResult {
         let client = currentClient()
         guard let client else {
-            Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
-            return .rejected(reason: "not configured")
+            return .rejected(reason: warnNoClient())
         }
         return await client.sendFeedback(
             kind: kind, message: message, rating: rating, data: data, metadata: metadata
@@ -150,7 +173,7 @@ public enum RevenueHog {
     public static func flush() async {
         let client = currentClient()
         guard let client else {
-            Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
+            warnNoClient()
             return
         }
         await client.flushAll()
@@ -205,7 +228,7 @@ public enum RevenueHog {
     ) async -> Paywall {
         let client = currentClient()
         guard let client else {
-            Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
+            warnNoClient()
             return .fallback(entitlement: entitlement, productIds: fallback)
         }
         return await client.paywall(
@@ -232,7 +255,7 @@ public enum RevenueHog {
     public static func presentChurnSurvey(productId: String? = nil) async -> ChurnSurveyResult {
         let client = currentClient()
         guard let client else {
-            Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
+            warnNoClient()
             return .notShown
         }
         return await present(client, ignoreTrigger: true, productId: productId)
@@ -275,10 +298,29 @@ public enum RevenueHog {
         return client
     }
 
+    /// Why there is no client. Warns only when `configure()` was never
+    /// called: a launch that is off on purpose stays quiet after its one line.
+    @discardableResult
+    private static func warnNoClient() -> String {
+        lock.lock()
+        let off = offReason
+        lock.unlock()
+        if off != nil { return "off for this launch" }
+        Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
+        return "not configured"
+    }
+
+    /// `nil` when the SDK is running; otherwise why `configure()` kept it off.
+    static var currentOffReason: AutomatedRun? {
+        lock.lock()
+        defer { lock.unlock() }
+        return offReason
+    }
+
     private static func withClient(_ work: @escaping @Sendable (HogClient) async -> Void) {
         let client = currentClient()
         guard let client else {
-            Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
+            warnNoClient()
             return
         }
         Task { await work(client) }

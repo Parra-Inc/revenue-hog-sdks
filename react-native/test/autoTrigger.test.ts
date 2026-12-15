@@ -42,6 +42,7 @@ describe('churn survey auto-trigger at configure', () => {
         bundleId: 'com.example.app',
         storage,
         logLevel: 'silent',
+        enableInTests: true,
         fetch: async () => ({ status: 200 }),
         autoAttribution: false,
       })

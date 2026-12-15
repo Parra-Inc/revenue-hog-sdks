@@ -56,6 +56,16 @@ export interface RevenueHogConfig {
    * auto-renew turns off. On iOS call `autoRenewChanged()` yourself.
    */
   churnSurveyAutoTrigger?: boolean;
+  /**
+   * Default `false`: the SDK turns itself off in unit tests (Jest, Vitest),
+   * under UI tests (XCUITest, Detox, Maestro on iOS, Espresso), in Xcode
+   * previews and in Firebase Test Lab. `configure()` then sends nothing,
+   * every call is a no-op and `paywall()` resolves your fallback list. Set
+   * it to `true` to exercise the integration from a test.
+   * `REVENUEHOG_DISABLED=1` in the environment turns the SDK off for any
+   * launch.
+   */
+  enableInTests?: boolean;
   /** Test seam — custom fetch implementation. */
   fetch?: FetchLike;
 }

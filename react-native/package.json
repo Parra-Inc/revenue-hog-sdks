@@ -3,7 +3,7 @@
   "version": "0.10.0",
   "description": "RevenueHog SDK for React Native: purchases linked to your user IDs, paywall products from the dashboard, churn surveys and funnel events. Attests the device with App Attest and Play Integrity; still works in Expo Go.",
   "license": "MIT",
-  "author": "Parra, Inc.",
+  "author": "Parra LLC",
   "repository": {
     "type": "git",
     "url": "https://github.com/Parra-Inc/revenue-hog-sdks",

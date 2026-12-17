@@ -131,4 +131,4 @@ small, bring tests.
 
 ## License
 
-[MIT](LICENSE) © Parra, Inc.
+[MIT](LICENSE) © Parra LLC

@@ -655,7 +655,7 @@ object RevenueHog {
         BillingListener.create(
             delegate,
             onPurchase = ::attributePurchase,
-            onResult = { responseCode -> withClient("billingListener") { it.purchaseAnswered(null, responseCode) } },
+            onResult = { responseCode -> withClient("billingListener") { it.purchaseAnswered(null, responseCode, PurchaseEnds.Source.LISTENER) } },
         )
     } catch (_: Throwable) {
         // Play Billing is not on the classpath: hand back the delegate untouched

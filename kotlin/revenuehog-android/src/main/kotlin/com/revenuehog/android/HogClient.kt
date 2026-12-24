@@ -121,6 +121,9 @@ internal class HogClient(
     private var startedProduct: String? = null
     private var startedAt = 0L
 
+    /** SDK thread only. */
+    private val purchaseEnds = PurchaseEnds()
+
     // ── public surface (all fire-and-forget, all crash-proof) ──────────────
 
     /**
@@ -136,8 +139,7 @@ internal class HogClient(
             // Events had no id before 0.11.0.
             val buffer = eventBuffer()
             if (buffer.any { !it.has("id") }) saveEventBuffer(buffer.onEach { if (!it.has("id")) it.put("id", newId()) })
-            flushEvents()
-            flushQueue()
+            if (flushEvents()) flushQueue()
         }
     }
 
@@ -226,8 +228,7 @@ internal class HogClient(
 
     /** Sends buffered events, then replays the offline queue. */
     fun flush() = run {
-        flushEvents()
-        flushQueue()
+        if (flushEvents()) flushQueue()
     }
 
     /**
@@ -295,18 +296,17 @@ internal class HogClient(
      * here, the server learns it from Google. Without a product the one that
      * was started last fills in.
      */
-    fun purchaseAnswered(productId: String?, responseCode: Int) {
+    fun purchaseAnswered(productId: String?, responseCode: Int, from: PurchaseEnds.Source = PurchaseEnds.Source.APP) {
         if (responseCode == BillingListener.OK) return
         val at = now()
         automaticTask { tick ->
             val product = EventRules.productId(productId)
                 ?: startedProduct.takeIf { tick - startedAt <= PURCHASE_WINDOW_MS }
-            if (responseCode == BillingListener.USER_CANCELED) {
-                record("rh_purchase_cancelled", mapOf("product" to product), at, tick)
-            } else {
-                val reason = BillingListener.reason(responseCode)
-                record("rh_purchase_failed", mapOf("product" to product, "reason" to reason), at, tick)
-            }
+            val cancelled = responseCode == BillingListener.USER_CANCELED
+            val name = if (cancelled) "rh_purchase_cancelled" else "rh_purchase_failed"
+            if (purchaseEnds.isKnown(name, product, from, tick)) return@automaticTask
+            val reason = if (cancelled) null else BillingListener.reason(responseCode)
+            record(name, mapOf("product" to product, "reason" to reason), at, tick)
         }
     }
 
@@ -680,14 +680,19 @@ internal class HogClient(
      * A batch leaves the buffer only after it was delivered or queued. This
      * runs when the app goes to the background, and the process can end at any
      * moment then. The ids make a second copy harmless.
+     *
+     * Returns false when a login still waits in the queue, which has just been
+     * tried then.
      */
-    private fun flushEvents(withTotals: Boolean = true) {
-        var totals = if (withTotals && automatic.allows(AutomaticGate.SESSION)) sessions.pending() else emptyList()
+    private fun flushEvents(withTotals: Boolean = true): Boolean {
+        val loggedIn = sendQueuedLogin()
+        var totals =
+            if (withTotals && loggedIn && automatic.allows(AutomaticGate.SESSION)) sessions.pending() else emptyList()
         while (true) {
             dropSwitchedOff()
             val buffer = eventBuffer()
             val batch = buffer.take(EventRules.MAX_BATCH)
-            if (batch.isEmpty() && totals.isEmpty()) return
+            if (batch.isEmpty() && totals.isEmpty()) return loggedIn
             val body = Payloads.events(device, batch, totals).toString()
             if (deliver(Payloads.EVENTS_PATH, body, if (batch.isEmpty()) 1 else MAX_ATTEMPTS)) {
                 sessions.accepted(totals)
@@ -698,9 +703,22 @@ internal class HogClient(
             if (!saveEventBuffer(buffer.drop(batch.size))) {
                 // Still in the buffer, the batch would be sent over and over.
                 log.error("could not rewrite the event buffer in storage; the rest waits for later")
-                return
+                return loggedIn
             }
         }
+    }
+
+    /**
+     * Sends a login that could not be sent when it happened. What came after
+     * it names the new user already, and the server renames the anonymous one
+     * only as long as it has not heard of the new one. Returns whether none is
+     * left.
+     */
+    private fun sendQueuedLogin(): Boolean {
+        fun isWaiting() = queue.load().any { it.path == Payloads.IDENTIFY_PATH }
+        if (!isWaiting()) return true
+        flushQueue()
+        return !isWaiting()
     }
 
     private fun scheduleEventFlush() {

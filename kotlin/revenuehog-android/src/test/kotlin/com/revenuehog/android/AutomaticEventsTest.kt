@@ -332,6 +332,33 @@ class AutomaticEventsTest {
     }
 
     @Test
+    fun `a login that waited offline goes out before what came after it`() {
+        val transport = FakeTransport(net, net, net, net)
+        val client = client(transport)
+        client.enteredForeground()
+        client.identify("user_42")
+        client.track("tap")
+        val before = transport.requests.size
+        client.enteredBackground()
+        val sent = transport.requests.drop(before)
+        assertEquals(listOf("identify", "events"), sent.map { it.url.substringAfterLast('/') })
+        assertEquals("user_42", transport.sessions().single().getString("appUserId"))
+    }
+
+    @Test
+    fun `totals stay as long as a login waits`() {
+        val transport = FakeTransport(*IntArray(40) { net })
+        val client = client(transport)
+        client.enteredForeground()
+        client.identify("user_42")
+        client.track("tap")
+        client.enteredBackground()
+        assertTrue(transport.events().isNotEmpty())
+        assertTrue(transport.sessions().isEmpty())
+        assertEquals(1, Sessions(store, { clock }).pending().size)
+    }
+
+    @Test
     fun `another user closes the record, the same one does not`() {
         val client = client(FakeTransport(net, net, net, net, net, net, net, net, net, net, net, net))
         client.identify("a")
@@ -650,6 +677,45 @@ class AutomaticEventsTest {
                 purchaseStarted("a")
                 purchaseStarted(null)
                 purchaseAnswered(null, 1)
+            },
+        )
+    }
+
+    @Test
+    fun `the listener and the app about the same purchase count once`() {
+        val listener = PurchaseEnds.Source.LISTENER
+        assertEquals(
+            listOf(
+                """rh_purchase_cancelled {"product":"a"}""",
+                "rh_purchase_cancelled",
+                """rh_purchase_cancelled {"product":"a"}""",
+                """rh_purchase_cancelled {"product":"b"}""",
+                """rh_purchase_cancelled {"product":"a"}""",
+            ),
+            recorded {
+                // One knows the product, the other does not.
+                purchaseAnswered("a", 1, listener)
+                purchaseAnswered(null, 1)
+                purchaseAnswered(null, 1, listener)
+                purchaseAnswered("a", 1)
+                // Two products are two purchases, and so is one half a minute later.
+                purchaseAnswered("a", 1, listener)
+                purchaseAnswered("b", 1)
+                clock += 30_001
+                purchaseAnswered("a", 1)
+            },
+        )
+    }
+
+    @Test
+    fun `each report answers for one echo`() {
+        assertEquals(
+            List(2) { """rh_purchase_cancelled {"product":"a"}""" },
+            recorded {
+                repeat(2) {
+                    purchaseAnswered("a", 1, PurchaseEnds.Source.LISTENER)
+                    purchaseAnswered("a", 1)
+                }
             },
         )
     }

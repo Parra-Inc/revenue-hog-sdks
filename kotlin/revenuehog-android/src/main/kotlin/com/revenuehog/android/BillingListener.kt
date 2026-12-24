@@ -78,3 +78,31 @@ internal object BillingListener {
         else -> "unknown"
     }
 }
+
+/**
+ * Remembers how the last purchases ended and who said so. An app that uses
+ * [RevenueHog.billingListener] and reports the same end itself would otherwise
+ * count it twice. Each report answers for one echo. SDK thread only.
+ */
+internal class PurchaseEnds {
+    enum class Source { LISTENER, APP }
+
+    private class End(val name: String, val product: String?, val from: Source, val tick: Long)
+
+    private var ends = emptyList<End>()
+
+    /** Whether the other source has told this already, else it is remembered. */
+    fun isKnown(name: String, product: String?, from: Source, tick: Long): Boolean {
+        ends = ends.filter { tick - it.tick <= SAME_END_MS }
+        val known = ends.firstOrNull {
+            it.name == name && it.from != from && (it.product == product || it.product == null || product == null)
+        }
+        ends = if (known != null) ends - known else ends + End(name, product, from, tick)
+        return known != null
+    }
+
+    private companion object {
+        /** How far apart the two can be about the same purchase. */
+        const val SAME_END_MS = 30_000L
+    }
+}

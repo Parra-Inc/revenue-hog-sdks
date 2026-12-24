@@ -25,6 +25,9 @@ where the rules below come from.
 1. Fork, branch from `main`.
 2. Make your change in exactly one SDK directory (`swift/`, `react-native/`,
    `kotlin/`) unless it changes the shared contract.
+   The code that watches the system for automatic events lives in `swift/` and
+   `kotlin/`, and the React Native module ships copies of it. Change the
+   originals, then run `scripts/sync-capture.sh`.
 3. Run the relevant test suite:
    - `swift test` (repo root; the manifest points into swift/)
    - `cd react-native && npm test && npm run build`
@@ -35,7 +38,9 @@ where the rules below come from.
 ## API contract
 
 The SDKs speak to the endpoints in [docs/api-contract.md](docs/api-contract.md).
-Update that file in the same PR as any change to what an SDK sends.
+Update that file in the same PR as any change to what an SDK sends, and
+[docs/automatic-events.md](docs/automatic-events.md) with any change to what it
+records by itself.
 Contract changes land in the backend first and stay backward compatible,
 because SDKs already in shipped apps update slowly.
 

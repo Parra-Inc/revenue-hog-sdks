@@ -3,6 +3,56 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.11.0 (2026-12-24)
+
+### Added
+- All SDKs: automatic events. The SDK records a short list of things by itself:
+  sessions, whether the rating prompt really appeared, answers to permission
+  questions, purchases that were cancelled or failed (and why), and on iOS the
+  subscriptions page, shares and screenshots. On by default, public API only,
+  and never any content. What is recorded and where it comes from is in
+  [docs/automatic-events.md](docs/automatic-events.md).
+- All SDKs: switches for them. `enableAutomaticEvents` and `automaticEvents` in
+  the options, `setAutomaticEventsEnabled(...)` at run time (remembered, for a
+  consent question), and `enableMethodWrapping` in Swift and React Native. The
+  dashboard has a switch for each group too.
+- All SDKs: one line helpers for what no SDK can see: `purchaseStarted`,
+  `purchaseCancelled`, `purchaseFailed`, `restoreFinished` and
+  `manageSubscriptionOpened`, on Android and React Native also
+  `reviewPromptRequested`. Swift adds `RevenueHog.purchase(product)` and
+  `RevenueHog.restorePurchases()`, which stand in for StoreKit 2's own calls.
+- React Native: purchases made with `expo-iap` are attributed automatically,
+  like those made with `react-native-iap`.
+
+### Changed
+- All SDKs: what is waiting goes out when the app is left, not at the next
+  launch.
+- All SDKs: every event carries an ID, so a batch that is sent twice counts
+  once.
+- All SDKs: a login that waited offline goes out before the events that came
+  after it.
+- React Native: the native module has new methods. Without a new native build
+  only sessions, purchases and what the app reports itself are recorded.
+
+### Fixed
+- Android: in a minified app, a listener wrapped in `billingListener` never got
+  its callback, and nothing was attributed. The consumer rules keep Play
+  Billing's names now.
+- Android and React Native: when a storage write was lost, the same batch could
+  be sent again and again.
+- Swift: a flush could go on without an end when storage failed.
+- React Native on iOS: the SDK's purchase listener could take an unfinished
+  purchase away from the app (`react-native-iap` 12, 13 and from 16.5 on), and a
+  second `configure()` removed the app's own listeners (14.0 to 14.7.15).
+- React Native: attribution stopped after the app closed its store connection
+  (`react-native-iap` 14.7.16 to 17.0.1).
+- React Native on iOS: no App Store password question at launch with
+  `react-native-iap` 12 and 13 on StoreKit 1.
+- React Native on Android: the churn survey no longer opens for one-time
+  purchases.
+- React Native: no crash in Expo Go and on the web with `react-native-iap` 14 and
+  later installed.
+
 ## 0.10.0 (2026-12-14)
 
 ### Changed

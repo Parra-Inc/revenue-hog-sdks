@@ -24,6 +24,9 @@ tell a server: who your users are, and what your paywall shows them.
   offers and in what order, or A/B test them, without an app update.
 - **A churn survey.** Ask a leaving subscriber why, with options you edit in
   the dashboard.
+- **Automatic events.** Without a line of code: whether the rating prompt
+  really appeared, how often and how long people use the app, how they answer
+  permission questions, and why purchases were cancelled or failed.
 - **Funnel events and in-app feedback.** `track` records onboarding and
   trial milestones. `sendFeedback` sends bug reports and ideas with device
   context attached.
@@ -54,7 +57,8 @@ reference and troubleshooting.
 
 The wire format the SDKs share is in the
 [API contract](docs/api-contract.md), for anyone calling the HTTP API
-directly or self-hosting. Longer walkthroughs are at
+directly or self-hosting. What the SDKs record by themselves is in
+[automatic events](docs/automatic-events.md). Longer walkthroughs are at
 [docs.revenuehog.dev/sdks](https://docs.revenuehog.dev/sdks).
 
 Using Claude Code? The
@@ -82,7 +86,7 @@ the dashboard.
 | `identify`, `setAttributes`, `reset` | Yes | Yes | Yes |
 | `setUserProperties` (string, number, bool, string list; null clears) | Yes | Yes | Yes |
 | `attributePurchase` | Yes (`jws` optional) | Yes (`jws` optional) | Yes (Play token) |
-| Automatic purchase attribution | StoreKit 2 listener | `react-native-iap` hook | `billingListener` wrapper |
+| Automatic purchase attribution | StoreKit 2 listener | `expo-iap` and `react-native-iap` hooks | `billingListener` wrapper |
 | Install ID | `installId`, `appAccountToken` | `getInstallId()` | `installId` |
 | `flush` | Yes | Yes | Yes |
 | `paywall`, `paywallShown` | Yes | Yes | Yes (callback) |
@@ -90,6 +94,7 @@ the dashboard.
 | Survey when auto-renew turns off | Automatic at launch | Automatic on Android with `react-native-iap`, `autoRenewChanged` on iOS | The app calls `checkPurchasesForChurn` or `autoRenewChanged` |
 | Daily open ping | Automatic | Automatic | Automatic |
 | `track` (events) | Yes | Yes | Yes |
+| [Automatic events](docs/automatic-events.md) | On iPhone and iPad | Yes, partly in Expo Go | Yes, without shares and screenshots |
 | `sendFeedback` | Yes | Yes | Yes (callback) |
 | Apple Ads AdServices token | Automatic | `sendAdServicesToken(token)`, the app supplies the token | Not applicable |
 | Device verification | App Attest | App Attest on iOS, Play Integrity on Android | Play Integrity |
@@ -100,8 +105,10 @@ Why the platforms differ:
 - Swift reads StoreKit renewal info itself. React Native has no StoreKit
   access, and Play Billing needs an activity, so those take renewal state
   from the app.
-- AdServices is Apple-only, and the React Native package's native code
-  only does device verification, so it does not call `AAAttribution`.
+- AdServices is Apple-only, and the React Native package's native code does not
+  call `AAAttribution`, so the app supplies the token.
+- Android tells no app about shares and screenshots, and about the rating
+  prompt only after the app says that it asks for it.
 - Swift and Android ship native survey UI. React Native ships a sheet
   component you mount, `<ChurnSurveyHost />`, or takes your own UI through
   the `churnSurveyPresenter` option.
@@ -117,7 +124,8 @@ under "Unreleased" in the [changelog](CHANGELOG.md).
 swift/           Swift package "RevenueHog"          swift test (at the repo root)
 react-native/    @revenuehog/react-native            npm test && npm run build
 kotlin/          com.revenuehog:revenuehog-android   ./gradlew test
-docs/            the API contract
+docs/            the API contract and the contract for automatic events
+scripts/         version check, and the copy of the capture code for React Native
 ```
 
 `Package.swift` lives at the repo root so the repo URL installs with Swift

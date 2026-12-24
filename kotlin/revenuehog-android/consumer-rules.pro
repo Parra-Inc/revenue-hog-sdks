@@ -1,5 +1,16 @@
-# RevenueHog uses reflection only for the optional Play Billing listener
-# helper. Keep the billing listener interface if the host app uses it.
+# RevenueHog reads Play Billing by name (billingListener and
+# checkPurchasesForChurn), so that it needs no dependency on it. In a minified
+# app R8 would rename what it looks for. The rules match nothing in an app
+# without Play Billing.
+-keep interface com.android.billingclient.api.PurchasesUpdatedListener { *; }
+-keepclassmembers class com.android.billingclient.api.BillingResult {
+    int getResponseCode();
+}
+-keepclassmembers class com.android.billingclient.api.Purchase {
+    java.lang.String getPurchaseToken();
+    java.util.List getProducts();
+    boolean isAutoRenewing();
+}
 -dontwarn com.android.billingclient.api.**
 
 # Play Integrity is the SDK's one dependency, and a host app may exclude it.

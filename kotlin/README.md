@@ -17,6 +17,8 @@ what Google cannot tell a server:
 - paywall products you change or A/B test from the dashboard, without an
   app update
 - a churn survey, funnel events and in-app feedback
+- how often people use the app, how they answer permission questions, who
+  backs out of a purchase, and whether the rating prompt appeared
 
 It takes one line in `Application.onCreate()`. See
 [With and without the SDK](#with-and-without-the-sdk) for the full split,
@@ -145,11 +147,13 @@ override fun onPurchasesUpdated(result: BillingResult, purchases: List<Purchase>
 }
 ```
 
-The wrapper attributes every purchase in each update, then calls your
+The wrapper attributes every purchase in each update, records cancelled and
+failed ones (see [Automatic events](#automatic-events)), then calls your
 delegate. `billingListener` is built with reflection, so the SDK itself
 never depends on Play Billing, which is why it returns `Any?` and needs the
 cast. If the billing library is not on the classpath it hands back your
-delegate untouched.
+delegate untouched. The SDK brings the R8 rules this needs in a minified
+app.
 
 ## API reference
 
@@ -162,9 +166,15 @@ delegate untouched.
 | `RevenueHog.attributePurchase(purchaseToken, productId?)` | Links a Play purchase to the current user. |
 | `RevenueHog.billingListener(delegate?)` | Reflection-based `PurchasesUpdatedListener` wrapper (see above). |
 | `RevenueHog.reset()` | Forgets the user on logout and issues a fresh anonymous ID. The install ID survives. Queued requests and unsent events still deliver under the user they were recorded for. |
-| `RevenueHog.flush()` | Sends buffered events and retries the offline queue. |
+| `RevenueHog.flush()` | Sends buffered events and session totals, and retries the offline queue. |
 | `RevenueHog.installId` | This install's ID, an uppercase UUID string, unchanged by `reset()`. `null` before `configure()`. It lives in SharedPreferences, so it changes on reinstall or when app data is cleared. |
 | `RevenueHog.track(name, properties?)` | Records a funnel milestone (snake_case name, flat map of strings, numbers, booleans). Persisted, sent in batches of up to 50. |
+| `RevenueHog.setAutomaticEventsEnabled(enabled)` | Switches [automatic events](#automatic-events) off or on at run time. Remembered across launches. `false` also throws away what was recorded and not sent yet. |
+| `RevenueHog.reviewPromptRequested()` | Call it right before `launchReviewFlow`. Records whether the rating prompt appeared, and for how long. |
+| `RevenueHog.purchaseStarted(productId?)` | Call it right before `launchBillingFlow`. |
+| `RevenueHog.purchaseCancelled(productId?)`, `purchaseFailed(productId?, responseCode)` | What became of the purchase. Only for apps that do not use `billingListener`. |
+| `RevenueHog.restoreFinished(ok)` | A restore was tried, and whether it worked. |
+| `RevenueHog.manageSubscriptionOpened()` | Call it when you open Google Play's subscription page. |
 | `RevenueHog.sendFeedback(kind, message, rating?, data?, metadata?, onResult?)` | Sends in-app feedback (`FeedbackKind.BUG`, `IDEA`, `QUESTION`, `PRAISE`) with device context. `onResult` gets `FeedbackResult.Sent(id)`, `Queued` (offline or rate limited, delivered later) or `Rejected(reason)` (invalid input, refused by the server, or could not be saved). |
 | `RevenueHog.paywall(entitlement, fallback, forceVariant?, onResult)` | Fetches the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. `onResult` runs off the main thread. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
@@ -181,14 +191,17 @@ Every entry point is `@JvmStatic`, so Java callers write
 RevenueHog.configure(this, Options(
     baseUrl = "https://hog.internal.example", // self-hosted or dev
     logLevel = LogLevel.DEBUG,                // default WARN
-    enableChurnSurveyAutoTrigger = true,      // default
-    enableInTests = false,                    // default
 ))
 ```
 
-`logLevel` is `DEBUG`, `INFO`, `WARN`, `ERROR` or `SILENT`. Set
-`enableChurnSurveyAutoTrigger = false` to make `checkPurchasesForChurn` and
-`autoRenewChanged` do nothing.
+| Option | Default | What it does |
+|---|---|---|
+| `baseUrl` | `https://revenuehog.dev` | Where requests go. |
+| `logLevel` | `LogLevel.WARN` | `DEBUG`, `INFO`, `WARN`, `ERROR` or `SILENT`. |
+| `enableChurnSurveyAutoTrigger` | `true` | `false` makes `checkPurchasesForChurn` and `autoRenewChanged` do nothing. |
+| `enableInTests` | `false` | `true` keeps the SDK on in a test run, see [Tests and store robots](#tests-and-store-robots). |
+| `enableAutomaticEvents` | `true` | `false` records nothing automatically, whatever the run time switch says. |
+| `automaticEvents` | `AutomaticEvent.STANDARD` | The groups of [automatic events](#automatic-events) to record. The default is all of them. |
 
 ### Tests and store robots
 
@@ -289,8 +302,9 @@ JSON are left off the event. The name `onboarding_step` is reserved for the
 onboarding funnel and takes `step`, `index` and an optional `value`.
 
 A batch of up to 50 goes out when 20 events are waiting, about 10 seconds
-after the first, on `flush()`, on `identify`, and on the next launch. The
-SDK holds up to 1,000 unsent events and drops the oldest beyond that.
+after the first, when the app goes to the background, on `flush()`, on
+`identify`, and on the next launch. The SDK holds up to 1,000 unsent events
+and drops the oldest beyond that.
 
 Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
 `metadata`, and your own keys win. `message` is required (max 5,000
@@ -300,6 +314,81 @@ characters), `rating` is 1 to 5, and `data` and `metadata` are limited to
 **Apple Ads (AdServices) does not apply on Android.** It is an Apple-only
 attribution framework, so there is no `sendAdServicesToken` here. Use Play
 Install Referrer or your ad network's SDK for Android install attribution.
+
+## Automatic events
+
+The SDK records a short list of things by itself. It uses public Android API
+only and never reads any content.
+
+| Group | What is recorded | What you do |
+|---|---|---|
+| `SESSIONS` | How often and how long the app is used, as totals per user and day | Nothing |
+| `PERMISSIONS` | The answer to a permission question: `allowed`, `denied` or `limited` (some photos), and whether it was given in the question or in Settings. Covers notifications, camera, microphone, photos, location, contacts and calendar, if they are in your merged manifest. | Nothing |
+| `PURCHASES` | A purchase that was started, cancelled or failed (and why), and restores | `billingListener` covers cancelled and failed. One line for the others. |
+| `REVIEW_PROMPT` | Whether the rating prompt appeared, and for how many seconds | One line |
+| `MANAGE_SUBSCRIPTION` | Someone went to manage their subscription | One line |
+
+```kotlin
+RevenueHog.reviewPromptRequested()         // right before launchReviewFlow
+RevenueHog.purchaseStarted("pro_yearly")   // right before launchBillingFlow
+RevenueHog.restoreFinished(ok = true)      // when a restore is done
+RevenueHog.manageSubscriptionOpened()      // when you open Google Play's subscription page
+
+// Only when you do not use billingListener:
+RevenueHog.purchaseCancelled("pro_yearly")
+RevenueHog.purchaseFailed("pro_yearly", billingResult.responseCode)
+```
+
+Good to know:
+
+- **Sessions.** A session ends when the app goes to the background. Someone
+  who is back within 30 seconds goes on with the same one. A rotation or a
+  permission question does not end it.
+- **Purchases.** A cancelled or failed purchase without a product ID gets the
+  one of the last `purchaseStarted` in the past 30 minutes. A finished
+  purchase is not recorded here, because RevenueHog learns it from Google.
+- **The rating prompt.** Google Play decides whether it appears, and
+  `launchReviewFlow` succeeds either way. What it cannot tell you, and this
+  SDK cannot either: how many stars someone gave, or whether they sent them.
+- **Permissions.** They are compared each time an activity resumes. The first
+  look only takes note of how things stand. A permission that is taken away
+  again is not recorded, because Android does that by itself too, for example
+  when a one time permission runs out. Nothing is recorded on Android 12.0
+  (API 31), where asking the system about it keeps activities in memory.
+- **Limits.** At most 50 of one name per install and day. The names start
+  with `rh_` and do not count toward your 32.
+
+### Switches
+
+```kotlin
+Options(enableAutomaticEvents = false)                          // nothing automatic
+Options(automaticEvents = setOf(AutomaticEvent.SESSIONS))       // only these groups
+RevenueHog.setAutomaticEventsEnabled(false)                     // at run time, remembered
+```
+
+RevenueHog can switch single events off from the server too, for one app or
+one SDK version. An event is recorded only when all of them allow it.
+
+**Apps for children** set `enableAutomaticEvents = false`.
+
+**Apps that need consent** use the run time switch, at every launch before
+`configure()` and again when the person decides:
+
+```kotlin
+RevenueHog.setAutomaticEventsEnabled(analyticsAllowed)
+RevenueHog.configure(this)
+```
+
+The switch covers automatic events and nothing else. The daily open ping and
+the calls you make yourself, such as `track`, go on. If nothing at all may be
+sent before someone agrees, call `configure()` after that.
+
+### Data safety
+
+In Google Play's Data safety form, all of this is **App interactions**, under
+App activity: collected for analytics, linked to the user, and not used for
+ads. An app that uses `track` declares that already. The answers in the form
+are yours to give, and they cover the features your app really uses.
 
 ## Churn survey
 
@@ -374,12 +463,13 @@ next UTC day.
 | Change or A/B test paywall products without a release | Yes |
 | Churn survey when a subscriber turns off auto-renew | Yes |
 | Funnel events and in-app feedback | Yes |
+| Sessions, permission answers, cancelled purchases, the rating prompt | Yes |
 | Users who never pay counted as customers | Yes |
 
 ## Behavior notes
 
-- **Never throws into your app.** Network and storage work runs on one
-  background thread (enrollment has a second), and every failure is caught.
+- **Never throws into your app.** Network and storage work runs on background
+  threads, and every failure is caught.
   A call made before `configure` does nothing: `paywall` hands back your
   fallback, `sendFeedback` reports `Rejected` and `presentChurnSurvey`
   reports `NotShown`, each on the calling thread.
@@ -393,18 +483,20 @@ next UTC day.
   takes it from the oldest event batch first, so a backlog of events never
   takes a purchase's place in the queue.
 - **Not everything queues.** The daily open ping and `paywallShown` try
-  twice and give up. A paywall fetch and the survey fetch try once.
+  twice and give up. A paywall fetch and the survey fetch try once. Session
+  totals are kept for 7 days and sent again until the server has them.
 - **Idempotent where it can be.** Identify and attribute dedupe
   server-side, and the SDK skips purchases it already reported for the
-  current user. Events and feedback are best effort: one whose response was
-  lost is stored twice.
+  current user. Every event has an ID, so one that is sent twice is stored
+  once. Feedback whose response was lost is stored twice.
 - **Purchases follow the user.** When `identify` changes the user, the SDK
   reports that user's purchases again under the new ID. A queued
   attribution goes out under the user its purchase was last reported for.
 - **Private.** No advertising ID, no fingerprinting. What goes out: your
   user ID (or an anonymous UUID); package name, OS version, device model,
   locale and app version; attributes you pass; the events, feedback and
-  churn survey answers your app sends; Play purchase tokens and product
+  churn survey answers your app sends; what the SDK records by itself (see
+  [Automatic events](#automatic-events)); Play purchase tokens and product
   IDs; a per-install ID with each paywall request and with enrollment; and,
   once per install, the Play Integrity token Google Play issues about the
   app and the device. The [API contract](../docs/api-contract.md) lists
@@ -440,9 +532,9 @@ cd kotlin && ./gradlew test
 ```
 
 Plain JVM unit tests (no Robolectric, no emulator): payload building, queue
-persistence, retry/backoff, identity aliasing and Play Integrity enrollment,
-all against a fake transport, a fake integrity service and an in-memory
-store.
+persistence, retry/backoff, identity aliasing, automatic events and Play
+Integrity enrollment, all against a fake transport, a fake integrity
+service and an in-memory store.
 
 One test needs a device or an emulator, because only a real instrumented
 run can prove the SDK sees one:

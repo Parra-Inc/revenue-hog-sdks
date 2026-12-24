@@ -17,12 +17,18 @@ enum class LogLevel { DEBUG, INFO, WARN, ERROR, SILENT }
  *   and a monkey or test harness: [RevenueHog.configure] sends nothing,
  *   every call is a no-op and [RevenueHog.paywall] returns your fallback
  *   list. Set it to `true` to exercise the integration from a test.
+ * @property enableAutomaticEvents when `false` the SDK records nothing by
+ *   itself, and [RevenueHog.setAutomaticEventsEnabled] cannot turn it on.
+ * @property automaticEvents the groups the SDK records by itself. All of
+ *   [AutomaticEvent.STANDARD] by default.
  */
-data class Options(
+data class Options @JvmOverloads constructor(
     val baseUrl: String = "https://revenuehog.dev",
     val logLevel: LogLevel = LogLevel.WARN,
     val enableChurnSurveyAutoTrigger: Boolean = true,
     val enableInTests: Boolean = false,
+    val enableAutomaticEvents: Boolean = true,
+    val automaticEvents: Set<AutomaticEvent> = AutomaticEvent.STANDARD,
 )
 
 internal class Logger(

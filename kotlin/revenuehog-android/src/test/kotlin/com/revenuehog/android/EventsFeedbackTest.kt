@@ -191,6 +191,45 @@ class EventsFeedbackTest {
     }
 
     @Test
+    fun `events the store will not let go of are sent once per flush, not over and over`() {
+        val store = LossyStore()
+        val transport = FakeTransport()
+        val client = TestSupport.makeClient(transport, store)
+        client.track("tap")
+
+        store.lost = 5
+        client.flush()
+        assertEquals(1, transport.at("/events").size)
+
+        store.lost = 0
+        client.flush()
+        client.flush()
+        val copies = transport.at("/events").map { it.body }
+        assertEquals("one more, and then the store let go", 2, copies.size)
+        assertEquals("the server knows it by its id", 1, copies.toSet().size)
+    }
+
+    @Test
+    fun `a queue the store will not let go of is sent once per flush, not over and over`() {
+        val store = LossyStore()
+        val net = TestSupport.NETWORK_ERROR
+        val transport = FakeTransport(net, net, net)
+        val client = TestSupport.makeClient(transport, store)
+        client.setAttributes(mapOf("plan" to "pro"))
+        assertEquals(3, transport.requests.size)
+
+        store.lost = 5
+        client.flush()
+        assertEquals(4, transport.requests.size)
+
+        store.lost = 0
+        client.flush()
+        client.flush()
+        assertEquals(5, transport.requests.size)
+        assertTrue(RequestQueue(store).load().isEmpty())
+    }
+
+    @Test
     fun `server rejection is not queued`() {
         val store = MemoryStore()
         val client = TestSupport.makeClient(FakeTransport(400), store)

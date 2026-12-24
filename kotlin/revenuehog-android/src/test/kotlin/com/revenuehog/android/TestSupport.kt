@@ -18,6 +18,18 @@ internal class MemoryStore : KeyValueStore {
     }
 }
 
+/** Loses the next [lost] writes and says nothing, as the real store does when a write fails. */
+internal class LossyStore : KeyValueStore {
+    private val values = MemoryStore()
+    var lost = 0
+
+    override fun get(key: String): String? = values.get(key)
+
+    override fun put(key: String, value: String?) {
+        if (lost > 0) lost-- else values.put(key, value)
+    }
+}
+
 internal data class Recorded(
     val url: String,
     val body: String,
@@ -66,6 +78,19 @@ internal class FakeTransport(vararg script: Int) : Transport {
         val status = post(url, body, headers)
         val responseBody = if (bodies.isEmpty()) "" else bodies.removeAt(0)
         return TransportResponse(status, responseBody)
+    }
+}
+
+/** Holds everything back until it is told to go, like a thread that waits for the network. */
+internal class HeldExecutor : Executor {
+    private val waiting = ArrayDeque<Runnable>()
+
+    override fun execute(task: Runnable) {
+        waiting.addLast(task)
+    }
+
+    fun go() {
+        while (waiting.isNotEmpty()) waiting.removeFirst().run()
     }
 }
 
@@ -133,8 +158,18 @@ internal object TestSupport {
             debuggable = debuggable,
         ),
         openContext: () -> OpenContext = { OpenContext() },
+        enableAutomaticEvents: Boolean = true,
+        automaticEvents: Set<AutomaticEvent> = AutomaticEvent.STANDARD,
+        stateExecutor: Executor = executor,
+        elapsed: () -> Long = now,
+        onAutomaticEvents: (Boolean) -> Unit = { },
     ): HogClient = HogClient(
-        options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
+        options = Options(
+            baseUrl = "https://example.test",
+            logLevel = LogLevel.SILENT,
+            enableAutomaticEvents = enableAutomaticEvents,
+            automaticEvents = automaticEvents,
+        ),
         device = device,
         store = store,
         transport = transport,
@@ -150,5 +185,8 @@ internal object TestSupport {
         enrollmentWaitMs = enrollmentWaitMs,
         enrollmentExecutor = enrollmentExecutor,
         openContext = openContext,
+        stateExecutor = stateExecutor,
+        elapsed = elapsed,
+        onAutomaticEvents = onAutomaticEvents,
     )
 }

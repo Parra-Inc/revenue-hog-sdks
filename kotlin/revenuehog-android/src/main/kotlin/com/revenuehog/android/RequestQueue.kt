@@ -7,10 +7,9 @@ internal data class PendingRequest(val path: String, val body: String)
 
 /**
  * FIFO queue of undelivered requests, persisted through the [KeyValueStore].
- * Identify and attribute are idempotent, so their replays are safe; an event
- * batch or feedback replayed after its response was lost is stored twice,
- * since the server keeps no id for them. Only touched from the client's
- * single-threaded executor.
+ * Identify and attribute are idempotent and every event carries an id, so
+ * their replays are safe. Feedback replayed after its response was lost is
+ * stored twice. Only touched from the client's single-threaded executor.
  */
 internal class RequestQueue(
     private val store: KeyValueStore,
@@ -30,15 +29,14 @@ internal class RequestQueue(
     /** Writes the queue. Returns whether the write landed. */
     fun save(items: List<PendingRequest>): Boolean = try {
         if (items.isEmpty()) {
-            store.put(KEY, null)
+            store.putChecked(KEY, null)
         } else {
             val array = JSONArray()
             for (item in items) {
                 array.put(JSONObject().put("path", item.path).put("body", item.body))
             }
-            store.put(KEY, array.toString())
+            store.putChecked(KEY, array.toString())
         }
-        true
     } catch (_: Throwable) {
         // storage failed: never crash the host
         false
@@ -72,6 +70,26 @@ internal class RequestQueue(
         val items = load()
         if (items.firstOrNull() != item) return true
         return save(items.drop(1))
+    }
+
+    /** Keeps only the queued events that [stays] accepts, and drops a batch that ends up empty. */
+    fun keepEvents(stays: (JSONObject) -> Boolean) {
+        val items = load()
+        val kept = items.mapNotNull { item -> if (item.isEventBatch) item.keepEvents(stays) else item }
+        if (kept != items) save(kept)
+    }
+
+    private fun PendingRequest.keepEvents(stays: (JSONObject) -> Boolean): PendingRequest? = try {
+        val json = JSONObject(body)
+        val events = json.getJSONArray("events").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
+        val kept = events.filter(stays)
+        when (kept.size) {
+            events.size -> this
+            0 -> null
+            else -> copy(body = json.put("events", JSONArray(kept)).toString())
+        }
+    } catch (_: Throwable) {
+        this
     }
 
     fun clear() = save(emptyList())

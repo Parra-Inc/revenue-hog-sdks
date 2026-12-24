@@ -10,10 +10,19 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
-import java.lang.reflect.Proxy
+import android.view.View
+import android.view.WindowManager
+import android.view.inspector.WindowInspector
+import com.revenuehog.android.capture.AutomaticCapture
+import com.revenuehog.android.capture.StartedActivities
+import com.revenuehog.android.capture.Statuses
 import java.util.Locale
-import java.util.concurrent.Executors
+import java.util.concurrent.Executor
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 
 /**
  * RevenueHog user-level attribution. One required line, in
@@ -52,31 +61,86 @@ object RevenueHog {
     @Volatile
     private var offReason: AutomatedRun? = null
 
+    /** Set by [setAutomaticEventsEnabled] while there is no client to remember it. */
+    @Volatile
+    private var earlySwitch: Boolean? = null
+
+    // What a process has once, however often the app calls configure().
+
+    private val sdkThread by lazy { singleThread("revenuehog") }
+    private val stateThread by lazy { singleThread("revenuehog-state") }
+
+    @Volatile
+    private var sessions: Sessions? = null
+
+    @Volatile
+    private var capture: AutomaticCapture? = null
+
+    /** Main thread only. */
+    private var activities = StartedActivities()
+
+    /** Runs one task after the other, on a thread that is gone while there is nothing to do. */
+    private fun singleThread(name: String): Executor =
+        ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()) { runnable ->
+            Thread(runnable, name).apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
+
     /**
-     * Sends the daily open ping. Only an activity resuming counts as an open,
-     * because that is the person bringing the app to the foreground; a
-     * process started for a push, a job or a broadcast resumes no activity
-     * and sends nothing. An app left in the background overnight is resumed,
-     * not relaunched, so this also covers the next day. Registered once per
-     * process and always talks to the current client; the once-per-UTC-day
-     * guard makes every other resume a no-op.
+     * Sends the daily open ping and counts sessions. Only an activity resuming
+     * counts as an open, because that is the person bringing the app to the
+     * foreground; a process started for a push, a job or a broadcast resumes
+     * no activity and sends nothing. An app left in the background overnight
+     * is resumed, not relaunched, so this also covers the next day. A session
+     * lasts as long as any activity is started. Registered once per process
+     * and always talks to the current client; the once-per-UTC-day guard makes
+     * every other resume a no-op.
      */
     private val foreground = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityResumed(activity: Activity) {
-            try {
-                client?.sendDailyOpen()
-            } catch (t: Throwable) {
-                Log.d("RevenueHog", "open on resume failed: ${t.message}")
-            }
+            quietly { moved(activities.shown(activity)) }
+            quietly { client?.sendDailyOpen() }
         }
 
+        override fun onActivityStarted(activity: Activity) = quietly { moved(activities.shown(activity)) }
+        override fun onActivityPaused(activity: Activity) = quietly { moved(activities.shown(activity)) }
+        override fun onActivityStopped(activity: Activity) =
+            quietly { moved(activities.stopped(activity, activity.isChangingConfigurations)) }
+        override fun onActivityDestroyed(activity: Activity) =
+            quietly { moved(activities.destroyed(activity.isChangingConfigurations)) }
+
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
-        override fun onActivityStarted(activity: Activity) {}
-        override fun onActivityPaused(activity: Activity) {}
-        override fun onActivityStopped(activity: Activity) {}
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
-        override fun onActivityDestroyed(activity: Activity) {}
     }
+
+    private fun moved(change: StartedActivities.Change) {
+        when (change) {
+            StartedActivities.Change.FOREGROUND -> client?.enteredForeground()
+            StartedActivities.Change.BACKGROUND -> client?.enteredBackground()
+            StartedActivities.Change.NONE -> {}
+        }
+    }
+
+    /**
+     * Tells a new client that the app is on screen already. An app that
+     * configures late has its activity started, and nothing is going to start
+     * for a while. Before Android 10 nobody can ask for it, so the session
+     * begins there with the first pause or resume.
+     */
+    private fun catchUp(created: HogClient) {
+        mainHandler.post {
+            quietly {
+                if (activities.onScreen) {
+                    created.enteredForeground()
+                } else if (Build.VERSION.SDK_INT >= 29 && WindowInspector.getGlobalWindowViews().any(::isVisibleActivity)) {
+                    moved(activities.assumeShown())
+                }
+            }
+        }
+    }
+
+    private fun isVisibleActivity(window: View): Boolean =
+        window.windowVisibility == View.VISIBLE &&
+            (window.layoutParams as? WindowManager.LayoutParams)?.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
@@ -132,16 +196,20 @@ object RevenueHog {
         try {
             val app = context.applicationContext
             val off = AutomatedRun.detect(AutomatedRun.liveSignals(app), options.enableInTests)
+            capture?.stop()
+            capture = null
             if (off != null) {
                 client = null
                 offReason = off
                 (app as? Application)?.unregisterActivityLifecycleCallbacks(foreground)
+                activities = StartedActivities()
                 runCatching { mainHandler.removeCallbacks(rollover) }
                 if (options.logLevel != LogLevel.SILENT) Log.i("RevenueHog", off.message)
                 return
             }
             offReason = null
-            val prefs = app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE)
+            val store = SharedPreferencesStore(app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE))
+            val watching = (app as? Application)?.let { automaticCapture(it, options, store) }
             val created = HogClient(
                 options = options,
                 device = DeviceInfo(
@@ -159,17 +227,22 @@ object RevenueHog {
                     deviceClass = AndroidContext.deviceClass(app),
                     installSource = AndroidContext.installSource(app),
                 ),
-                store = SharedPreferencesStore(prefs),
-                executor = Executors.newSingleThreadExecutor { runnable ->
-                    Thread(runnable, "revenuehog").apply { isDaemon = true }
-                },
+                store = store,
+                executor = sdkThread,
                 logSink = { Log.d("RevenueHog", it) },
                 integrity = PlatformIntegrityService.make(app),
                 isEmulator = Emulator.matches(Build.FINGERPRINT, Build.HARDWARE, Build.MODEL),
                 openContext = { AndroidContext.openContext(app) },
+                stateExecutor = stateThread,
+                elapsed = { SystemClock.elapsedRealtime() },
+                sessions = sessions ?: Sessions(store, { System.currentTimeMillis() }).also { sessions = it },
+                onAutomaticEvents = { enabled -> if (enabled) watching?.start() else watching?.stop() },
             )
+            capture = watching
             client = created
             autoTrigger = options.enableChurnSurveyAutoTrigger
+            earlySwitch?.let { created.setAutomaticEventsEnabled(it) }
+            earlySwitch = null
             created.start()
             // configure() runs in Application.onCreate for background starts
             // too, so the first activity resume normally sends the open. An
@@ -183,11 +256,29 @@ object RevenueHog {
                 // doubling the callback.
                 it.unregisterActivityLifecycleCallbacks(foreground)
                 it.registerActivityLifecycleCallbacks(foreground)
+                catchUp(created)
             }
         } catch (t: Throwable) {
             Log.d("RevenueHog", "configure failed: ${t.message}")
         }
     }
+
+    /** What the system tells without the app's help, reported to whichever client is current. */
+    private fun automaticCapture(app: Application, options: Options, store: KeyValueStore) = AutomaticCapture(
+        app,
+        groups = if (!options.enableAutomaticEvents) emptySet() else options.automaticEvents.mapNotNullTo(HashSet()) {
+            when (it) {
+                AutomaticEvent.REVIEW_PROMPT -> AutomaticCapture.Group.REVIEW_PROMPT
+                AutomaticEvent.PERMISSIONS -> AutomaticCapture.Group.PERMISSIONS
+                else -> null
+            }
+        },
+        statuses = object : Statuses {
+            override fun read(): String? = store.get("rh_permission_statuses")
+            override fun write(value: String?) = store.put("rh_permission_statuses", value)
+        },
+        report = { name, properties, at -> client?.recordAutomatic(name, properties, at) },
+    )
 
     /**
      * Tells RevenueHog who this user is. Anything reported before this call
@@ -260,14 +351,90 @@ object RevenueHog {
      * start with `rh_` (invalid names are dropped with a warning).
      * [properties] is a small flat map of strings, numbers and booleans (2 KB
      * of JSON at most). Events are persisted and sent in batches of up to
-     * 50: when 20 are waiting, about 10 seconds after the first, on [flush],
-     * and on the next launch. The reserved name `onboarding_step` with
-     * `step` and `index` feeds the dashboard's onboarding funnel.
+     * 50: when 20 are waiting, about 10 seconds after the first, when the app
+     * goes to the background, on [flush], and on the next launch. The reserved
+     * name `onboarding_step` with `step` and `index` feeds the dashboard's
+     * onboarding funnel.
      */
     @JvmStatic
     @JvmOverloads
     fun track(name: String, properties: Map<String, Any?>? = null) {
         withClient("track") { it.track(name, properties) }
+    }
+
+    /**
+     * Turns everything the SDK records by itself on or off (see
+     * [AutomaticEvent]). Kept across launches until the next call. `false`
+     * also throws away what was recorded and not sent yet, so call it when a
+     * person withdraws their consent. An app that asks for consent first calls
+     * it with `false` before [configure], and with `true` once the person
+     * agrees. It cannot turn on what [Options.enableAutomaticEvents] or
+     * [Options.automaticEvents] leaves out.
+     */
+    @JvmStatic
+    fun setAutomaticEventsEnabled(enabled: Boolean) {
+        val current = client
+        if (current == null) {
+            earlySwitch = enabled
+        } else {
+            quietly { current.setAutomaticEventsEnabled(enabled) }
+        }
+    }
+
+    /**
+     * Call it right before `launchReviewFlow`. The SDK then records whether
+     * the rating prompt appeared in the next 10 seconds, and how long it
+     * stayed. Google tells nobody the stars, or whether they were sent.
+     */
+    @JvmStatic
+    fun reviewPromptRequested() {
+        withClient("reviewPromptRequested") { capture?.reviewPromptRequested() }
+    }
+
+    /**
+     * Call it right before `launchBillingFlow`. Pass the product ID: a cancel
+     * or a failure in the next 30 minutes is then recorded for that product.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun purchaseStarted(productId: String? = null) {
+        withClient("purchaseStarted") { it.purchaseStarted(productId) }
+    }
+
+    /**
+     * The person backed out of the purchase sheet. [billingListener] records
+     * that by itself, so call this only when you do not use it. Without a
+     * product ID the one of the last [purchaseStarted] fills in.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun purchaseCancelled(productId: String? = null) {
+        withClient("purchaseCancelled") { it.purchaseAnswered(productId, BillingListener.USER_CANCELED) }
+    }
+
+    /**
+     * A purchase failed. [responseCode] is what Play Billing's
+     * `BillingResult.getResponseCode()` returned; a cancel among the codes is
+     * recorded as a cancel, and `OK` not at all. [billingListener] records
+     * failures by itself, also the ones `launchBillingFlow` returns, so call
+     * this only when you do not use it.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun purchaseFailed(productId: String? = null, responseCode: Int) {
+        withClient("purchaseFailed") { it.purchaseAnswered(productId, responseCode) }
+    }
+
+    /** The person restored their purchases: [ok] says whether it worked. */
+    @JvmStatic
+    fun restoreFinished(ok: Boolean) {
+        withClient("restoreFinished") { it.recordAutomatic("rh_restore_finished", mapOf("ok" to ok)) }
+    }
+
+    /** Call it when you send a person to Google Play's subscription page. */
+    @JvmStatic
+    fun manageSubscriptionOpened() {
+        withClient("manageSubscriptionOpened") { it.recordAutomatic(AutomaticGate.SUBSCRIPTION_OPENED) }
     }
 
     /**
@@ -471,7 +638,8 @@ object RevenueHog {
      * Optional Play Billing helper. If the host app ships
      * `com.android.billingclient` (the SDK itself does NOT depend on it),
      * this returns a `PurchasesUpdatedListener` that forwards every purchase
-     * to [attributePurchase] and then to your [delegate]:
+     * to [attributePurchase], records a cancelled or failed one (see
+     * [AutomaticEvent.PURCHASES]) and then calls your [delegate]:
      *
      * ```kotlin
      * val listener = RevenueHog.billingListener(myListener) as PurchasesUpdatedListener
@@ -484,49 +652,22 @@ object RevenueHog {
     @JvmStatic
     @JvmOverloads
     fun billingListener(delegate: Any? = null): Any? = try {
-        val listenerInterface =
-            Class.forName("com.android.billingclient.api.PurchasesUpdatedListener")
-        Proxy.newProxyInstance(
-            listenerInterface.classLoader,
-            arrayOf(listenerInterface),
-        ) { proxy, method, args ->
-            when (method.name) {
-                "onPurchasesUpdated" -> {
-                    try {
-                        (args?.getOrNull(1) as? List<*>)?.forEach { attributeReflectively(it) }
-                    } catch (_: Throwable) {
-                        // never break the host app's purchase flow
-                    }
-                    if (delegate != null) {
-                        try {
-                            method.invoke(delegate, *(args ?: emptyArray()))
-                        } catch (_: Throwable) {
-                        }
-                    }
-                    null
-                }
-                "hashCode" -> System.identityHashCode(proxy)
-                "equals" -> proxy === args?.getOrNull(0)
-                "toString" -> "RevenueHog.billingListener"
-                else -> null
-            }
-        }
+        BillingListener.create(
+            delegate,
+            onPurchase = ::attributePurchase,
+            onResult = { responseCode -> withClient("billingListener") { it.purchaseAnswered(null, responseCode) } },
+        )
     } catch (_: Throwable) {
-        // Play Billing not on the classpath — hand back the delegate untouched
+        // Play Billing is not on the classpath: hand back the delegate untouched
         delegate
     }
 
-    private fun attributeReflectively(purchase: Any?) {
-        if (purchase == null) return
+    /** Nothing in here may ever reach the app. */
+    private inline fun quietly(work: () -> Unit) {
         try {
-            val token = purchase.javaClass.getMethod("getPurchaseToken")
-                .invoke(purchase) as? String ?: return
-            val productId = runCatching {
-                (purchase.javaClass.getMethod("getProducts")
-                    .invoke(purchase) as? List<*>)?.firstOrNull() as? String
-            }.getOrNull()
-            attributePurchase(token, productId)
-        } catch (_: Throwable) {
+            work()
+        } catch (t: Throwable) {
+            Log.d("RevenueHog", "swallowed: ${t.message}")
         }
     }
 

@@ -1,5 +1,6 @@
 package com.revenuehog.android
 
+import org.json.JSONArray
 import org.json.JSONObject
 
 /**
@@ -28,7 +29,7 @@ data class DeviceInfo(
     val installSource: String? = null,
 )
 
-/** Builds the JSON bodies for the two SDK endpoints. Null fields are omitted. */
+/** Builds the JSON bodies for the SDK's endpoints. Null fields are omitted. */
 internal object Payloads {
     const val IDENTIFY_PATH = "/api/sdk/v1/identify"
     const val ATTRIBUTE_PATH = "/api/sdk/v1/attribute"
@@ -130,6 +131,24 @@ internal object Payloads {
         ContextMappers.nonEmpty(context.pushPermission)?.let { json.put("pushPermission", it) }
         ContextMappers.nonEmpty(device.deviceClass)?.let { json.put("deviceClass", it) }
         ContextMappers.nonEmpty(device.installSource)?.let { json.put("installSource", it) }
+        return json
+    }
+
+    /**
+     * A batch of events, with the session totals that wait to be sent. Says
+     * as little about a release build as [open] does.
+     */
+    fun events(
+        device: DeviceInfo,
+        events: List<JSONObject>,
+        sessions: List<SessionTotals> = emptyList(),
+    ): JSONObject {
+        val json = JSONObject()
+            .put("bundleId", device.bundleId)
+            .put("platform", device.platform)
+            .put("events", JSONArray(events))
+        if (device.debuggable) json.put("environment", "Sandbox")
+        if (sessions.isNotEmpty()) json.put("sessions", JSONArray(sessions.map { it.toJson() }))
         return json
     }
 

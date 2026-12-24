@@ -10,9 +10,10 @@ import kotlin.concurrent.withLock
 /**
  * All SDK state and networking. Every public entry point runs on [executor]
  * (a single background thread in production) and swallows every failure, so
- * nothing here ever crashes the host app. Only Play Integrity enrollment
- * runs elsewhere, on [enrollmentExecutor], so requests can wait for it
- * against a deadline.
+ * nothing here ever crashes the host app. Two things run elsewhere: Play
+ * Integrity enrollment on [enrollmentExecutor], so requests can wait for it
+ * against a deadline, and the few writes that cannot wait for the network on
+ * [stateExecutor].
  */
 internal class HogClient(
     private val options: Options,
@@ -50,6 +51,21 @@ internal class HogClient(
     },
     /** Time zone, app language and push permission, read for each open ping. */
     private val openContext: () -> OpenContext = { OpenContext() },
+    /**
+     * Writes sessions and the switch for automatic events. A request can hold
+     * [executor] up for a long time, and the process may end before that.
+     */
+    private val stateExecutor: Executor = executor,
+    /** A clock in ms that never jumps and goes on in deep sleep. */
+    private val elapsed: () -> Long = now,
+    /**
+     * The session under way belongs to the process, not to a client. The lock
+     * of this instance also covers who the current user is, because both
+     * threads need the two to agree.
+     */
+    private val sessions: Sessions = Sessions(store, now),
+    /** Hears at the start whether automatic events are on, and each time the app switches them. */
+    private val onAutomaticEvents: (Boolean) -> Unit = { },
 ) {
     /** Every request, attestation included, carries the SDK header. */
     private val transport: Transport = SdkHeaderTransport(transport)
@@ -92,16 +108,37 @@ internal class HogClient(
     @Volatile
     private var eventFlushScheduled = false
 
+    private val automatic = AutomaticGate(options, store)
+
+    /** Set when the app switched automatic events off, until those waiting to be sent are gone. */
+    @Volatile
+    private var forgetAutomatic = false
+
+    /** The same for a new list of names from the server. SDK thread only. */
+    private var serverListChanged = false
+
+    /** The product of the last [purchaseStarted] and when that was. SDK thread only. */
+    private var startedProduct: String? = null
+    private var startedAt = 0L
+
     // ── public surface (all fire-and-forget, all crash-proof) ──────────────
 
     /**
      * Called once from `configure()`: kicks off Play Integrity enrollment
      * and replays anything still queued from a previous launch.
      */
-    fun start() = run {
-        ensureEnrollmentStarted()
-        flushEvents()
-        flushQueue()
+    fun start() {
+        runState { automaticEventsSwitched(automatic.enabled) }
+        run {
+            ensureEnrollmentStarted()
+            // What an older version of the app recorded, and this one has off.
+            dropAutomatic(automatic::allowedByApp)
+            // Events had no id before 0.11.0.
+            val buffer = eventBuffer()
+            if (buffer.any { !it.has("id") }) saveEventBuffer(buffer.onEach { if (!it.has("id")) it.put("id", newId()) })
+            flushEvents()
+            flushQueue()
+        }
     }
 
     fun identify(userId: String, attributes: Map<String, String>? = null) = run {
@@ -110,23 +147,33 @@ internal class HogClient(
             log.warn("identify called with empty userId — ignored")
             return@run
         }
-        // The first identify after anonymous use carries the anonymous id so
-        // the server merges that customer (opens, purchases) into this one.
-        val anonymousId = if (store.get(KEY_USER_ID) == null) appUserId() else null
-        if (store.get(KEY_USER_ID) != trimmed) {
+        val before = store.get(KEY_USER_ID)
+        if (before != trimmed) {
             // The appUserId sent on paywall fetches is how purchases join
             // experiment results; a cached answer from the old identity
             // would leave the new one unlinked.
             store.put(KEY_PAYWALL_CACHE, null)
         }
-        store.put(KEY_USER_ID, trimmed)
+        // The first identify after anonymous use carries the anonymous id so
+        // the server merges that customer (opens, purchases) into this one.
+        val anonymousId = synchronized(sessions) {
+            val anonymous = if (before == null) appUserId() else null
+            store.put(KEY_USER_ID, trimmed)
+            when {
+                anonymous != null -> sessions.loggedIn(anonymous, trimmed)
+                before != trimmed -> sessions.switchedUser(sessionUser(), now(), elapsed())
+            }
+            anonymous
+        }
         val payload = Payloads.identify(trimmed, device, attributes)
         anonymousId?.let { payload.put("anonymousAppUserId", it) }
         // Events tracked before login, and anything still queued, must reach
         // the server before this identify does: the merge moves what the
         // anonymous user has at that moment, and anything later would land on
-        // a new anonymous user nothing merges.
-        flushEvents()
+        // a new anonymous user nothing merges. Session totals already name the
+        // new user, so they wait: they would create that user, and the server
+        // would have two to merge instead of one to rename.
+        flushEvents(withTotals = false)
         sendBehindQueue(Payloads.IDENTIFY_PATH, payload)
         reattributeSentTransactions(trimmed)
         flushQueue()
@@ -163,14 +210,17 @@ internal class HogClient(
     }
 
     fun reset() = run {
-        store.put(KEY_USER_ID, null)
         store.put(KEY_SENT_TXNS, null)
         store.put(KEY_PAYWALL_CACHE, null)
         // rh_install_id survives on purpose: it keys paywall experiment
         // assignment to the DEVICE, not to a user. So does the device token
         // from enrollment, which identifies the install. Queued requests and
         // buffered events keep the appUserId they were created with.
-        store.put(KEY_ANON_ID, freshAnonId())
+        synchronized(sessions) {
+            store.put(KEY_USER_ID, null)
+            store.put(KEY_ANON_ID, freshAnonId())
+            sessions.switchedUser(sessionUser(), now(), elapsed())
+        }
         log.info("reset, new anonymous id issued")
     }
 
@@ -182,27 +232,142 @@ internal class HogClient(
 
     /**
      * Buffers a signpost event. Batches (max 50) go out when 20 are waiting,
-     * after [eventFlushDelayMs], on [flush] and on the next launch.
+     * after [eventFlushDelayMs], when the app goes to the background, on
+     * [flush] and on the next launch.
      */
-    fun track(name: String, properties: Map<String, Any?>? = null) = run {
-        val valid = EventRules.validName(name)
-        if (valid == null) {
-            log.warn("track: invalid event name \"$name\" (snake_case, max 48 chars, no rh_ prefix), dropped")
-            return@run
+    fun track(name: String, properties: Map<String, Any?>? = null) {
+        // Now, not when a busy SDK thread gets to it: a funnel needs the order.
+        val at = now()
+        run {
+            val valid = EventRules.validName(name)
+            if (valid == null) {
+                log.warn("track: invalid event name \"$name\" (snake_case, max 48 chars, no rh_ prefix), dropped")
+                return@run
+            }
+            var props = EventRules.properties(properties)
+            if (props != null && EventRules.bytes(props) > EventRules.MAX_PROPERTIES_BYTES) {
+                log.warn("track($valid): properties over ${EventRules.MAX_PROPERTIES_BYTES} bytes, sent without them")
+                props = null
+            }
+            bufferEvent(valid, props, at)
         }
-        var props = EventRules.properties(properties)
-        if (props != null && EventRules.bytes(props) > EventRules.MAX_PROPERTIES_BYTES) {
-            log.warn("track($valid): properties over ${EventRules.MAX_PROPERTIES_BYTES} bytes, sent without them")
-            props = null
+    }
+
+    // ── automatic events ────────────────────────────────────────────────────
+
+    /**
+     * Turns everything automatic on or off and remembers it. Off also throws
+     * away what was recorded and not sent yet: this is what an app calls when
+     * a person withdraws their consent.
+     */
+    fun setAutomaticEventsEnabled(enabled: Boolean) {
+        automatic.enabled = enabled
+        if (!enabled) forgetAutomatic = true
+        runState {
+            automatic.rememberSwitch(enabled)
+            automaticEventsSwitched(enabled)
         }
-        val event = JSONObject()
-            .put("name", valid)
-            .put("at", now())
-            .put("appUserId", appUserId())
-        props?.let { event.put("properties", it) }
-        val buffer = eventBuffer() + event
-        saveEventBuffer(buffer.takeLast(EventRules.MAX_BUFFERED))
-        if (buffer.size >= EventRules.BATCH_THRESHOLD) flushEvents() else scheduleEventFlush()
+        if (!enabled) run { dropSwitchedOff() }
+    }
+
+    private fun automaticEventsSwitched(enabled: Boolean) {
+        if (!enabled || !automatic.allowedByApp(AutomaticGate.SESSION)) sessions.forget()
+        refreshSessions()
+        onAutomaticEvents(enabled)
+    }
+
+    /** Records something the SDK noticed by itself, unless it is switched off. */
+    fun recordAutomatic(name: String, properties: Map<String, Any?> = emptyMap(), at: Long = now()) =
+        automaticTask { tick -> record(name, properties, at, tick) }
+
+    /** The app opens Google's purchase sheet. */
+    fun purchaseStarted(productId: String?) {
+        val at = now()
+        automaticTask { tick ->
+            startedProduct = EventRules.productId(productId)
+            startedAt = tick
+            record("rh_purchase_started", mapOf("product" to startedProduct), at, tick)
+        }
+    }
+
+    /**
+     * What Google Play answered. A purchase that went through is not recorded
+     * here, the server learns it from Google. Without a product the one that
+     * was started last fills in.
+     */
+    fun purchaseAnswered(productId: String?, responseCode: Int) {
+        if (responseCode == BillingListener.OK) return
+        val at = now()
+        automaticTask { tick ->
+            val product = EventRules.productId(productId)
+                ?: startedProduct.takeIf { tick - startedAt <= PURCHASE_WINDOW_MS }
+            if (responseCode == BillingListener.USER_CANCELED) {
+                record("rh_purchase_cancelled", mapOf("product" to product), at, tick)
+            } else {
+                val reason = BillingListener.reason(responseCode)
+                record("rh_purchase_failed", mapOf("product" to product, "reason" to reason), at, tick)
+            }
+        }
+    }
+
+    /** What happened while automatic events were off is not recorded later either. */
+    private fun automaticTask(work: (tick: Long) -> Unit) {
+        if (automatic.isKnownOff) return
+        val tick = elapsed()
+        run { work(tick) }
+    }
+
+    private fun record(name: String, properties: Map<String, Any?>, at: Long, tick: Long) {
+        if (!automatic.admit(name, at, tick)) return
+        bufferEvent(name, EventRules.properties(properties.filterValues { it != null }), at)
+    }
+
+    /**
+     * The app came to the foreground. The session is on disk from here on, and
+     * goes out with the next batch or when the app is left.
+     */
+    fun enteredForeground() {
+        val at = now()
+        val tick = elapsed()
+        runState { synchronized(sessions) { sessions.appeared(sessionUser(), at, tick) } }
+    }
+
+    /** The app went to the background, which may be the last anyone hears of this process. */
+    fun enteredBackground() {
+        val tick = elapsed()
+        runState {
+            sessions.left(tick)
+            flush()
+        }
+    }
+
+    private fun refreshSessions() = synchronized(sessions) { sessions.refresh(sessionUser(), now(), elapsed()) }
+
+    /** Who sessions are recorded for, or null while they are switched off. */
+    private fun sessionUser(): String? = if (automatic.allows(AutomaticGate.SESSION)) appUserId() else null
+
+    /** Throws away automatic events that wait to be sent, except the names to [keep]. */
+    private fun dropAutomatic(keep: (String) -> Boolean) {
+        val stays = { event: JSONObject ->
+            val name = event.optString("name")
+            !AutomaticGate.isAutomatic(name) || keep(name)
+        }
+        val buffer = eventBuffer()
+        if (!buffer.all(stays)) saveEventBuffer(buffer.filter(stays))
+        queue.keepEvents(stays)
+    }
+
+    /** Never in the middle of a delivery, which still has the old buffer or queue in hand. */
+    private fun dropSwitchedOff() {
+        if (forgetAutomatic) {
+            forgetAutomatic = false
+            startedProduct = null
+            dropAutomatic { false }
+        }
+        if (serverListChanged) {
+            serverListChanged = false
+            dropAutomatic(automatic::allows)
+        }
     }
 
     /**
@@ -490,24 +655,50 @@ internal class HogClient(
         emptyList()
     }
 
-    private fun saveEventBuffer(events: List<JSONObject>) {
-        store.put(KEY_EVENT_BUFFER, if (events.isEmpty()) null else org.json.JSONArray(events).toString())
+    /** Returns whether the write landed. */
+    private fun saveEventBuffer(events: List<JSONObject>): Boolean =
+        store.putChecked(KEY_EVENT_BUFFER, if (events.isEmpty()) null else org.json.JSONArray(events).toString())
+
+    private fun bufferEvent(name: String, properties: JSONObject?, at: Long) {
+        val event = JSONObject()
+            .put("id", newId())
+            .put("name", name)
+            .put("at", at)
+            .put("appUserId", appUserId())
+        properties?.let { event.put("properties", it) }
+        val buffer = eventBuffer() + event
+        saveEventBuffer(buffer.takeLast(EventRules.MAX_BUFFERED))
+        if (buffer.size >= EventRules.BATCH_THRESHOLD) flushEvents() else scheduleEventFlush()
     }
 
-    /** Moves the buffer out in batches of at most 50; undeliverable batches are queued. */
-    private fun flushEvents() {
+    /**
+     * Sends the buffer in batches of at most 50, the first one with the
+     * session totals the server does not have yet. Undeliverable events are
+     * queued. Totals never are: newer ones would overtake them, and they stay
+     * pending anyway.
+     *
+     * A batch leaves the buffer only after it was delivered or queued. This
+     * runs when the app goes to the background, and the process can end at any
+     * moment then. The ids make a second copy harmless.
+     */
+    private fun flushEvents(withTotals: Boolean = true) {
+        var totals = if (withTotals && automatic.allows(AutomaticGate.SESSION)) sessions.pending() else emptyList()
         while (true) {
+            dropSwitchedOff()
             val buffer = eventBuffer()
-            if (buffer.isEmpty()) return
             val batch = buffer.take(EventRules.MAX_BATCH)
-            saveEventBuffer(buffer.drop(batch.size))
-            val body = JSONObject()
-                .put("bundleId", device.bundleId)
-                .put("platform", device.platform)
-                .put("events", org.json.JSONArray(batch))
-                .toString()
-            if (!deliver(Payloads.EVENTS_PATH, body, MAX_ATTEMPTS)) {
-                enqueue(Payloads.EVENTS_PATH, body)
+            if (batch.isEmpty() && totals.isEmpty()) return
+            val body = Payloads.events(device, batch, totals).toString()
+            if (deliver(Payloads.EVENTS_PATH, body, if (batch.isEmpty()) 1 else MAX_ATTEMPTS)) {
+                sessions.accepted(totals)
+            } else if (batch.isNotEmpty()) {
+                enqueue(Payloads.EVENTS_PATH, Payloads.events(device, batch).toString())
+            }
+            totals = emptyList()
+            if (!saveEventBuffer(buffer.drop(batch.size))) {
+                // Still in the buffer, the batch would be sent over and over.
+                log.error("could not rewrite the event buffer in storage; the rest waits for later")
+                return
             }
         }
     }
@@ -529,12 +720,10 @@ internal class HogClient(
     }
 
     /** The id events are reported under: the identified user, else the anon id. */
-    fun appUserId(): String {
-        store.get(KEY_USER_ID)?.let { return it }
-        store.get(KEY_ANON_ID)?.let { return it }
-        val fresh = freshAnonId()
-        store.put(KEY_ANON_ID, fresh)
-        return fresh
+    fun appUserId(): String = synchronized(sessions) {
+        store.get(KEY_USER_ID)
+            ?: store.get(KEY_ANON_ID)
+            ?: freshAnonId().also { store.put(KEY_ANON_ID, it) }
     }
 
     private fun attributeNow(originalTransactionId: String, productId: String?) {
@@ -702,6 +891,7 @@ internal class HogClient(
      */
     private fun flushQueue() {
         while (true) {
+            dropSwitchedOff()
             val item = queue.load().firstOrNull() ?: return
             log.debug("flushing queued ${item.path}")
             if (!deliver(item.path, currentBody(item), 1)) return
@@ -840,10 +1030,29 @@ internal class HogClient(
      * True when delivered, or permanently rejected (a request the server
      * will never accept is dropped, not retried forever).
      */
-    private fun deliver(path: String, body: String, attempts: Int): Boolean =
-        attempt(path, attempts) { url, headers ->
+    private fun deliver(path: String, body: String, attempts: Int): Boolean {
+        if (path == Payloads.OPEN_PATH || path == Payloads.EVENTS_PATH) {
+            val response = deliverResponse(path, body, attempts) ?: return false
+            readSwitches(response)
+            return true
+        }
+        return attempt(path, attempts) { url, headers ->
             TransportResponse(transport.post(url, body, headers), "")
         } != null
+    }
+
+    /** Two of the answers say which automatic events the server wants stopped. */
+    private fun readSwitches(response: TransportResponse) {
+        if (response.status !in 200..299) return
+        val names = try {
+            JSONObject(response.body).optJSONArray("automaticOff")
+        } catch (_: Throwable) {
+            null
+        }
+        if (!automatic.serverSays(names)) return
+        serverListChanged = true
+        refreshSessions()
+    }
 
     /**
      * The final response when delivered (2xx) or permanently rejected; null
@@ -898,7 +1107,12 @@ internal class HogClient(
     }
 
     /** Submits work to the executor; any escaped throwable is swallowed. */
-    private fun run(work: () -> Unit) {
+    private fun run(work: () -> Unit) = runOn(executor, work)
+
+    /** Like [run], for short writes that must not wait for a request. */
+    private fun runState(work: () -> Unit) = runOn(stateExecutor, work)
+
+    private fun runOn(executor: Executor, work: () -> Unit) {
         try {
             executor.execute {
                 try {
@@ -913,6 +1127,8 @@ internal class HogClient(
     }
 
     private fun freshAnonId() = "\$anon_" + UUID.randomUUID().toString().lowercase()
+
+    private fun newId() = UUID.randomUUID().toString()
 
     private companion object {
         const val KEY_USER_ID = "rh_user_id"
@@ -933,6 +1149,9 @@ internal class HogClient(
         const val KEY_CHURN_HANDLED = "rh_churn_handled"
         const val KEY_EVENT_BUFFER = "rh_event_buffer"
         const val MAX_ATTEMPTS = 3
+
+        /** How long a started purchase lends its product to an outcome that names none. */
+        const val PURCHASE_WINDOW_MS = 30 * 60_000L
         const val PAYWALL_TIMEOUT_MS = 2_500
     }
 }

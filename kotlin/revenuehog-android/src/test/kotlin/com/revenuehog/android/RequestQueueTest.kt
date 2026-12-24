@@ -47,6 +47,26 @@ class RequestQueueTest {
     }
 
     @Test
+    fun `events are taken out of the batches that wait`() {
+        val queue = RequestQueue(MemoryStore())
+        queue.append(PendingRequest(Payloads.IDENTIFY_PATH, """{"events":[{"name":"rh_x"}]}"""))
+        queue.append(PendingRequest(Payloads.EVENTS_PATH, """{"bundleId":"b","events":[{"name":"tap"},{"name":"rh_x"}]}"""))
+        queue.append(PendingRequest(Payloads.EVENTS_PATH, """{"bundleId":"b","events":[{"name":"rh_x"}]}"""))
+        queue.append(PendingRequest(Payloads.EVENTS_PATH, """{"bundleId":"b","events":[{"name":"tap"}]}"""))
+        queue.append(PendingRequest(Payloads.EVENTS_PATH, "not JSON"))
+
+        queue.keepEvents { it.getString("name") == "tap" }
+
+        val bodies = queue.load().map { it.body }
+        assertEquals(4, bodies.size)
+        assertEquals("""{"events":[{"name":"rh_x"}]}""", bodies[0])
+        val rest = org.json.JSONObject(bodies[1])
+        assertEquals("b", rest.getString("bundleId"))
+        assertEquals("""[{"name":"tap"}]""", rest.getJSONArray("events").toString())
+        assertEquals(listOf("""{"bundleId":"b","events":[{"name":"tap"}]}""", "not JSON"), bodies.drop(2))
+    }
+
+    @Test
     fun `a full queue drops a new event batch`() {
         val queue = RequestQueue(MemoryStore(), maxCount = 2)
         queue.append(PendingRequest("/a", "1"))
@@ -75,6 +95,19 @@ class RequestQueueTest {
             override fun put(key: String, value: String?) = throw IllegalStateException("disk full")
         }
         assertFalse(RequestQueue(broken).append(PendingRequest("/a", "1")))
+    }
+
+    @Test
+    fun `a write that is lost without a word is reported too`() {
+        val store = LossyStore()
+        val queue = RequestQueue(store)
+        assertTrue(queue.append(PendingRequest("/a", "1")))
+
+        store.lost = 2
+        assertFalse(queue.append(PendingRequest("/a", "2")))
+        assertFalse(queue.removeHead(PendingRequest("/a", "1")))
+        assertTrue(queue.removeHead(PendingRequest("/a", "1")))
+        assertEquals(emptyList<PendingRequest>(), queue.load())
     }
 
     @Test

@@ -40,6 +40,11 @@ internal object EventRules {
         return name
     }
 
+    private val PRODUCT = Regex("^[\\x21-\\x7e]{1,191}$")
+
+    /** A product ID as Google Play forms them, or null: ASCII without spaces, max 191 chars. */
+    fun productId(raw: String?): String? = raw?.trim()?.takeIf { PRODUCT.matches(it) }
+
     const val MAX_PROPERTIES_PER_CALL = 20
 
     /**

@@ -4,7 +4,7 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-/** A response with its body — only the paywall path reads one. */
+/** A response with its body, for the paths that read the answer. */
 internal data class TransportResponse(val status: Int, val body: String)
 
 /** Minimal HTTP seam so tests run without a network. */

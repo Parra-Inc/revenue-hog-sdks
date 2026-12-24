@@ -28,7 +28,7 @@ POST /open               { appUserId, bundleId, platform?, osVersion?,
                            environment?, buildNumber?, storefront?,
                            timeZone?, framework?, appLanguage?,
                            pushPermission?, deviceClass?, installSource? }
-                         -> { ok, id, counted }
+                         -> { ok, id, counted, automaticOff? }
 
 POST /paywall            { appUserId, bundleId, installId, entitlement,
                            platform?, environment?, forceVariant? }
@@ -48,9 +48,12 @@ POST /churn-survey/response
                            country? }
                          -> { ok, id }
 
-POST /events             { bundleId, platform?,
-                           events: [{ name, appUserId, properties?, at? }] }
-                         -> { ok, stored, dropped?, rejectedNames? }
+POST /events             { bundleId, platform?, environment?,
+                           events: [{ name, appUserId, id?, properties?, at? }],
+                           sessions?: [{ appUserId, day, key, sessions, cold,
+                                         seconds }] }
+                         -> { ok, stored, sessionsStored?, dropped?,
+                              rejectedNames?, automaticOff? }
 POST /properties         { appUserId, bundleId, platform?,
                            properties: { key: string | number | boolean
                                               | string[] | null } }
@@ -162,7 +165,9 @@ StoreKit testing never verify.
 | `5xx` | Server error | Back off, then queue |
 
 Rate limits are per minute: 240 for an attested org, across all of its
-devices, and 30 per client IP and bundle ID for unattested calls.
+devices, and 30 per client IP and bundle ID for unattested calls. `/open` and
+`/events` have budgets of their own for attested devices, about 1,900 a minute
+per org each, so that busy hours never crowd out purchases.
 `/attest` and `/attest/challenge` allow 10 per IP each. `/feedback` also
 allows 1 per attested device, or 1 per client IP and bundle ID when
 unattested, and an app keeps at most 200 unattested feedback items a day.
@@ -178,7 +183,7 @@ A request whose response was lost may be sent again. What happens then:
 | `/open` | Counted once per user per UTC day |
 | `/adservices` | Ignored after the first for an install |
 | `/churn-survey/response` | Ignored when it carries the same `responseId` |
-| `/events` | Stored again. The server keeps no ID for events. |
+| `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. |
 | `/properties` | Merged. The last write for a key wins. |
 | `/feedback` | Stored again |
 | `/paywall/impression` | Counted again |
@@ -221,11 +226,31 @@ results and shown as a separate count.
   larger one is removed and the event is kept.
 - `at` is clamped to between 7 days ago and 5 minutes ahead. Without it the
   server uses its own clock.
+- `id` is made by the SDK when the event is recorded, at most 64 letters,
+  digits and hyphens (0.11.0 and later). The server stores each one once.
+- `environment` is the same as on `/open`. Events from anything but
+  `Production` are kept apart in the dashboard.
 - The reserved `onboarding_step` event takes `{ step, index, value? }`.
   `step` follows the name rules, `index` is an integer from 0 to 99, and
   `value` is cut to 48 characters. An optional `answer` (a string or a
   list of up to 10 strings) is also written as a user property, keyed by
   `properties.property` or else the step name.
+
+**Automatic events** (0.11.0 and later). Names that start with `rh_` are
+accepted from the fixed list in [automatic-events.md](automatic-events.md) and
+do not count toward the 32. Properties that are not in the list for that name
+are removed, and so is an optional one with a value outside the list. An
+unknown `rh_` name, or a property the event needs with a missing or unknown
+value, drops the event and lists it in `dropped`. An event that is switched off
+is dropped with the reason `switched_off`.
+
+- `sessions` holds at most 20 records. `day` is a UTC day (`YYYY-MM-DD`) from 7
+  days ago to tomorrow. `key` is 1 to 32 letters, digits, hyphens or
+  underscores. `sessions` is 1 to 1,000, `cold` at most `sessions`, `seconds` 0
+  to 86,400. A record outside these is dropped. `events` may be empty when
+  `sessions` is not.
+- `automaticOff` is a list of names the SDK must stop recording, `rh_session`
+  for sessions, `*` for all of them. Left out, nothing changes.
 
 **Properties.**
 

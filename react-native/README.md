@@ -123,7 +123,7 @@ data **unverified**:
 | Reason | When |
 |---|---|
 | `pending` | Enrollment had not finished when the request went out. |
-| `simulator` | The app is running on an iOS simulator or an Android emulator. Neither can attest. |
+| `simulator` | The app is running on an iOS simulator or an Android emulator, which cannot attest, or on the machine Google Play opens every upload on. The dashboard counts a test user. |
 | `unsupported` | The native module is not in the binary (Expo Go, or an app not rebuilt since installing the package), the device has no App Attest or no current Play Store, or the server has no Play Integrity set up. |
 | `enroll-failed` | Enrollment was tried and failed. The SDK tries again on the next launch. It waits 24 hours instead when the server does not know the app yet, and on Android when the build or device did not pass verification. |
 

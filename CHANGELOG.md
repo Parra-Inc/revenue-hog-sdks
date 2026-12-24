@@ -52,6 +52,9 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   purchases.
 - React Native: no crash in Expo Go and on the web with `react-native-iap` 14 and
   later installed.
+- Android and React Native: the machine Google Play opens every upload on is
+  treated like an emulator, so it no longer counts as a user or takes part in an
+  experiment.
 
 ## 0.10.0 (2026-12-14)
 

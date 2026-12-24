@@ -646,4 +646,11 @@ class AttestationTest {
         )
         assertFalse(Emulator.matches(null, null, null))
     }
+
+    @Test
+    fun `Google Play's robot is not taken for the phone it is named after`() {
+        val build = "OnePlus/OnePlus8Pro_EEA/OnePlus8Pro:11/RP1A.201005.001/2106301932:user/release-keys"
+        assertTrue(Emulator.matches(build, "qcom", "OnePlus8Pro"))
+        assertFalse(Emulator.matches(build, "qcom", "IN2023"))
+    }
 }

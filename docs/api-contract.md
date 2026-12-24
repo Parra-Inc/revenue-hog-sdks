@@ -127,7 +127,9 @@ attested user. Both cases still return `200`. Unattested feedback is held:
 it is stored, but it stays out of the inbox and sends no notifications
 unless the app's owner has chosen to accept it. The SDKs say why a request
 is unattested in an `X-RevenueHog-Unattested` header (`pending`,
-`unsupported`, `simulator` or `enroll-failed`).
+`unsupported`, `simulator` or `enroll-failed`). The server reads `simulator`
+like an `environment` of `Sandbox`: a test user, who stays out of user counts,
+experiment results and survey charts.
 
 **SDK header.** Every request from 0.8.0 on, attestation included, carries
 `X-RevenueHog-SDK: <name>/<version>`, where the name is `swift`, `android`
@@ -145,7 +147,7 @@ out when unknown:
 | `appLanguage` | The app's UI language: iOS `preferredLocalizations.first` (`en`, `pt-BR`), Android a BCP 47 tag (`de-DE`) |
 | `pushPermission` | `authorized`, `denied`, `notDetermined`, `provisional` or `ephemeral`. Android sends only the first two |
 | `deviceClass` | `phone`, `tablet`, `mac`, `vision`, `tv`, `watch`, `foldable` or `desktop` |
-| `installSource` | iOS `app_store`, `testflight` or `xcode`. Android the installer package (`com.android.vending`) or `sideload` |
+| `installSource` | iOS `app_store`, `testflight` or `xcode`, of which the last two make a test user. Android the installer package (`com.android.vending`) or `sideload` |
 
 **Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
 transaction in `jws`. When Apple's signature verifies, the purchase link is

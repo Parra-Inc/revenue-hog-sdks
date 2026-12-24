@@ -228,7 +228,11 @@ internal object PlatformIntegrityService {
     }
 }
 
-/** Cheap emulator detection from `android.os.Build` values. */
+/**
+ * Cheap detection from `android.os.Build` values. An emulator, or the machine
+ * Google Play opens every upload on: that one calls itself "OnePlus8Pro", while
+ * the real phone reports IN2020, IN2021, IN2023 or IN2025.
+ */
 internal object Emulator {
     fun matches(fingerprint: String?, hardware: String?, model: String?): Boolean {
         val print = fingerprint.orEmpty().lowercase()
@@ -240,6 +244,7 @@ internal object Emulator {
             board.contains("ranchu") ||
             name.contains("sdk_gphone") ||
             name.contains("emulator") ||
-            name.contains("android sdk built for")
+            name.contains("android sdk built for") ||
+            name == "oneplus8pro"
     }
 }

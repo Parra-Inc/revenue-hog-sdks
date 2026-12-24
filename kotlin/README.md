@@ -101,7 +101,7 @@ data **unverified**:
 | Reason | When |
 |---|---|
 | `pending` | Enrollment had not finished when the request went out. |
-| `simulator` | The app is running on an emulator, which never passes device integrity. Play Integrity is not called. |
+| `simulator` | The app is running on an emulator, which never passes device integrity, or on the machine Google Play opens every upload on. Play Integrity is not called, and the dashboard counts a test user. |
 | `unsupported` | The device has no Play Store or an outdated one, the Play Integrity library was left out of the build, or the server has no Play Integrity set up. |
 | `enroll-failed` | Enrollment was tried and failed. The SDK tries again on the next launch, or after 24 hours when the server does not know the app yet or the build or device did not pass verification. |
 

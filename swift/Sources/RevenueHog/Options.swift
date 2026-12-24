@@ -48,13 +48,40 @@ public struct Options: Sendable {
     /// environment. `REVENUEHOG_DISABLED=1` turns the SDK off for any launch.
     public var enableInTests: Bool
 
+    /// When `true` (default) the SDK records a short list of events by itself
+    /// on iPhone and iPad: what became of the rating prompt, how often and how
+    /// long people use the app, answers to permission questions, purchases
+    /// that were started and given up, shares and screenshots. The README
+    /// lists them all. `false` switches all of them off, and
+    /// `RevenueHog.setAutomaticEventsEnabled(true)` does not bring them back.
+    ///
+    /// An app for children, or one that needs consent for analytics, has to
+    /// switch them off here, or call
+    /// `RevenueHog.setAutomaticEventsEnabled(false)` before `configure()` and
+    /// switch them on once the person agrees.
+    public var enableAutomaticEvents: Bool
+
+    /// Which groups of automatic events are recorded, `AutomaticEvent.standard`
+    /// by default.
+    public var automaticEvents: Set<AutomaticEvent>
+
+    /// When `true` (default) the SDK wraps three public methods, because no
+    /// notification reports what they do: asking for a rating, opening a link,
+    /// and the share sheet coming up. `false` leaves them alone. Then a rating
+    /// prompt that did not appear, links to the "write a review" and
+    /// subscriptions pages, and sharing are not recorded.
+    public var enableMethodWrapping: Bool
+
     public init(
         baseURL: URL = URL(string: "https://revenuehog.dev")!,
         enableAutoAttribution: Bool = true,
         logLevel: LogLevel = .warn,
         enableChurnSurveyAutoTrigger: Bool = true,
         enableAdServicesAttribution: Bool = true,
-        enableInTests: Bool = false
+        enableInTests: Bool = false,
+        enableAutomaticEvents: Bool = true,
+        automaticEvents: Set<AutomaticEvent> = AutomaticEvent.standard,
+        enableMethodWrapping: Bool = true
     ) {
         self.baseURL = baseURL
         self.enableAutoAttribution = enableAutoAttribution
@@ -62,6 +89,9 @@ public struct Options: Sendable {
         self.enableChurnSurveyAutoTrigger = enableChurnSurveyAutoTrigger
         self.enableAdServicesAttribution = enableAdServicesAttribution
         self.enableInTests = enableInTests
+        self.enableAutomaticEvents = enableAutomaticEvents
+        self.automaticEvents = automaticEvents
+        self.enableMethodWrapping = enableMethodWrapping
     }
 }
 

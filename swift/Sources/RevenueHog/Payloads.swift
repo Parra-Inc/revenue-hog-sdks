@@ -173,9 +173,10 @@ struct AttestResponse: Decodable {
 }
 
 /// A request that couldn't be delivered yet, persisted to disk and
-/// replayed by `HogClient.flush()`. Identify and attribute are idempotent,
-/// so their replays are safe; an event batch or feedback replayed after its
-/// response was lost is stored twice, since the server keeps no id for them.
+/// replayed by `HogClient.flush()`. Identify and attribute are idempotent, and
+/// the server ignores an event whose id it knows, so their replays are safe.
+/// Feedback replayed after its response was lost is stored twice, since the
+/// server keeps no id for it.
 struct PendingRequest: Codable, Equatable {
     var path: String
     var body: Data

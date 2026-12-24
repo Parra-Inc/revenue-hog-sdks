@@ -32,8 +32,47 @@ enum DayRollover {
     }
 }
 
-/// The one app lifecycle signal the SDK listens for.
+/// The app lifecycle signals the SDK listens for.
 enum Lifecycle {
+    /// Registers for the signals and passes them on to `client`. The caller
+    /// keeps what is returned and unregisters it.
+    static func observe(for client: HogClient) -> [NSObjectProtocol] {
+        var observers: [NSObjectProtocol] = []
+        // No queue: a signal arrives where the system posts it, on the main
+        // thread, and before the app can be suspended.
+        func on(_ name: Notification.Name?, _ work: @escaping @Sendable () -> Void) {
+            guard let name else { return }
+            observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in work() })
+        }
+        on(didBecomeActive) {
+            let at = Date()
+            client.mailbox.post { await client.cameToForeground(at: at) }
+            // An app left in the background overnight never relaunches, so the
+            // launch ping alone would miss the next day. The once-per-UTC-day
+            // guard makes every other activation a no-op.
+            Task { await client.sendDailyOpen() }
+        }
+        #if canImport(UIKit) && !os(watchOS)
+        on(UIApplication.willEnterForegroundNotification) {
+            let at = Date()
+            client.mailbox.post { await client.cameToForeground(at: at) }
+        }
+        on(UIApplication.didEnterBackgroundNotification) {
+            let at = Date()
+            let time = BackgroundTime()
+            client.mailbox.post {
+                await client.wentToBackground(at: at)
+                // Not in the mailbox, which must not wait for the network.
+                Task {
+                    await client.flushAll()
+                    time.end()
+                }
+            }
+        }
+        #endif
+        return observers
+    }
+
     /// Posted each time the app becomes active: at launch and on every
     /// return from the background. Nil on platforms without one.
     static var didBecomeActive: Notification.Name? {
@@ -68,3 +107,34 @@ enum Lifecycle {
         #endif
     }
 }
+
+#if canImport(UIKit) && !os(watchOS)
+/// Time from the system to finish sending after the app went to the
+/// background. Without it the app is suspended within moments, and what was
+/// recorded last waits for the next launch.
+final class BackgroundTime: @unchecked Sendable {
+    private let application: UIApplication
+    private let lock = NSLock()
+    private var task = UIBackgroundTaskIdentifier.invalid
+
+    /// Asks for it. On the main thread, before the signal that the app is in
+    /// the background has been answered.
+    init() {
+        application = UIApplication.shared
+        let task = application.beginBackgroundTask(withName: "RevenueHog") { [weak self] in self?.end() }
+        lock.lock()
+        self.task = task
+        lock.unlock()
+    }
+
+    /// Gives the time back, from any thread. The system kills an app that
+    /// keeps it too long.
+    func end() {
+        lock.lock()
+        let task = self.task
+        self.task = .invalid
+        lock.unlock()
+        if task != .invalid { application.endBackgroundTask(task) }
+    }
+}
+#endif

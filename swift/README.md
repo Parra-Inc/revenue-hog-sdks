@@ -14,6 +14,9 @@ Apple cannot tell a server:
 - paywall products you change or A/B test from the dashboard, without an
   app update
 - a churn survey, funnel events, in-app feedback and Apple Ads attribution
+- what became of your rating prompt, purchases that were given up, answers to
+  permission questions and time in the app, most of it
+  [without any code](#automatic-events)
 
 It takes one line at launch. See
 [With and without the SDK](#with-and-without-the-sdk) for the full split,
@@ -115,6 +118,11 @@ Apple's sandbox automatically, so `production` is always the right value.
 | `RevenueHog.track(_:properties:)` | Records a funnel milestone (snake_case name, flat `[String: PropertyValue]` properties). Buffered across launches, sent in batches of up to 50. |
 | `await RevenueHog.sendFeedback(kind:message:rating:data:metadata:)` | Sends in-app feedback (`.bug`, `.idea`, `.question`, `.praise`) with device context. Returns `.sent(id:)`, `.queued` (offline or rate limited, delivered later) or `.rejected(reason:)` (invalid input, refused by the server, or could not be saved). Never throws. |
 | `await RevenueHog.flush()` | Sends buffered events and retries the offline queue now. |
+| `RevenueHog.setAutomaticEventsEnabled(_:)` | Switches [automatic events](#automatic-events) on or off at run time, for example after a consent question. Remembered across launches. Works before `configure()`. |
+| `try await RevenueHog.purchase(_:options:)` | Buys a StoreKit 2 product in place of `product.purchase()`, and records when the purchase was cancelled or failed. Also takes a closure for any other way to buy. |
+| `try await RevenueHog.restorePurchases()` | In place of `AppStore.sync()`. Records whether it worked. |
+| `RevenueHog.purchaseStarted(_:)`, `purchaseCancelled(_:)`, `purchaseFailed(_:error:)`, `restoreFinished(ok:)` | The same by hand, for purchases that another SDK makes. |
+| `RevenueHog.manageSubscriptionOpened()` | Call it before you show Apple's sheet for managing subscriptions. |
 | `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous ID. Device enrollment and the install ID survive. Queued requests and unsent events still deliver under the user they were recorded for. |
 | `await RevenueHog.installId` | This install's ID (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`. |
 | `await RevenueHog.appAccountToken` | The same ID as a `UUID`, for StoreKit's `appAccountToken` purchase option. |
@@ -131,12 +139,16 @@ RevenueHog.configure(options: Options(
     logLevel: .debug,                                       // default .warn
     enableChurnSurveyAutoTrigger: true,                     // default
     enableAdServicesAttribution: true,                      // default
-    enableInTests: false                                    // default
+    enableInTests: false,                                   // default
+    enableAutomaticEvents: true,                            // default
+    automaticEvents: AutomaticEvent.standard,               // default, all groups
+    enableMethodWrapping: true                              // default
 ))
 ```
 
 `logLevel` is `.debug`, `.info`, `.warn`, `.error` or `.silent`. The SDK
-prints with a `[revenuehog]` prefix.
+prints with a `[revenuehog]` prefix. The last three options are explained
+under [Automatic events](#automatic-events).
 
 ### Tests and previews
 
@@ -155,6 +167,7 @@ While it is off, `configure()` prints one line
 events and no App Attest enrollment. Every call is a no-op,
 `paywall(for:fallback:)` returns your fallback list, `installId` and
 `appAccountToken` are `nil`, and `sendFeedback` returns `.rejected`.
+`purchase` and `restorePurchases` still buy and restore.
 
 To exercise the integration from a test, turn it back on:
 
@@ -218,9 +231,10 @@ JSON are left off the event. The name `onboarding_step` is reserved for the
 onboarding funnel and takes `step`, `index` and an optional `value`.
 
 A batch goes out when 20 events are waiting, about 10 seconds after the
-first one, on `flush()`, on `identify`, and on the next launch. The SDK
-holds up to 1,000 unsent events and drops the oldest beyond that. Offline
-batches wait in the offline queue.
+first one, when the app goes to the background (iOS and tvOS), on `flush()`,
+on `identify`, and on the next launch. The SDK holds up to 1,000 unsent
+events and drops the oldest beyond that. Offline batches wait in the offline
+queue.
 
 Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
 `metadata` (your own keys win). `message` is required (max 5000
@@ -235,6 +249,130 @@ later launches until it is delivered, to
 and environment (`production`, `sandbox` or `debug`). The server resolves
 the campaign with Apple later. The token carries no user identifier and
 needs no ATT prompt. Turn it off with `enableAdServicesAttribution: false`.
+
+## Automatic events
+
+On iPhone and iPad the SDK records a short list of things by itself:
+
+| Group | What is recorded |
+|---|---|
+| `.reviewPrompt` | The rating prompt appeared, it was closed after so many seconds, or your app asked and it did not appear. Your app opened its "write a review" page. |
+| `.sessions` | How often and how long people use the app, as totals per day |
+| `.permissions` | The answer to a permission question (notifications, tracking, camera, microphone, photos, location, contacts, calendar), and a change of mind in Settings later |
+| `.purchases` | A purchase was started, cancelled or failed, with the product ID and one of a few reasons. A restore worked or did not. |
+| `.manageSubscription` | Someone opened the page to manage their subscriptions |
+| `.sharing` | The share sheet was used or closed, and whether it was Messages, Mail, AirDrop, Copy or saving a picture. Any other app is only "other". |
+| `.screenshots` | Someone took a screenshot |
+
+It never reads content: not what is shared, and not what is on a screenshot. A
+link your app opens is only compared with the App Store's own pages, and is
+neither kept nor sent. A purchase that went through is not in the list,
+because RevenueHog hears of it from the App Store. At most 50 events of one
+name are recorded per install and day. Nothing is recorded on a Mac, Apple TV,
+Apple Watch or Apple Vision Pro, or in app extensions.
+
+The names start with `rh_`, and they do not count toward the 32 names your
+app has for `track`. The [contract](../docs/automatic-events.md) lists every
+event with its properties.
+
+### Switches
+
+```swift
+Options(enableAutomaticEvents: false)                  // nothing automatic
+Options(automaticEvents: [.reviewPrompt, .sessions])   // only these groups
+Options(enableMethodWrapping: false)                   // leaves system methods alone
+RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembered
+```
+
+- **Method wrapping.** No notification tells that an app asked for a rating,
+  opened a link or showed the share sheet, so the SDK wraps these three
+  public methods. The original always runs first, with the same arguments.
+  With `enableMethodWrapping: false` it leaves them alone. Then a prompt that
+  did not appear, links to the review and subscriptions pages, and sharing
+  are not recorded.
+- **At run time.** `setAutomaticEventsEnabled(false)` is remembered across
+  launches and throws away what was not sent yet. `true` does not bring back
+  what your options leave out.
+- **From the server.** RevenueHog can switch an event off for one app or one
+  SDK version, without an update of your app.
+
+**Apps for children, and apps that ask for consent.** An app for children, or
+one that needs consent for analytics, has to switch automatic events off, or
+start with them off and switch them on once the person agrees:
+
+```swift
+RevenueHog.setAutomaticEventsEnabled(hasAgreed)  // before configure()
+RevenueHog.configure()
+
+// When the person agrees, or changes their mind:
+RevenueHog.setAutomaticEventsEnabled(true)
+```
+
+This switch is only for automatic events. `track`, the daily open ping and
+purchase attribution go on without it.
+
+### Purchases
+
+StoreKit 2 tells only the caller that a purchase was cancelled or failed, so
+this one takes a line of your code:
+
+```swift
+let result = try await RevenueHog.purchase(product)  // in place of product.purchase()
+
+// Any other way to buy:
+let result = try await RevenueHog.purchase(product) {
+    try await product.purchase(confirmIn: scene)
+}
+
+try await RevenueHog.restorePurchases()              // in place of AppStore.sync()
+```
+
+They return what StoreKit returns, throw what StoreKit throws, and buy and
+restore even when the SDK is off. When another SDK makes the purchase, report
+it yourself:
+
+```swift
+RevenueHog.purchaseStarted("pro_yearly")
+RevenueHog.purchaseCancelled()         // the product of the last start
+RevenueHog.purchaseFailed(error: error)
+RevenueHog.restoreFinished(ok: true)
+```
+
+- **StoreKit 1** purchases need no line, as long as your app observes the
+  payment queue. The SDK only reads the queue and never joins it, so it
+  cannot take a purchase away from your app. Two things it does not see: a
+  purchase that fails before the App Store's sheet comes up, and a restore,
+  which you can report with `restoreFinished(ok:)`.
+- **Apple's store views** (`SubscriptionStoreView`, `ProductView`): add
+  `.onInAppPurchaseStart { RevenueHog.purchaseStarted($0.id) }`. Report a
+  cancelled purchase only if your app has an `onInAppPurchaseCompletion`
+  already. Do not add one for this: with it, StoreKit no longer sends the
+  purchase through `Transaction.updates`.
+- **Apple's sheet for managing subscriptions** takes a line too. Links to the
+  subscriptions page do not.
+
+```swift
+RevenueHog.manageSubscriptionOpened()
+try? await AppStore.showManageSubscriptions(in: scene)
+```
+
+### What you can know about the rating prompt
+
+iOS decides whether the prompt appears. The SDK records that it appeared and
+how many seconds it was up. When your app asks and nothing appears within 10
+seconds, it records that too.
+
+Nobody can know the stars, or whether the person sent them. Apple does not
+tell any app, and the SDK does not guess: a prompt that was up for a long time
+is no proof of a rating.
+
+### Sessions
+
+A session starts when the app comes to the foreground and ends when it goes to
+the background. Coming back within 30 seconds continues the same one, and an
+alert or a purchase sheet does not end it. Sessions are not sent one by one:
+the SDK keeps totals per user and UTC day, and sends them when the app goes to
+the background and along with events.
 
 ## Paywall products from the dashboard
 
@@ -309,6 +447,7 @@ subscription" button, call it first:
 Button("Manage subscription") {
     Task {
         await RevenueHog.presentChurnSurvey(productId: "pro.monthly")
+        RevenueHog.manageSubscriptionOpened()
         try? await AppStore.showManageSubscriptions(in: scene)
     }
 }
@@ -351,6 +490,7 @@ next UTC day.
 | Change or A/B test paywall products without a release | Yes |
 | Churn survey when a subscriber turns off auto-renew | Yes |
 | Funnel events and in-app feedback | Yes |
+| Rating prompts, purchases that were given up, permission answers and time in the app | Yes |
 | Apple Ads campaign for each install | Yes |
 | Users who never pay counted as customers | Yes |
 
@@ -359,8 +499,9 @@ next UTC day.
 - **Never throws into your app.** Every runtime failure is caught and
   logged. A call made before `configure` logs a warning and does
   nothing: `paywall` returns your fallback, `sendFeedback` returns
-  `.rejected` and `presentChurnSurvey` returns `.notShown`. The one
-  deliberate stop is the DEBUG assertion for a missing App Attest
+  `.rejected` and `presentChurnSurvey` returns `.notShown`. `purchase` and
+  `restorePurchases` always do their work, and pass on what StoreKit throws.
+  The one deliberate stop is the DEBUG assertion for a missing App Attest
   capability.
 - **Offline-safe.** Identify, attribute, events, feedback, survey answers
   and the Apple Ads token retry on a network error, `429` or `5xx` with
@@ -378,9 +519,9 @@ next UTC day.
   launch still delivers data. A paywall fetch does not wait.
 - **Idempotent where it can be.** Identify and attribute dedupe server-side,
   and the SDK skips transactions it already reported for the current user.
-  Events are best effort: the server keeps no event ID, so a batch whose
-  response was lost is stored twice. Feedback whose response was lost is
-  stored twice too.
+  Every event carries an ID, so a batch that is sent again because its
+  response was lost is stored once. Feedback whose response was lost is
+  stored twice.
 - **Purchases follow the user.** When `identify` changes the user, the SDK
   reports that user's purchases again under the new ID. A queued
   attribution goes out under the user its transaction was last reported
@@ -388,7 +529,8 @@ next UTC day.
 - **Private.** No IDFA, no fingerprinting. What goes out: your user ID (or
   an anonymous UUID); bundle ID, OS version, device model, locale and app
   version; attributes you pass; the events, feedback and churn-survey
-  answers your app sends; purchase and product IDs, with the Apple-signed
+  answers your app sends; the [automatic events](#automatic-events) and
+  session totals; purchase and product IDs, with the Apple-signed
   transaction JWS and StoreKit's environment; the App Attest enrollment and
   the device token it earns; a per-install ID (a Keychain UUID that
   survives reinstalls) with each paywall request and the Apple Ads token;
@@ -406,8 +548,9 @@ your own manifest. It declares:
   the SDK needs no App Tracking Transparency prompt.
 - **Collected data**, all linked to the user and none used for tracking:
   purchase history, device ID (the install ID and anonymous user ID), user
-  ID, product interaction (events, opens, paywall impressions), customer
-  support (feedback), other user content (churn survey answers),
+  ID, product interaction (events, automatic events, session totals, opens,
+  paywall impressions), customer support (feedback), other user content
+  (churn survey answers),
   advertising data (the Apple Ads token) and other data types (the device
   and app context on the daily open: OS version, device model and class,
   locale, time zone, App Store country, app version and build, UI language,
@@ -416,7 +559,9 @@ your own manifest. It declares:
 
 The manifest lists everything the SDK can collect. Some of it only goes out
 when you use the matching feature: `identify`, `track`, `sendFeedback`, the
-churn survey, or Apple Ads attribution. Your answers to the App Privacy
+churn survey, or Apple Ads attribution. Automatic events go out unless you
+switch them off. In App Store Connect they are Product Interaction: linked to
+the user, for analytics, not used for tracking. Your answers to the App Privacy
 questions in App Store Connect are still yours to give, and should cover
 the features your app uses, plus anything you pass in `setAttributes` or
 event properties.
@@ -447,6 +592,7 @@ swift test   # at the repo root, where Package.swift lives
 ```
 
 Queue persistence, payload encoding, retry/backoff, identity aliasing, the
-App Attest enrollment state machine, and the entitlement self-check are
-covered against mocked transport and attest-service seams. No network, no
+App Attest enrollment state machine, automatic events, session totals, and
+the entitlement self-check are covered against mocked transport,
+attest-service and system seams. No network, no
 device, no Keychain needed.

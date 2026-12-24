@@ -21,7 +21,7 @@ public enum RevenueHog {
     private static let lock = NSLock()
     private static var client: HogClient?
     private static var listener: Task<Void, Never>?
-    private static var foregroundObserver: NSObjectProtocol?
+    private static var observers: [NSObjectProtocol] = []
     private static var rolloverTask: Task<Void, Never>?
     /// Set when `configure()` found a test or a preview and stayed off.
     private static var offReason: AutomatedRun?
@@ -40,23 +40,25 @@ public enum RevenueHog {
         lock.lock()
         defer { lock.unlock() }
         listener?.cancel()
+        listener = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        rolloverTask?.cancel()
+        rolloverTask = nil
+        let previous = client
         let log = Logger(level: options.logLevel)
         if let reason = AutomatedRun.detect(signals, enableInTests: options.enableInTests) {
-            listener = nil
-            if let observer = foregroundObserver {
-                NotificationCenter.default.removeObserver(observer)
-            }
-            foregroundObserver = nil
-            rolloverTask?.cancel()
-            rolloverTask = nil
             client = nil
             offReason = reason
+            Task { await previous?.retire() }
             log.warn(reason.message)
             return
         }
         offReason = nil
         let client = HogClient(options: options)
         self.client = client
+        client.mailbox.post { await client.startAutomaticEvents(replacing: previous) }
+        observers = Lifecycle.observe(for: client)
         Task.detached(priority: .utility) { EntitlementCheck.run(log: log) }
         Task {
             await client.start()
@@ -69,22 +71,10 @@ public enum RevenueHog {
             listener = TransactionObserver.start(client: client)
         }
         #endif
-        // An app left in the background overnight never relaunches, so the
-        // launch ping alone would miss the next day. The once-per-UTC-day
-        // guard makes every other activation a no-op.
-        if let observer = foregroundObserver {
-            NotificationCenter.default.removeObserver(observer)
-        }
-        foregroundObserver = Lifecycle.didBecomeActive.map { name in
-            NotificationCenter.default.addObserver(forName: name, object: nil, queue: nil) { _ in
-                Task { await client.sendDailyOpen() }
-            }
-        }
         // A session that runs across UTC midnight never becomes active
         // again, so the new day gets its ping from a timer, and only while
         // the app is in the foreground. The sleep does not advance while the
         // device is asleep; it then fires late and the day guard decides.
-        rolloverTask?.cancel()
         rolloverTask = Task {
             while !Task.isCancelled {
                 let wait = DayRollover.delay(from: Date())
@@ -136,8 +126,9 @@ public enum RevenueHog {
     /// may not start with `rh_`; invalid names are dropped with a warning.
     /// Properties are a small flat map (2 KB of JSON at most). Events are
     /// buffered on disk and sent in batches of up to 50: when 20 are
-    /// waiting, about 10 seconds after the first one, on `flush()`, and on
-    /// the next launch. Offline batches wait in the persistent queue.
+    /// waiting, about 10 seconds after the first one, when the app goes to
+    /// the background, on `flush()`, and on the next launch. Offline batches
+    /// wait in the persistent queue.
     ///
     /// The reserved name `onboarding_step` with `["step": "welcome",
     /// "index": 0]` feeds the dashboard's onboarding funnel.
@@ -167,9 +158,29 @@ public enum RevenueHog {
         )
     }
 
-    /// Sends buffered events and retries everything in the offline queue now
-    /// (for example when connectivity returns or the app moves to the
-    /// background). Never throws.
+    /// Switches the automatic events on or off while the app runs, for example
+    /// when someone agrees to analytics or changes their mind. The choice is
+    /// remembered across launches until this is called again, and it can be
+    /// made before `configure()`.
+    ///
+    /// `false` also throws away what was recorded and not sent yet. `true`
+    /// does not switch on what `Options` leaves off. Everything else, like
+    /// `track` and purchase attribution, goes on as before.
+    public static func setAutomaticEventsEnabled(_ enabled: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard offReason == nil else { return }
+        // Written here and not on the client, so the choice holds even when
+        // the app is killed in the next moment.
+        let storage = client?.storage ?? Storage(store: DefaultsStore(), secure: KeychainStore())
+        storage.automaticEventsEnabled = enabled
+        guard let client else { return }
+        client.mailbox.post { await client.switchAutomaticEvents(on: enabled) }
+    }
+
+    /// Sends buffered events and retries everything in the offline queue now,
+    /// for example when connectivity returns. The SDK does this itself when
+    /// the app goes to the background. Never throws.
     public static func flush() async {
         let client = currentClient()
         guard let client else {
@@ -298,6 +309,13 @@ public enum RevenueHog {
         return client
     }
 
+    /// The client, after a warning when `configure()` was never called.
+    static func clientOrWarning() -> HogClient? {
+        let client = currentClient()
+        if client == nil { warnNoClient() }
+        return client
+    }
+
     /// Why there is no client. Warns only when `configure()` was never
     /// called: a launch that is off on purpose stays quiet after its one line.
     @discardableResult
@@ -318,11 +336,14 @@ public enum RevenueHog {
     }
 
     private static func withClient(_ work: @escaping @Sendable (HogClient) async -> Void) {
-        let client = currentClient()
-        guard let client else {
-            warnNoClient()
-            return
-        }
+        guard let client = clientOrWarning() else { return }
         Task { await work(client) }
+    }
+
+    /// Like `withClient`, but in the order of the calls and of what happens to
+    /// the app. Only for work that does not wait for the network.
+    static func inOrder(_ work: @escaping @Sendable (HogClient) async -> Void) {
+        guard let client = clientOrWarning() else { return }
+        client.mailbox.post { await work(client) }
     }
 }

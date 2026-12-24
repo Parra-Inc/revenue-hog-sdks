@@ -65,20 +65,35 @@ public enum FeedbackResult: Sendable, Equatable {
     case rejected(reason: String)
 }
 
-/// One `track` call, buffered on disk until it goes out in a batch.
+/// One `track` call or automatic event, buffered on disk until it goes out in
+/// a batch.
 struct BufferedEvent: Codable, Equatable {
     var name: String
     var properties: [String: PropertyValue]?
     /// Client timestamp, epoch milliseconds.
     var at: Int64
     var appUserId: String
+    /// Lets the server ignore an event it already has, so a batch can be sent
+    /// again when its answer was lost. Missing only on events that were
+    /// buffered by a version before 0.11.0.
+    var id: String? = BufferedEvent.newId()
+
+    /// Recorded by the SDK itself. `track` refuses the prefix.
+    var isAutomatic: Bool { name.hasPrefix("rh_") }
+
+    static func newId() -> String { UUID().uuidString.lowercased() }
 }
 
-/// Body for `POST /api/sdk/v1/events` (max 50 events).
-struct EventBatchPayload: Encodable {
+/// Body for `POST /api/sdk/v1/events` (max 50 events). `events` may be empty
+/// when there are sessions.
+struct EventBatchPayload: Codable {
     var bundleId: String
     var platform: String
+    /// StoreKit's environment, like on the open ping. The server leaves
+    /// TestFlight and debug builds out of the numbers.
+    var environment: String?
     var events: [BufferedEvent]
+    var sessions: [SessionTotals]?
 }
 
 /// Body for `POST /api/sdk/v1/properties`. A nil value encodes as JSON
@@ -194,43 +209,134 @@ extension HogClient {
             log.warn("track(\(name)): properties over \(EventRules.maxPropertiesBytes) bytes, sent without them")
             props = nil
         }
-        var buffer = storage.eventBuffer
-        buffer.append(BufferedEvent(
+        let isFull = buffer(BufferedEvent(
             name: name,
             properties: props?.isEmpty == true ? nil : props,
             at: Int64(now().timeIntervalSince1970 * 1000),
             appUserId: appUserId
         ))
-        if buffer.count > EventRules.maxBuffered {
-            buffer.removeFirst(buffer.count - EventRules.maxBuffered)
+        if isFull { await flushEvents() }
+    }
+
+    /// Adds an event to the buffer and makes sure a batch goes out soon.
+    /// Returns whether there are enough for one right now, which the caller
+    /// then sends.
+    func buffer(_ event: BufferedEvent) -> Bool {
+        let count = storage.inOneStep {
+            var buffer = storage.eventBuffer
+            buffer.append(event)
+            if buffer.count > EventRules.maxBuffered {
+                buffer.removeFirst(buffer.count - EventRules.maxBuffered)
+            }
+            storage.eventBuffer = buffer
+            return buffer.count
         }
-        storage.eventBuffer = buffer
-        if buffer.count >= EventRules.batchThreshold {
-            await flushEvents()
-        } else {
-            scheduleEventFlush()
+        // The ones on their way are still in the buffer.
+        if count - eventsInFlight >= EventRules.batchThreshold { return true }
+        scheduleEventFlush()
+        return false
+    }
+
+    /// What a flush does with the session totals the server does not have yet.
+    enum Totals {
+        case leftOut
+        /// They go along with the first batch, if there is one.
+        case withEvents
+        /// They go also when there is no event to go with.
+        case alsoAlone
+    }
+
+    /// Sends the buffer in batches of at most 50, and the session totals.
+    ///
+    /// One flush at a time. A second one waits for the first and then sends
+    /// what is left, so when this returns, everything that was recorded before
+    /// the call has reached the server or the request queue.
+    func flushEvents(_ totals: Totals = .withEvents) async {
+        eventFlushTask?.cancel()
+        eventFlushTask = nil
+        while let running = eventDrainTask {
+            await running.value
+            if eventDrainTask == running { eventDrainTask = nil }
+        }
+        let task = Task { await sendBuffer(totals) }
+        eventDrainTask = task
+        await task.value
+        if eventDrainTask == task { eventDrainTask = nil }
+    }
+
+    /// An event stays in the buffer until the server has it or it was handed to
+    /// the request queue. The app may be killed at any moment while it goes to
+    /// the background, and an event that arrives twice is counted once.
+    private func sendBuffer(_ totals: Totals) async {
+        prepareAutomaticEvents()
+        loginWaits = await !sendQueuedLogin()
+        var sessions = totals == .leftOut || loginWaits ? [] : waitingSessions()
+        // Counted once, before the first batch. What is recorded meanwhile
+        // brings a flush of its own, and a buffer that never gets shorter,
+        // because the storage is broken, must not be sent over and over.
+        let waiting = min(storage.eventBuffer.count, EventRules.maxBuffered)
+        for _ in stride(from: 0, to: max(waiting, 1), by: EventRules.maxBatch) {
+            let batch = nextBatch()
+            guard !batch.isEmpty || (totals == .alsoAlone && !sessions.isEmpty) else { return }
+            eventsInFlight = batch.count
+            defer { eventsInFlight = 0 }
+            // Like the open ping, a batch waits a moment for StoreKit.
+            await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
+            if let body = try? Payloads.encoder.encode(batchPayload(batch, sessions)),
+               await deliver(path: Self.eventsPath, body: body, attempts: 3) {
+                acceptSessions(sessions)
+            } else if let left = stillBuffered(batch), let body = try? Payloads.encoder.encode(batchPayload(left)) {
+                // Never with the sessions: they are totals, and newer ones go
+                // out next time.
+                enqueue(Self.eventsPath, body)
+            }
+            sessions = []
+            let ids = Set(batch.map(\.id))
+            storage.inOneStep { storage.eventBuffer = storage.eventBuffer.filter { !ids.contains($0.id) } }
         }
     }
 
-    /// Moves the buffer into batches of at most 50 and sends each one. A
-    /// batch that cannot be delivered lands in the persistent request queue.
-    func flushEvents() async {
-        eventFlushTask?.cancel()
-        eventFlushTask = nil
-        while true {
-            let buffer = storage.eventBuffer
-            guard !buffer.isEmpty else { return }
-            let batch = Array(buffer.prefix(EventRules.maxBatch))
-            storage.eventBuffer = Array(buffer.dropFirst(batch.count))
-            let payload = EventBatchPayload(
-                bundleId: device.bundleId, platform: device.platform, events: batch
-            )
-            guard let body = try? Payloads.encoder.encode(payload) else { continue }
-            if await deliver(path: Self.eventsPath, body: body, attempts: 3) {
-                continue
+    /// Sends a login that could not be sent when it happened. What came after
+    /// it names the new user already, and the server renames the anonymous one
+    /// only as long as it has not heard of the new one. Returns whether none is
+    /// left.
+    private func sendQueuedLogin() async -> Bool {
+        let isWaiting = { self.queue.load().contains { $0.path == Self.identifyPath } }
+        guard isWaiting() else { return true }
+        await flush()
+        return !isWaiting()
+    }
+
+    private func batchPayload(_ events: [BufferedEvent], _ sessions: [SessionTotals] = []) -> EventBatchPayload {
+        EventBatchPayload(
+            bundleId: device.bundleId,
+            platform: device.platform,
+            environment: storeEnvironment,
+            events: events,
+            sessions: sessions.isEmpty ? nil : sessions
+        )
+    }
+
+    /// The oldest events in the buffer. Ones from before 0.11.0 get their id
+    /// now, on disk too, so they keep it when they are sent again.
+    private func nextBatch() -> [BufferedEvent] {
+        storage.inOneStep {
+            var buffer = storage.eventBuffer
+            if buffer.contains(where: { $0.id == nil }) {
+                for index in buffer.indices where buffer[index].id == nil { buffer[index].id = BufferedEvent.newId() }
+                storage.eventBuffer = buffer
             }
-            enqueue(Self.eventsPath, body)
+            return Array(buffer.prefix(EventRules.maxBatch))
         }
+    }
+
+    /// The part of a batch that was not taken back while it was on its way,
+    /// for example because automatic events were switched off. Nil when
+    /// nothing is left.
+    private func stillBuffered(_ batch: [BufferedEvent]) -> [BufferedEvent]? {
+        let ids = Set(storage.eventBuffer.map(\.id))
+        let left = batch.filter { ids.contains($0.id) }
+        return left.isEmpty ? nil : left
     }
 
     static let eventsPath = "/api/sdk/v1/events"

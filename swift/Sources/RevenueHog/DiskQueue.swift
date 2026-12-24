@@ -58,6 +58,14 @@ struct DiskQueue {
         return save(items)
     }
 
+    /// Changes requests where they are in the queue, or drops the ones
+    /// `change` returns nil for.
+    func rewrite(_ change: (PendingRequest) -> PendingRequest?) {
+        let items = load()
+        let kept = items.compactMap(change)
+        if kept != items { save(kept) }
+    }
+
     func clear() {
         try? FileManager.default.removeItem(at: fileURL)
     }

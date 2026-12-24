@@ -1,0 +1,231 @@
+import Foundation
+#if canImport(StoreKit)
+import StoreKit
+#endif
+
+/// What the client remembers about purchases while it runs.
+struct PurchaseMemory {
+    /// Who told about a purchase: the payment queue of StoreKit 1, or a call
+    /// in the app.
+    enum Source { case paymentQueue, app }
+
+    /// A purchase that takes longer has been given up.
+    static let startCounts: TimeInterval = 30 * 60
+    /// How far apart the two sources can be about the same purchase. The queue
+    /// is read when the sheet comes up, seconds after the app's own call when
+    /// the network is slow.
+    static let sameNews: TimeInterval = 30
+
+    private struct News {
+        var name: String
+        var product: String?
+        var source: Source
+        var at: Date
+    }
+
+    private var started: (product: String, at: Date)?
+    private var news: [News] = []
+
+    mutating func noteStart(of product: String?, at: Date) {
+        started = product.map { ($0, at) }
+    }
+
+    /// The product of the last start, for a call that names none.
+    func lastProduct(at: Date) -> String? {
+        // Either way around, because the clock may have been set back.
+        guard let started, abs(at.timeIntervalSince(started.at)) <= Self.startCounts else { return nil }
+        return started.product
+    }
+
+    /// Whether the other source has already told this. An app that reports a
+    /// StoreKit 1 purchase itself would otherwise count it twice. Each piece
+    /// of news answers for one echo.
+    mutating func isEcho(_ name: String, product: String?, from source: Source, at: Date) -> Bool {
+        news.removeAll { abs(at.timeIntervalSince($0.at)) > Self.sameNews }
+        let twin = news.firstIndex {
+            $0.name == name && $0.source != source && ($0.product == product || $0.product == nil || product == nil)
+        }
+        if let twin {
+            news.remove(at: twin)
+            return true
+        }
+        news.append(News(name: name, product: product, source: source, at: at))
+        return false
+    }
+}
+
+extension HogClient {
+    // MARK: - Purchases
+
+    func purchaseStarted(_ product: String?, at: Date, from source: PurchaseMemory.Source) {
+        guard gate.allowsPurchases else { return }
+        let product = ContextMappers.nonEmpty(product)
+        purchases.noteStart(of: product, at: at)
+        recordPurchase("rh_purchase_started", product: product, at: at, from: source)
+    }
+
+    /// A purchase that did not happen: the person closed the sheet, or it
+    /// failed.
+    func purchaseEnded(_ problem: PurchaseProblem, product: String?, at: Date, from source: PurchaseMemory.Source) {
+        guard gate.allowsPurchases else { return }
+        let product = ContextMappers.nonEmpty(product) ?? purchases.lastProduct(at: at)
+        switch problem {
+        case .cancelled:
+            recordPurchase("rh_purchase_cancelled", product: product, at: at, from: source)
+        case .failed(let reason):
+            recordPurchase("rh_purchase_failed", product: product, ["reason": .string(reason)], at: at, from: source)
+        }
+    }
+
+    #if canImport(StoreKit)
+    func noteQueue(_ finding: PaymentQueueWatch.Finding, at: Date) {
+        switch finding {
+        case .started(let product):
+            purchaseStarted(product, at: at, from: .paymentQueue)
+        case .ended(let problem, let product):
+            purchaseEnded(problem, product: product, at: at, from: .paymentQueue)
+        }
+    }
+    #endif
+
+    private func recordPurchase(
+        _ name: String, product: String?, _ properties: [String: PropertyValue] = [:],
+        at: Date, from source: PurchaseMemory.Source
+    ) {
+        guard !purchases.isEcho(name, product: product, from: source, at: at) else {
+            log.debug("\(name) already recorded")
+            return
+        }
+        var properties = properties
+        properties["product"] = product.map { .string($0) }
+        recordAutomatic(name, properties, at: at)
+    }
+}
+
+/// Runs a purchase or a restore and tells the client how it went. What `work`
+/// returns or throws is passed on untouched, with or without a client.
+enum PurchaseHelper {
+    #if canImport(StoreKit)
+    @MainActor
+    static func purchase(
+        _ product: String, client: HogClient?,
+        _ work: @MainActor () async throws -> Product.PurchaseResult
+    ) async throws -> Product.PurchaseResult {
+        let start = Date()
+        client?.mailbox.post { await client?.purchaseStarted(product, at: start, from: .app) }
+        do {
+            let result = try await work()
+            // A finished purchase is never recorded, the server hears of it
+            // from the App Store. One that waits for approval did not fail.
+            if case .userCancelled = result { ended(.cancelled, product, client) }
+            return result
+        } catch {
+            // The app gave up waiting. How the purchase went is not known.
+            if !(error is CancellationError) { ended(PurchaseProblem(error), product, client) }
+            throw error
+        }
+    }
+    #endif
+
+    static func restore(client: HogClient?, _ work: () async throws -> Void) async throws {
+        do {
+            try await work()
+            restored(true, client)
+        } catch {
+            restored(false, client)
+            throw error
+        }
+    }
+
+    static func ended(_ problem: PurchaseProblem, _ product: String?, _ client: HogClient?) {
+        let at = Date()
+        client?.mailbox.post { await client?.purchaseEnded(problem, product: product, at: at, from: .app) }
+    }
+
+    static func restored(_ ok: Bool, _ client: HogClient?) {
+        let at = Date()
+        client?.mailbox.post { await client?.recordAutomatic("rh_restore_finished", ["ok": .bool(ok)], at: at) }
+    }
+}
+
+extension RevenueHog {
+    // MARK: - Purchases
+
+    #if canImport(StoreKit)
+    #if !os(visionOS)
+    /// Buys `product`, in place of `product.purchase()`. On iPhone and iPad it
+    /// also records that the purchase was started, and whether it was
+    /// cancelled or failed, which StoreKit 2 tells nobody else.
+    ///
+    /// The result is the one of StoreKit and errors are passed on unchanged.
+    /// It always buys, whether the SDK is on or off. Finish the transaction as
+    /// you would without this helper.
+    @MainActor
+    public static func purchase(
+        _ product: Product, options: Set<Product.PurchaseOption> = []
+    ) async throws -> Product.PurchaseResult {
+        try await purchase(product) { try await product.purchase(options: options) }
+    }
+    #endif
+
+    /// The same for any other way to buy `product`:
+    ///
+    /// ```swift
+    /// let result = try await RevenueHog.purchase(product) {
+    ///     try await product.purchase(confirmIn: scene)
+    /// }
+    /// ```
+    @MainActor
+    public static func purchase(
+        _ product: Product, _ buy: @MainActor () async throws -> Product.PurchaseResult
+    ) async throws -> Product.PurchaseResult {
+        try await PurchaseHelper.purchase(product.id, client: clientOrWarning(), buy)
+    }
+
+    /// Restores purchases, in place of `AppStore.sync()`, and records whether
+    /// it worked. An error is passed on unchanged, also when the person did
+    /// not sign in.
+    public static func restorePurchases() async throws {
+        try await PurchaseHelper.restore(client: clientOrWarning()) { try await AppStore.sync() }
+    }
+    #endif
+
+    /// Records that a purchase is about to start. Only for purchases that
+    /// neither `purchase(_:)` nor StoreKit 1 makes, for example ones another
+    /// SDK makes. A finished purchase needs no call.
+    public static func purchaseStarted(_ productId: String? = nil) {
+        let at = Date()
+        inOrder { await $0.purchaseStarted(productId, at: at, from: .app) }
+    }
+
+    /// Records that the person closed the purchase sheet. Without a product it
+    /// means the last one that was started, in the past 30 minutes.
+    public static func purchaseCancelled(_ productId: String? = nil) {
+        let at = Date()
+        inOrder { await $0.purchaseEnded(.cancelled, product: productId, at: at, from: .app) }
+    }
+
+    /// Records that a purchase failed. The error is only used to pick one of a
+    /// few reasons, and is not sent. When it says that the person cancelled,
+    /// a cancelled purchase is recorded.
+    public static func purchaseFailed(_ productId: String? = nil, error: Error? = nil) {
+        let at = Date()
+        let problem = PurchaseProblem(error)
+        inOrder { await $0.purchaseEnded(problem, product: productId, at: at, from: .app) }
+    }
+
+    /// Records that restoring purchases is over. Only for a restore that
+    /// `restorePurchases()` does not make.
+    public static func restoreFinished(ok: Bool) {
+        let at = Date()
+        inOrder { await $0.recordAutomatic("rh_restore_finished", ["ok": .bool(ok)], at: at) }
+    }
+
+    /// Records that someone opens the page to manage their subscriptions. Call
+    /// it before `manageSubscriptionsSheet`, which the SDK cannot see. Links
+    /// to the page are recorded without it.
+    public static func manageSubscriptionOpened() {
+        let at = Date()
+        inOrder { await $0.recordAutomatic("rh_manage_subscription_opened", at: at) }
+    }
+}

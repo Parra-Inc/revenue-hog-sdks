@@ -218,9 +218,9 @@ struct Storage: Sendable {
         }
     }
 
-    /// Events recorded by `track` that have not been handed to the request
-    /// queue yet. Persisted so a crash or kill between `track` and the next
-    /// batch never loses them.
+    /// Events that were recorded and have neither been delivered nor handed to
+    /// the request queue. Persisted so a crash or kill before the next batch
+    /// never loses them.
     var eventBuffer: [BufferedEvent] {
         get {
             guard let raw = store.get("rh_event_buffer")?.data(using: .utf8),
@@ -245,6 +245,57 @@ struct Storage: Sendable {
     var adServicesSent: Bool {
         get { store.get("rh_adservices_sent") == "1" }
         nonmutating set { store.set(newValue ? "1" : nil, forKey: "rh_adservices_sent") }
+    }
+
+    /// `RevenueHog.setAutomaticEventsEnabled(_:)`, on until it says otherwise.
+    var automaticEventsEnabled: Bool {
+        get { store.get("rh_automatic_enabled") != "0" }
+        nonmutating set { store.set(newValue ? nil : "0", forKey: "rh_automatic_enabled") }
+    }
+
+    /// The names the server switched off, as it last sent them.
+    var automaticOff: [String] {
+        get { decoded("rh_automatic_off") ?? [] }
+        nonmutating set { encode(newValue.isEmpty ? nil : newValue, forKey: "rh_automatic_off") }
+    }
+
+    /// How often each automatic event was recorded today.
+    var automaticLimits: AutomaticLimits {
+        get { decoded("rh_automatic_limits") ?? AutomaticLimits() }
+        nonmutating set { encode(newValue, forKey: "rh_automatic_limits") }
+    }
+
+    /// Session totals the server may not have yet.
+    var sessionRecords: [SessionRecord] {
+        get { (decoded("rh_sessions") ?? []).filter(\.isPlausible) }
+        nonmutating set { encode(newValue.isEmpty ? nil : newValue, forKey: "rh_sessions") }
+    }
+
+    /// The status of each permission at the last look, empty before the first.
+    var permissionStatuses: [String: String] {
+        get { decoded("rh_permission_statuses") ?? [:] }
+        nonmutating set { encode(newValue.isEmpty ? nil : newValue, forKey: "rh_permission_statuses") }
+    }
+
+    /// Reads and writes in one step. After a second `configure()` two clients
+    /// share the store for a moment, and neither may undo what the other has
+    /// just written.
+    func inOneStep<Result>(_ work: () -> Result) -> Result {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
+        return work()
+    }
+
+    private static let lock = NSLock()
+
+    private func decoded<Value: Decodable>(_ key: String) -> Value? {
+        guard let raw = store.get(key)?.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(Value.self, from: raw)
+    }
+
+    private func encode<Value: Encodable>(_ value: Value?, forKey key: String) {
+        let data = value.flatMap { try? JSONEncoder().encode($0) }
+        store.set(data.flatMap { String(data: $0, encoding: .utf8) }, forKey: key)
     }
 
     /// Forgets who the user is. Enrollment credentials are device-scoped,

@@ -17,6 +17,28 @@ final class MemoryStore: KeyValueStore, @unchecked Sendable {
     }
 }
 
+/// Storage that has stopped taking anything in: every write is lost, and reads
+/// go on as if nothing had happened.
+final class StuckStore: KeyValueStore, @unchecked Sendable {
+    private let store: KeyValueStore
+    private let lock = NSLock()
+    private var isStuck = true
+
+    init(_ store: KeyValueStore) { self.store = store }
+
+    func letGo() {
+        lock.lock(); defer { lock.unlock() }
+        isStuck = false
+    }
+
+    func get(_ key: String) -> String? { store.get(key) }
+
+    func set(_ value: String?, forKey key: String) {
+        lock.lock(); defer { lock.unlock() }
+        if !isStuck { store.set(value, forKey: key) }
+    }
+}
+
 struct RecordedRequest {
     let url: URL
     let body: Data
@@ -81,6 +103,7 @@ final class MockTransport: Transport, @unchecked Sendable {
 
     private func record(_ request: RecordedRequest) -> Response {
         lock.lock(); defer { lock.unlock() }
+        precondition(requests.count < TestSupport.farTooMany, "requests without an end")
         requests.append(request)
         return script.isEmpty ? .status(200) : script.removeFirst()
     }
@@ -113,6 +136,7 @@ final class HookTransport: Transport, @unchecked Sendable {
 
     private func record(_ request: RecordedRequest) {
         lock.lock(); defer { lock.unlock() }
+        precondition(requests.count < TestSupport.farTooMany, "requests without an end")
         requests.append(request)
     }
 }
@@ -200,7 +224,65 @@ final class FakeAttestService: AttestService, @unchecked Sendable {
     }
 }
 
+/// Stands in for the system: remembers what the client wants to hear about,
+/// and tells it what the test wants to have happened.
+final class FakeCapture: AutomaticCapturing, @unchecked Sendable {
+    private let lock = NSLock()
+    private var watched: Set<String>?
+    private var wrapping: Bool?
+    private var before: [String: String] = [:]
+    private var saveStatuses: (@Sendable ([String: String]) -> Void)?
+    private var report: AutomaticCapture.Report?
+
+    /// The names it was asked for. Nil while it is stopped.
+    var names: Set<String>? { lock.lock(); defer { lock.unlock() }; return watched }
+    var methodWrapping: Bool? { lock.lock(); defer { lock.unlock() }; return wrapping }
+    /// The permission statuses it was started with.
+    var statuses: [String: String] { lock.lock(); defer { lock.unlock() }; return before }
+
+    func start(
+        names: Set<String>, methodWrapping: Bool, statuses: [String: String],
+        saveStatuses: @escaping @Sendable ([String: String]) -> Void, report: @escaping AutomaticCapture.Report
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        watched = names
+        wrapping = methodWrapping
+        before = statuses
+        self.saveStatuses = saveStatuses
+        self.report = report
+    }
+
+    func stop() {
+        lock.lock()
+        defer { lock.unlock() }
+        watched = nil
+        saveStatuses = nil
+        report = nil
+    }
+
+    func happens(_ name: String, _ properties: [String: any Sendable] = [:], at: Date) {
+        lock.lock()
+        let report = report
+        lock.unlock()
+        report?(name, properties, at)
+    }
+
+    func finds(_ statuses: [String: String]) {
+        lock.lock()
+        let save = saveStatuses
+        lock.unlock()
+        save?(statuses)
+    }
+}
+
 enum TestSupport {
+    /// No test sends this many requests. A loop that never ends stops the test
+    /// run here, before it has used up the memory of the machine.
+    static let farTooMany = 10_000
+
+    static func date(_ iso: String) -> Date { ISO8601DateFormatter().date(from: iso)! }
+
     static func tempDirectory() -> URL {
         FileManager.default.temporaryDirectory
             .appendingPathComponent("rh-tests-\(UUID().uuidString)", isDirectory: true)
@@ -239,7 +321,10 @@ enum TestSupport {
             locale: "en_US",
             appVersion: "2.1.0"
         ),
-        isForeground: @escaping @Sendable () async -> Bool = { true }
+        isForeground: @escaping @Sendable () async -> Bool = { true },
+        capture: AutomaticCapturing = FakeCapture(),
+        recordsAutomaticEvents: Bool = false,
+        sessionProcess: SessionProcess = SessionProcess()
     ) -> HogClient {
         HogClient(
             options: options,
@@ -260,7 +345,10 @@ enum TestSupport {
             eventFlushDelay: eventFlushDelay,
             storeEnvironmentSource: storeEnvironmentSource,
             openContext: openContext,
-            isForeground: isForeground
+            isForeground: isForeground,
+            capture: capture,
+            recordsAutomaticEvents: recordsAutomaticEvents,
+            sessionProcess: sessionProcess
         )
     }
 }

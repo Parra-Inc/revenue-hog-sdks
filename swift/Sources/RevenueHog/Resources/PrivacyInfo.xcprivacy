@@ -57,7 +57,11 @@
 				<string>NSPrivacyCollectedDataTypePurposeAnalytics</string>
 			</array>
 		</dict>
-		<!-- Funnel events from track, paywall impressions and daily opens. -->
+		<!--
+		  Funnel events from track, automatic events (rating prompt, permission
+		  answers, purchases that were started and given up, shares, screenshots),
+		  session totals, paywall impressions and daily opens.
+		-->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>
 			<string>NSPrivacyCollectedDataTypeProductInteraction</string>

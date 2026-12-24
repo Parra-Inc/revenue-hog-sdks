@@ -55,7 +55,7 @@ actor HogClient {
 
     /// Whether the app is in the foreground. Injectable so tests can launch
     /// in the background.
-    private let isForeground: @Sendable () async -> Bool
+    let isForeground: @Sendable () async -> Bool
 
     /// Wall clock, injectable so the daily open ping and the churn survey
     /// frequency cap are testable.
@@ -87,6 +87,29 @@ actor HogClient {
     /// How long a tracked event may sit in the buffer before a batch goes out.
     let eventFlushDelay: TimeInterval
     var eventFlushTask: Task<Void, Never>?
+    /// The batches under way (see `flushEvents`), and how many events the one
+    /// on the wire has.
+    var eventDrainTask: Task<Void, Never>?
+    var eventsInFlight = 0
+    /// Whether the last flush of events left a login in the request queue.
+    var loginWaits = false
+
+    // What the SDK records by itself: AutomaticEvents.swift, Sessions.swift
+    // and Purchases.swift extend this actor.
+
+    /// What the system says about the app, in the order it happened.
+    let mailbox = Mailbox()
+    /// Watches the system. Injectable, because tests have none to watch.
+    let capture: AutomaticCapturing
+    var gate: AutomaticGate
+    /// True once another client took over.
+    var isRetired = false
+    var isOnScreen = false
+    let sessionProcess: SessionProcess
+    /// Whether an earlier launch left totals behind that the server does not
+    /// have. Nil until somebody looked.
+    var sessionsLeftOver: Bool?
+    var purchases = PurchaseMemory()
 
     init(
         options: Options,
@@ -107,8 +130,13 @@ actor HogClient {
         eventFlushDelay: TimeInterval = 10,
         storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current,
         openContext: @escaping @Sendable () async -> OpenContext = OpenContextSource.current,
-        isForeground: @escaping @Sendable () async -> Bool = { await Lifecycle.isActive() }
+        isForeground: @escaping @Sendable () async -> Bool = { await Lifecycle.isActive() },
+        capture: AutomaticCapturing = AutomaticCapture.shared,
+        recordsAutomaticEvents: Bool = AutomaticCapture.isSupported,
+        sessionProcess: SessionProcess = .current
     ) {
+        self.capture = capture
+        self.sessionProcess = sessionProcess
         self.storeEnvironmentSource = storeEnvironmentSource
         self.openContext = openContext
         self.isForeground = isForeground
@@ -120,7 +148,14 @@ actor HogClient {
         // Every request, attestation included, carries the SDK header.
         let transport = SDKHeaderTransport(inner: transport)
         self.transport = transport
-        self.storage = Storage(store: store, secure: secureStore)
+        let storage = Storage(store: store, secure: secureStore)
+        self.storage = storage
+        self.gate = AutomaticGate(
+            options: options,
+            supported: recordsAutomaticEvents,
+            switchedOn: storage.automaticEventsEnabled,
+            off: storage.automaticOff
+        )
         self.device = device
         self.backoff = backoff
         self.enrollmentWait = enrollmentWait
@@ -160,7 +195,10 @@ actor HogClient {
     func start() async {
         ensureEnrollmentStarted()
         startStoreEnvironmentResolution()
-        await flushAll()
+        prepareAutomaticEvents()
+        // The session that just began can wait for the next batch. Only what an
+        // earlier launch could not send is worth a request of its own.
+        await flushAll(sessionsAlone: sessionsLeftOver == true)
         // Only the person bringing the app forward counts as an open. A
         // background launch skips it, and a foreground launch that is not
         // active yet gets it from the "became active" notification.
@@ -174,11 +212,13 @@ actor HogClient {
         }
     }
 
-    /// Hands buffered events to the request queue, then replays the queue.
-    /// This is what the public `RevenueHog.flush()` runs.
-    func flushAll() async {
-        await flushEvents()
-        await flush()
+    /// Sends buffered events and session totals, then replays the request
+    /// queue. This is what the public `RevenueHog.flush()` runs, and what
+    /// happens when the app goes to the background.
+    func flushAll(sessionsAlone: Bool = true) async {
+        await flushEvents(sessionsAlone ? .alsoAlone : .withEvents)
+        // Else the queue has just been tried.
+        if !loginWaits { await flush() }
     }
 
     /// One `POST /api/sdk/v1/open` per device per UTC day (and one more
@@ -227,10 +267,13 @@ actor HogClient {
             installSource: ContextMappers.installSource(environment: storeEnvironment)
         )
         guard let body = try? Payloads.encoder.encode(payload) else { return }
-        if await deliver(path: "/api/sdk/v1/open", body: body, attempts: 2) {
+        if await deliver(path: Self.openPath, body: body, attempts: 2) {
             storage.lastOpenDay = today
         }
     }
+
+    static let openPath = "/api/sdk/v1/open"
+    static let identifyPath = "/api/sdk/v1/identify"
 
     /// The once-a-day key: the UTC day plus the app version, build and SDK
     /// version, so an update installed during the day sends one more ping
@@ -292,21 +335,30 @@ actor HogClient {
             // would leave the new one unlinked.
             storage.paywallCache = [:]
         }
+        let previous = appUserId
         storage.userId = trimmed
+        moveSessions(from: previous, to: trimmed, isSamePerson: anonymousId != nil)
         var payload = identifyPayload(attributes: attributes)
         payload.anonymousAppUserId = anonymousId
         // Events tracked before login, and anything still queued, must reach
         // the server before this identify does: the merge moves what the
         // anonymous user has at that moment, and anything later would land on
         // a new anonymous user nothing merges.
-        await flushEvents()
-        await sendBehindQueue("/api/sdk/v1/identify", payload)
+        //
+        // Not the session totals of someone who logs in. They are under the
+        // new id already, and the server would create that user from them,
+        // where it can simply rename the anonymous one.
+        let isLogin = anonymousId != nil
+        await flushEvents(isLogin ? .leftOut : .withEvents)
+        await sendBehindQueue(Self.identifyPath, payload)
         await reattributeSentTransactions(to: trimmed)
         await flush()
+        // With the identify still in the queue they would get there first.
+        if isLogin, queue.load().isEmpty { await flushEvents(.alsoAlone) }
     }
 
     func setAttributes(_ attributes: [String: String]) async {
-        await send("/api/sdk/v1/identify", identifyPayload(attributes: attributes))
+        await send(Self.identifyPath, identifyPayload(attributes: attributes))
     }
 
     func attribute(originalTransactionId: String, productId: String?, jws: String? = nil) async {
@@ -336,7 +388,9 @@ actor HogClient {
     /// Only identity rotates: queued requests and buffered events keep the
     /// appUserId they were created with and still deliver.
     func reset() {
+        let previous = appUserId
         storage.resetIdentity()
+        moveSessions(from: previous, to: appUserId, isSamePerson: false)
         storage.paywallCache = [:]
         log.info("reset, new anonymous id issued")
     }
@@ -361,9 +415,12 @@ actor HogClient {
 
     /// Delivers the queue head first. The file is read again after each
     /// delivery rather than held across it: a send that fails meanwhile
-    /// appends to it, and a stale copy saved at the end would undo that.
+    /// appends to it, and a stale copy saved at the end would undo that. No
+    /// more requests than the queue can hold, so a file that fills up as fast
+    /// as it empties does not keep this going forever.
     private func drain() async {
-        while let item = queue.load().first {
+        for _ in 0..<queue.maxCount {
+            guard let item = queue.load().first else { return }
             log.debug("flushing queued \(item.path)")
             if item.path == Self.adServicesPath, !options.enableAdServicesAttribution {
                 // Queued while the option was on. The app has turned it off
@@ -608,6 +665,7 @@ actor HogClient {
                 let response = try await transport.post(url: url, body: body, headers: headers)
                 switch response.status {
                 case 200..<300:
+                    if path == Self.openPath || path == Self.eventsPath { noteAutomaticOff(in: response.body) }
                     return response
                 case 401:
                     guard headers["Authorization"] != nil else {

@@ -27,6 +27,19 @@ export interface Spec extends TurboModule {
   // "unit-test", "preview", "switched-off", "test-lab", "monkey"), or "" for
   // an ordinary launch. See src/automatedRun.ts.
   automatedRun(): string;
+  // The next four watch the system for automatic events. See src/capture.ts.
+  // What they see is sent as the device events RevenueHogAutomaticEvent and
+  // RevenueHogPermissionStatuses, and on Android RevenueHogAppState.
+  //
+  // Whether this app and device are ones they are recorded on.
+  automaticEventsSupported(): Promise<boolean>;
+  // Watches for the events in names, or carries on with other settings.
+  // Android: with rh_session among them it also says when the app is left and
+  // comes back. statuses is the last RevenueHogPermissionStatuses event, or "".
+  startAutomaticEvents(names: string[], methodWrapping: boolean, statuses: string): void;
+  stopAutomaticEvents(): void;
+  // Android: the app is about to ask for the rating prompt.
+  reviewPromptRequested(): void;
 }
 
 export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

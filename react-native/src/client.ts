@@ -1,9 +1,36 @@
 import { SDK_VERSION } from './version';
+import {
+  AutomaticEventGate,
+  isAutomatic,
+  SESSIONS,
+  trySupportedPlatform,
+  type AutomaticEvent,
+  type AutomaticEventName,
+} from './automaticEvents';
+import { NativeCapture } from './capture';
+import { uuid } from './ids';
 import { Logger } from './logger';
-import { EVENTS_PATH, PersistentQueue } from './queue';
+import {
+  cleanProductId,
+  isAttempt,
+  productOf,
+  PurchaseAttempts,
+  purchaseOutcome,
+  type PurchaseOutcome,
+} from './purchaseErrors';
+import { EVENTS_PATH, MAX_QUEUED, PersistentQueue } from './queue';
+import { deviceEvents } from './reactNative';
+import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
 import { detectAsyncStorage, memoryStorage } from './storage';
 import { detectDevice, type DeviceContext } from './device';
-import { detectRuntimeContext, nonEmpty, readNativeContext, type RuntimeContext, withSdkHeader } from './context';
+import {
+  detectRuntimeContext,
+  nonEmpty,
+  readNativeContext,
+  type RuntimeContext,
+  withDeadline,
+  withSdkHeader,
+} from './context';
 import {
   Attestation,
   attestationHeaders,
@@ -84,10 +111,14 @@ export interface ClientSeams {
   runtimeContext?: () => RuntimeContext;
   /** Longest the open ping waits for the native context before going without it. */
   nativeContextWaitMs?: number;
+  /** What sessions share between two `configure()` calls. Tests start with a new one. */
+  sessionProcess?: SessionProcess;
 }
 
-/** One `track` call, persisted until it goes out in a batch. */
+/** An event of the app or of the SDK itself, persisted until the server or the queue has it. */
 interface BufferedEvent {
+  /** The server stores each id once. Events stored before 0.11.0 get theirs in `flushEvents`. */
+  id: string;
   name: string;
   properties?: EventProperties;
   /** epoch ms */
@@ -158,6 +189,12 @@ export class HogClient {
   private readonly runtimeContext: () => RuntimeContext;
   private readonly nativeContextWaitMs: number;
   private readonly nativeModule: () => AttestModule | undefined;
+  private readonly gate: AutomaticEventGate;
+  private readonly sessions: SessionTracker;
+  private readonly capture: NativeCapture;
+  private readonly purchases = new PurchaseAttempts();
+  /** Set while the anonymous id is looked up or made, so that everyone who asks gets the same one. */
+  private anonIdLookup: Promise<string> | undefined;
   /** serializes all operations so identify/attribute keep their order */
   private ops: Promise<void> = Promise.resolve();
 
@@ -199,6 +236,48 @@ export class HogClient {
       now: this.now,
       backoff: (attempt) => sleep(this.backoffMs(attempt)),
     });
+    this.gate = new AutomaticEventGate({
+      enabled: config.enableAutomaticEvents,
+      events: config.automaticEvents,
+      storage: this.storage,
+      now: this.now,
+      supported: () => this.recordsHere(),
+    });
+    this.sessions = new SessionTracker({
+      storage: this.storage,
+      now: this.now,
+      log: this.log,
+      allowed: async () => {
+        await this.gate.load();
+        return this.gate.allows(SESSIONS);
+      },
+      appUserId: () => this.appUserId(),
+      process: seams.sessionProcess,
+    });
+    this.capture = new NativeCapture({
+      module: this.nativeModule,
+      events: deviceEvents,
+      storage: this.storage,
+      gate: this.gate,
+      methodWrapping: config.enableMethodWrapping !== false,
+      log: this.log,
+      report: (name, properties, at) => void this.recordAutomatic(name, properties, at),
+      followApp: this.device.platform === 'android',
+      moved: (state, at) => void this.appMoved(state, at),
+    });
+  }
+
+  /** `configure()` runs again, and another client takes over. */
+  stop(): void {
+    this.clearEventTimer();
+    this.gate.stop();
+    this.capture.stop();
+    void this.sessions.stop();
+  }
+
+  /** Lets the native module watch for the automatic events that are allowed. Never rejects. */
+  startCapture(): Promise<void> {
+    return this.capture.update();
   }
 
   /**
@@ -243,13 +322,15 @@ export class HogClient {
         await this.storage.removeItem(PAYWALL_CACHE_KEY);
       }
       await this.storage.setItem('rh_user_id', trimmed);
+      if (previous !== trimmed) await this.sessions.userChanged(trimmed, anonymousId);
       const payload = await this.identifyPayload(attributes);
       if (anonymousId) payload.anonymousAppUserId = anonymousId;
       // Events tracked before login, and anything still queued, must reach
       // the server before this identify does: the merge moves what the
       // anonymous user has at that moment, and anything later would land on
-      // a new anonymous user nothing merges.
-      await this.flushEvents();
+      // a new anonymous user nothing merges. Session totals can wait for the
+      // next batch: their key ties them together before and after a login.
+      await this.flushEvents({ withSessions: false });
       await this.sendBehindQueue(IDENTIFY_PATH, payload);
       await this.reattributeSentTransactions(trimmed);
       await this.flushQueue();
@@ -293,6 +374,7 @@ export class HogClient {
   }
 
   attributePurchase(input: AttributePurchaseInput): Promise<void> {
+    this.purchases.close();
     return this.run(() => this.attributeNow(input));
   }
 
@@ -306,7 +388,9 @@ export class HogClient {
       // and the App Attest key id) survives too: it is not tied to a user.
       // Queued requests and buffered events keep the appUserId they were
       // created with and still deliver.
-      await this.storage.setItem('rh_anon_id', freshAnonId());
+      const anonId = freshAnonId();
+      await this.storage.setItem('rh_anon_id', anonId);
+      await this.sessions.userChanged(anonId);
       this.log.info('reset, new anonymous id issued');
     });
   }
@@ -314,16 +398,18 @@ export class HogClient {
   /** Sends buffered events, then replays the offline queue. */
   flush(): Promise<void> {
     return this.run(async () => {
-      await this.flushEvents();
-      await this.flushQueue();
+      if (await this.flushEvents()) await this.flushQueue();
     });
   }
 
   /**
    * Buffers a signpost event. Batches (max 50) go out when 20 are waiting,
-   * after `eventFlushDelayMs`, on `flush()` and on the next launch.
+   * after `eventFlushDelayMs`, on `flush()`, when the app goes to the
+   * background and on the next launch.
    */
   track(name: string, properties?: EventProperties): Promise<void> {
+    // Now, not when its turn comes: a request may be on its way.
+    const at = this.now();
     return this.run(async () => {
       const valid = validEventName(name);
       if (!valid) {
@@ -340,18 +426,116 @@ export class HogClient {
         this.log.warn(`track(${valid}): properties over ${MAX_PROPERTIES_JSON} bytes, sent without them`);
         props = undefined;
       }
-      if (props && Object.keys(props).length === 0) props = undefined;
-      const buffer = await this.eventBuffer();
-      buffer.push({
-        name: valid,
-        ...(props ? { properties: props } : {}),
-        at: this.now(),
-        appUserId: await this.appUserId(),
-      });
-      await this.saveEventBuffer(buffer.slice(-MAX_BUFFERED));
-      if (buffer.length >= BATCH_THRESHOLD) await this.flushEvents();
-      else this.scheduleEventFlush();
+      await this.bufferEvent(valid, props, at);
     });
+  }
+
+  /** Whether `configure()` left this group of automatic events on. */
+  mayRecord(group: AutomaticEvent): boolean {
+    return this.gate.configures(group);
+  }
+
+  /**
+   * Records something the SDK noticed by itself, if every switch allows it and
+   * its limits are not used up. Never rejects.
+   */
+  recordAutomatic(
+    name: AutomaticEventName,
+    properties?: EventProperties,
+    at: number = this.now()
+  ): Promise<void> {
+    // Asked now and when its turn comes: what happened while it was off stays
+    // unrecorded, also when somebody switches it on in between.
+    if (this.gate.forbids(name)) return Promise.resolve();
+    return this.run(async () => {
+      if (!(await this.gate.admit(name, at))) return;
+      this.log.debug(`recorded ${name}`);
+      await this.bufferEvent(name, properties, at);
+    });
+  }
+
+  /**
+   * Switches automatic events on or off at run time, for consent. Holds from
+   * this moment on and is remembered. Switching off also throws away what was
+   * recorded and not sent yet. `configure()` decides which ones there are, so
+   * this cannot switch on what is off there.
+   */
+  setAutomaticEventsEnabled(enabled: boolean): Promise<void> {
+    const on = Boolean(enabled);
+    const stored = this.gate.setEnabled(on);
+    const sessions = on ? this.sessions.switched() : this.sessions.discard();
+    const captured = this.capture.update();
+    return this.run(async () => {
+      if (!on) await this.dropAutomatic();
+      await Promise.all([stored, sessions, captured]);
+    });
+  }
+
+  /**
+   * What AppState says about the app: `active`, `inactive` or `background`. On
+   * Android it also says `background` behind a purchase sheet or a permission
+   * question, so it is not listened to once the native module is heard.
+   */
+  appStateChanged(state: string): Promise<void> {
+    const { followsApp } = this.capture;
+    // Only finds something to do when storage could not be read before: a phone
+    // that was locked while the app started in the background, for example.
+    if (state === 'active') void this.capture.update();
+    return followsApp ? Promise.resolve() : this.appMoved(state);
+  }
+
+  /** The app was left or came back. Leaving sends what is waiting, because it may not come back. */
+  private appMoved(state: string, at?: number): Promise<void> {
+    const counted = this.sessions.appState(state, at);
+    // JavaScript can be stopped at any moment in the background, so the
+    // session is stored before anything is sent.
+    return state === 'background' ? counted.then(() => this.flush()) : counted;
+  }
+
+  /**
+   * Android: the app is about to ask Google for the rating prompt, which tells
+   * nobody whether it came. Nothing to do on iOS, where the system shows it.
+   */
+  reviewPromptRequested(): Promise<void> {
+    if (this.device.platform === 'android') this.capture.reviewPromptRequested();
+    return Promise.resolve();
+  }
+
+  purchaseStarted(productId?: string): Promise<void> {
+    const at = this.now();
+    const product = cleanProductId(productId);
+    this.purchases.start(product, at);
+    return this.recordAutomatic('rh_purchase_started', product ? { product } : undefined, at);
+  }
+
+  purchaseCancelled(productId?: string): Promise<void> {
+    return this.purchaseEnded('cancelled', cleanProductId(productId), 'app');
+  }
+
+  /** `error` is whatever the purchase threw. One that says it was cancelled is recorded as that. */
+  purchaseFailed(productId?: string, error?: unknown): Promise<void> {
+    const product = cleanProductId(productId) ?? productOf(error);
+    return this.purchaseEnded(purchaseOutcome(error), product, 'app');
+  }
+
+  /** An error that the listener of the store library `source` was given. */
+  purchaseError(error: unknown, source: string, os: string | undefined): Promise<void> {
+    if (!isAttempt(error, os, this.purchases.isOpen(this.now()))) return Promise.resolve();
+    return this.purchaseEnded(purchaseOutcome(error), productOf(error), source);
+  }
+
+  private purchaseEnded(
+    outcome: PurchaseOutcome,
+    product: string | undefined,
+    source: string
+  ): Promise<void> {
+    if (outcome === 'none') return Promise.resolve();
+    const at = this.now();
+    const purchase = this.purchases.end(product, source, at);
+    if (!purchase) return Promise.resolve();
+    return outcome === 'cancelled'
+      ? this.recordAutomatic('rh_purchase_cancelled', purchase, at)
+      : this.recordAutomatic('rh_purchase_failed', { ...purchase, reason: outcome }, at);
   }
 
   /**
@@ -555,7 +739,7 @@ export class HogClient {
         bundleId: this.device.bundleId ?? 'unknown',
         platform: this.device.platform,
         appUserId: await this.appUserId(),
-        responseId: freshAnonId().slice('$anon_'.length),
+        responseId: uuid(),
         ...answer,
         surveyVersion: survey.version,
         shownOrder: survey.shownOrder,
@@ -694,10 +878,30 @@ export class HogClient {
     return id ? { status: 'sent', id } : { status: 'sent' };
   }
 
+  /** Adds an event to the buffer and makes sure that a batch goes out soon. */
+  private async bufferEvent(
+    name: string,
+    properties: EventProperties | undefined,
+    at: number
+  ): Promise<void> {
+    const buffer = await this.eventBuffer();
+    buffer.push({
+      id: uuid(),
+      name,
+      ...(properties && Object.keys(properties).length > 0 ? { properties } : {}),
+      at,
+      appUserId: await this.appUserId(),
+    });
+    await this.saveEventBuffer(buffer.slice(-MAX_BUFFERED));
+    if (buffer.length >= BATCH_THRESHOLD) await this.flushEvents();
+    else this.scheduleEventFlush();
+  }
+
   private async eventBuffer(): Promise<BufferedEvent[]> {
     try {
       const parsed = JSON.parse((await this.storage.getItem(EVENT_BUFFER_KEY)) ?? '[]') as unknown;
-      return Array.isArray(parsed) ? (parsed as BufferedEvent[]) : [];
+      // One damaged entry must not hold up the others.
+      return Array.isArray(parsed) ? parsed.filter((event) => typeof event?.name === 'string') : [];
     } catch {
       return [];
     }
@@ -708,23 +912,107 @@ export class HogClient {
     else await this.storage.setItem(EVENT_BUFFER_KEY, JSON.stringify(events));
   }
 
-  /** Moves the buffer out in batches of at most 50; undeliverable batches are queued. */
-  private async flushEvents(): Promise<void> {
+  /**
+   * Sends the buffer in batches of at most 50, the first one with the session
+   * totals the server does not have yet; those also go alone. Undeliverable
+   * batches are queued. An event stays in the buffer until the server or the
+   * queue has it, because JavaScript can be stopped while a request is on its
+   * way, and an event that arrives twice is stored once. Returns false when a
+   * login still waits in the queue, which has just been tried then.
+   */
+  private async flushEvents({ withSessions = true } = {}): Promise<boolean> {
     this.clearEventTimer();
-    for (;;) {
-      const buffer = await this.eventBuffer();
-      if (buffer.length === 0) return;
-      const batch = buffer.slice(0, MAX_BATCH);
-      await this.saveEventBuffer(buffer.slice(batch.length));
-      const body = JSON.stringify({
-        bundleId: this.device.bundleId ?? 'unknown',
-        platform: this.device.platform,
-        events: batch,
-      });
-      if (!(await this.deliver(EVENTS_PATH, body, MAX_ATTEMPTS))) {
-        await this.enqueue(EVENTS_PATH, body);
-      }
+    await this.gate.load();
+    const loggedIn = await this.sendQueuedLogin();
+    let sessions = withSessions && loggedIn ? await this.sessions.unsent() : [];
+    const waiting = await this.eventBuffer();
+    if (waiting.some((event) => !event.id)) {
+      for (const event of waiting) event.id ??= uuid();
+      // Stored first, so that they are the same when they are sent again.
+      await this.saveEventBuffer(waiting);
     }
+    for (let i = 0; i < waiting.length || sessions.length > 0; i += MAX_BATCH) {
+      const batch = waiting.slice(i, i + MAX_BATCH);
+      const events = batch.filter((event) => this.maySend(event.name));
+      if (events.length > 0 || sessions.length > 0) {
+        const body = this.eventsBody(events, sessions);
+        // Totals alone need no second attempt, the next request has them again.
+        if (await this.deliver(EVENTS_PATH, body, events.length > 0 ? MAX_ATTEMPTS : 1)) {
+          await this.sessions.accepted(sessions);
+        } else if (events.length > 0) {
+          await this.enqueue(EVENTS_PATH, this.eventsBody(events));
+        }
+        sessions = [];
+      }
+      await this.unbuffer(batch);
+    }
+    return loggedIn;
+  }
+
+  /**
+   * Sends a login that could not be sent when it happened. What came after it
+   * names the new user already, and the server renames the anonymous one only
+   * as long as it has not heard of the new one. Returns whether none is left.
+   */
+  private async sendQueuedLogin(): Promise<boolean> {
+    const isQueued = async () =>
+      (await this.queue.load()).some((item) => item.path === IDENTIFY_PATH);
+    if (!(await isQueued())) return true;
+    await this.flushQueue();
+    return !(await isQueued());
+  }
+
+  private eventsBody(events: BufferedEvent[], sessions: SessionTotals[] = []): string {
+    const environment = this.paywallEnvironment();
+    return JSON.stringify({
+      bundleId: this.device.bundleId ?? 'unknown',
+      platform: this.device.platform,
+      ...(environment ? { environment } : {}),
+      events,
+      ...(sessions.length > 0 ? { sessions } : {}),
+    });
+  }
+
+  /** Takes these events out of the buffer, as it is by now. */
+  private async unbuffer(events: BufferedEvent[]): Promise<void> {
+    if (events.length === 0) return;
+    const ids = new Set(events.map((event) => event.id));
+    await this.saveEventBuffer((await this.eventBuffer()).filter((event) => !ids.has(event.id)));
+  }
+
+  /** The app's own events always, automatic ones only while the switches allow them. */
+  private maySend(name: string): boolean {
+    return !isAutomatic(name) || this.gate.allows(name);
+  }
+
+  /** Throws away the automatic events that were not sent yet. What the app tracked itself stays. */
+  private async dropAutomatic(): Promise<void> {
+    const waiting = await this.eventBuffer();
+    const own = waiting.filter((event) => !isAutomatic(event.name));
+    if (own.length < waiting.length) await this.saveEventBuffer(own);
+    await this.queue.rewrite((item) => {
+      if (item.path !== EVENTS_PATH) return item;
+      const body = filterEvents(item.body, (name) => !isAutomatic(name));
+      if (body === null) return null;
+      return body === item.body ? item : { ...item, body };
+    });
+  }
+
+  /**
+   * Automatic events are recorded on iPhone, iPad and Android only. JavaScript
+   * takes an iPhone app on a Mac for one on an iPad; the native module knows.
+   */
+  private async recordsHere(): Promise<boolean> {
+    if (!trySupportedPlatform()) return false;
+    if (this.device.platform !== 'ios') return true;
+    const native = this.nativeModule();
+    const supported = native?.automaticEventsSupported;
+    if (typeof supported === 'function') {
+      return (await withDeadline(() => supported.call(native), this.nativeContextWaitMs)) !== false;
+    }
+    // A build from before 0.11.0 names the device in its context.
+    const { deviceClass = '' } = await readNativeContext(native, this.nativeContextWaitMs);
+    return !['mac', 'desktop', 'vision', 'tv', 'watch'].includes(deviceClass);
   }
 
   private scheduleEventFlush(): void {
@@ -732,7 +1020,7 @@ export class HogClient {
     try {
       this.eventTimer = setTimeout(() => {
         this.eventTimer = undefined;
-        void this.run(() => this.flushEvents());
+        void this.run(async () => void (await this.flushEvents()));
       }, this.eventFlushDelayMs);
     } catch {
       this.eventTimer = undefined;
@@ -866,7 +1154,7 @@ export class HogClient {
   async installId(): Promise<string> {
     const existing = await this.storage.getItem('rh_install_id');
     if (existing) return existing;
-    const fresh = freshAnonId().slice('$anon_'.length).toUpperCase();
+    const fresh = uuid().toUpperCase();
     await this.storage.setItem('rh_install_id', fresh);
     return fresh;
   }
@@ -922,6 +1210,13 @@ export class HogClient {
   private async appUserId(): Promise<string> {
     const user = await this.storage.getItem('rh_user_id');
     if (user) return user;
+    this.anonIdLookup ??= this.anonId().finally(() => {
+      this.anonIdLookup = undefined;
+    });
+    return this.anonIdLookup;
+  }
+
+  private async anonId(): Promise<string> {
     const anon = await this.storage.getItem('rh_anon_id');
     if (anon) return anon;
     const fresh = freshAnonId();
@@ -1025,14 +1320,16 @@ export class HogClient {
    * Replays queued requests head first; stops at the first failure. The
    * queue is read again after each delivery rather than held across it, so
    * nothing appended meanwhile is lost to a stale copy, and only what was
-   * delivered is removed.
+   * delivered is removed. One flush sends no more than the queue can hold, so
+   * it ends whatever storage does.
    */
   private async flushQueue(): Promise<void> {
-    for (;;) {
+    for (let left = MAX_QUEUED; left > 0; left--) {
       const item = (await this.queue.load())[0];
       if (!item) return;
       this.log.debug(`flushing queued ${item.path}`);
-      if (!(await this.deliver(item.path, await this.currentBody(item), 1))) return;
+      const body = await this.currentBody(item);
+      if (body !== null && !(await this.deliver(item.path, body, 1))) return;
       if (item.path === ADSERVICES_PATH) await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
       if (!(await this.queue.removeHead(item))) {
         // Left at the head, it would be sent again on every flush.
@@ -1047,9 +1344,14 @@ export class HogClient {
    * its transaction was last reported for: identify re-sends each one for
    * the new user straight away, and the server keeps whichever link lands
    * last, so an older one replayed after that would hand the purchase back
-   * to a user the server has merged away.
+   * to a user the server has merged away. An event batch goes out without the
+   * automatic events that were switched off since. Null when nothing is left.
    */
-  private async currentBody(item: PendingRequest): Promise<string> {
+  private async currentBody(item: PendingRequest): Promise<string | null> {
+    if (item.path === EVENTS_PATH) {
+      await this.gate.load();
+      return filterEvents(item.body, (name) => this.maySend(name));
+    }
     if (item.path !== ATTRIBUTE_PATH) return item.body;
     try {
       const payload = JSON.parse(item.body) as AttributePayload;
@@ -1066,7 +1368,21 @@ export class HogClient {
    * will never accept is dropped, not retried forever).
    */
   private async deliver(path: string, body: string, attempts: number): Promise<boolean> {
-    return (await this.deliverResponse(path, body, attempts)) !== null;
+    const res = await this.deliverResponse(path, body, attempts);
+    if (res && (path === EVENTS_PATH || path === OPEN_PATH)) await this.readSwitches(res);
+    return res !== null;
+  }
+
+  /** The server can switch automatic events off with its answer to a batch or an open ping. */
+  private async readSwitches(res: { status: number; text?: () => Promise<string> }): Promise<void> {
+    try {
+      if (res.status < 200 || res.status >= 300 || typeof res.text !== 'function') return;
+      const answer = JSON.parse(await res.text()) as { automaticOff?: unknown } | null;
+      if (!(await this.gate.serverSaid(answer?.automaticOff))) return;
+      await Promise.all([this.sessions.switched(), this.capture.update()]);
+    } catch {
+      // the body is optional
+    }
   }
 
   /**
@@ -1193,25 +1509,20 @@ function wireSkus(raw: unknown): PaywallSku[] {
   return out;
 }
 
-function freshAnonId(): string {
-  const uuid =
-    typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function'
-      ? crypto.randomUUID()
-      : fallbackUuid();
-  return `$anon_${uuid.toLowerCase()}`;
+/** An event batch with only the events `keep` allows by name, or null when none is left. */
+function filterEvents(body: string, keep: (name: string) => boolean): string | null {
+  try {
+    const batch = JSON.parse(body) as { events: { name: string }[] };
+    const events = batch.events.filter((event) => keep(event.name));
+    if (events.length === batch.events.length) return body;
+    return events.length > 0 ? JSON.stringify({ ...batch, events }) : null;
+  } catch {
+    return body;
+  }
 }
 
-function fallbackUuid(): string {
-  let out = '';
-  for (const c of 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx') {
-    if (c === 'x' || c === 'y') {
-      const r = (Math.random() * 16) | 0;
-      out += (c === 'x' ? r : (r & 0x3) | 0x8).toString(16);
-    } else {
-      out += c;
-    }
-  }
-  return out;
+function freshAnonId(): string {
+  return `$anon_${uuid()}`;
 }
 
 function sleep(ms: number): Promise<void> {

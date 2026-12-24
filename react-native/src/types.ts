@@ -1,3 +1,5 @@
+import type { AutomaticEvent } from './automaticEvents';
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
 
 /**
@@ -22,11 +24,30 @@ export interface RevenueHogConfig {
    */
   bundleId?: string;
   /**
-   * Default `true`: if `react-native-iap` is installed, its
-   * `purchaseUpdatedListener` is hooked lazily and purchases are attributed
-   * automatically. Never throws if the module is absent.
+   * Default `true`: if `react-native-iap` or `expo-iap` is installed, its
+   * purchase listener is hooked lazily and purchases are attributed
+   * automatically. Never throws if both are absent.
    */
   autoAttribution?: boolean;
+  /**
+   * Default `true`: on iOS and Android the SDK records a short list of events
+   * by itself, such as whether the rating prompt appeared, how often and how
+   * long the app is used, and which purchases were cancelled. The README lists
+   * all of them. `false` records none, and `setAutomaticEventsEnabled(true)`
+   * cannot switch them on then. An app that has to ask for consent leaves this
+   * alone and calls `setAutomaticEventsEnabled(false)` until it has it.
+   */
+  enableAutomaticEvents?: boolean;
+  /** The groups of automatic events to record. Default `AutomaticEvent.standard`. */
+  automaticEvents?: readonly AutomaticEvent[];
+  /**
+   * iOS only, default `true`: the SDK wraps three public methods, because no
+   * notification reports what they do: asking for a rating, opening a link and
+   * showing the share sheet. `false` leaves them alone. A rating prompt that
+   * did not appear, links to the review and subscription pages, and sharing
+   * are not recorded then.
+   */
+  enableMethodWrapping?: boolean;
   /** Custom persistence. */
   storage?: StorageAdapter;
   /** Default `'warn'`. */
@@ -51,9 +72,10 @@ export interface RevenueHogConfig {
    */
   churnSurveyPresenter?: ChurnSurveyPresenter;
   /**
-   * Default `true`: on Android with `react-native-iap`, configure() checks
-   * the user's subscriptions and shows the survey on the first launch after
-   * auto-renew turns off. On iOS call `autoRenewChanged()` yourself.
+   * Default `true`: on Android with `react-native-iap` or `expo-iap`,
+   * configure() checks the user's subscriptions and shows the survey on the
+   * first launch after auto-renew turns off. On iOS call `autoRenewChanged()`
+   * yourself.
    */
   churnSurveyAutoTrigger?: boolean;
   /**
@@ -195,7 +217,7 @@ export type FetchLike = (
     body?: string;
   }
   // `text` is optional so old mocks stay valid; the real fetch Response
-  // satisfies it structurally. Only the paywall path reads a body.
+  // satisfies it structurally.
 ) => Promise<{ status: number; text?: () => Promise<string> }>;
 
 /**

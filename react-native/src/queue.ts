@@ -1,7 +1,8 @@
 import type { PendingRequest, StorageAdapter } from './types';
 
 const KEY = 'rh_queue';
-const MAX = 100;
+/** How many requests are kept. */
+export const MAX_QUEUED = 100;
 
 /** Event batches are what a full queue gives up first. */
 export const EVENTS_PATH = '/api/sdk/v1/events';
@@ -11,11 +12,17 @@ const isEventBatch = (item: PendingRequest): boolean => item.path === EVENTS_PAT
 const sameRequest = (a: PendingRequest | undefined, b: PendingRequest): boolean =>
   a !== undefined && a.path === b.path && a.body === b.body;
 
+/** Anything else in storage is damaged. At the head it would block the queue, or be sent without end. */
+const isRequest = (item: unknown): item is PendingRequest => {
+  const { path, body } = (item ?? {}) as Partial<PendingRequest>;
+  return typeof path === 'string' && typeof body === 'string';
+};
+
 /**
  * FIFO queue of undelivered requests, persisted through the storage
- * adapter. Identify and attribute are idempotent, so their replays are
- * safe; an event batch or feedback replayed after its response was lost is
- * stored twice, since the server keeps no id for them.
+ * adapter. Identify and attribute are idempotent, and the server stores the id
+ * of an event once, so their replays are safe; feedback replayed after its
+ * response was lost is stored twice, since it has no id.
  */
 export class PersistentQueue {
   constructor(private readonly storage: StorageAdapter) {}
@@ -25,7 +32,7 @@ export class PersistentQueue {
       const raw = await this.storage.getItem(KEY);
       if (!raw) return [];
       const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? (parsed as PendingRequest[]) : [];
+      return Array.isArray(parsed) ? parsed.filter(isRequest) : [];
     } catch {
       return [];
     }
@@ -52,9 +59,9 @@ export class PersistentQueue {
    */
   async append(item: PendingRequest): Promise<boolean> {
     const items = await this.load();
-    if (items.length >= MAX && isEventBatch(item)) return false;
+    if (items.length >= MAX_QUEUED && isEventBatch(item)) return false;
     items.push(item);
-    while (items.length > MAX) {
+    while (items.length > MAX_QUEUED) {
       const victim = items.findIndex(isEventBatch);
       items.splice(victim === -1 ? 0 : victim, 1);
     }
@@ -71,7 +78,19 @@ export class PersistentQueue {
     const items = await this.load();
     if (!sameRequest(items[0], item)) return true;
     items.shift();
-    return this.save(items);
+    if (!(await this.save(items))) return false;
+    // A store can swallow a write that failed. Taken for removed, the head
+    // would be sent again, and again. A longer queue alone does not say that:
+    // after a second configure() two clients can add to it.
+    const now = await this.load();
+    return now.length <= items.length || !sameRequest(now[0], item);
+  }
+
+  /** Puts what `change` returns in the place of each request, and takes out those it returns null for. */
+  async rewrite(change: (item: PendingRequest) => PendingRequest | null): Promise<void> {
+    const items = await this.load();
+    const next = items.flatMap((item) => change(item) ?? []);
+    if (next.length < items.length || next.some((item, i) => item !== items[i])) await this.save(next);
   }
 
   async clear(): Promise<void> {

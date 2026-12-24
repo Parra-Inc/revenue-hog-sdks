@@ -1,8 +1,10 @@
 import { HogClient } from './client';
 import { SDK_VERSION } from './version';
 import { Logger } from './logger';
-import { tryHookReactNativeIap, tryReadAndroidRenewals } from './autoAttribution';
+import { tryHookPurchases, tryReadAndroidRenewals, usesExpoIapOnAndroid } from './autoAttribution';
 import { tryHookAppState, tryLaunchedInBackground, tryStartDayRollover } from './foreground';
+import { tryHookPurchaseErrors } from './purchaseErrors';
+import type { StoreHook } from './storeLibraries';
 import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSurveySheet';
 import { detectAttestModule } from './attestation';
 import {
@@ -35,14 +37,30 @@ import type {
 } from './types';
 
 let client: HogClient | undefined;
-let unhookIap: (() => void) | undefined;
-let unhookForeground: (() => void) | undefined;
-let stopDayRollover: (() => void) | undefined;
+/** What the last configure() started. The next one ends it first. */
+let running: (() => void)[] = [];
+/** Our listeners in the store libraries, part of what is running. */
+let storeHooks: StoreHook[] = [];
+/**
+ * The last `setAutomaticEventsEnabled` of this launch. Every configure() says it
+ * again: it can come before the first one, and storage may not have kept it.
+ */
+let switched: boolean | undefined;
 let presenter: ChurnSurveyPresenter | undefined;
 /** Set when configure() found a test or a preview and stayed off. */
 let offReason: AutomatedRun | undefined;
 /** Sends nothing: it only answers getInstallId() while the SDK is off. */
 let dormant: HogClient | undefined;
+
+function listenToStore(hook: StoreHook): void {
+  storeHooks.push(hook);
+  running.push(hook.stop);
+}
+
+/** A store library may have dropped our listeners when the app ended its last connection. */
+function renewStoreHooks(): void {
+  storeHooks.forEach((hook) => hook.renew());
+}
 
 async function presentWith(
   c: HogClient,
@@ -83,14 +101,36 @@ async function autoRenewOff(
 }
 
 /**
- * The launch-time survey check on Android. Never rejects: a failure while
- * reading purchases, claiming the cancellation or presenting is dropped, so
- * it cannot surface as an unhandled promise rejection in the host app.
+ * The survey check on Android. Resolves with whether the store library knew of
+ * a subscription. Never rejects: a failure while reading purchases, claiming
+ * the cancellation or presenting is dropped, so it cannot surface as an
+ * unhandled promise rejection in the host app.
  */
-function autoTriggerAtLaunch(c: HogClient): Promise<void> {
-  return tryReadAndroidRenewals()
-    .then((renewals) => (renewals.length > 0 ? autoRenewOff(c, renewals) : undefined))
-    .catch(() => undefined);
+async function autoTrigger(c: HogClient): Promise<boolean> {
+  try {
+    const renewals = await tryReadAndroidRenewals();
+    if (renewals.length === 0) return false;
+    await autoRenewOff(c, renewals);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Returns the survey check, to call at launch and whenever the app comes
+ * forward. It runs once, except with expo-iap, which knows no purchases until
+ * the app has connected to the store: it is asked again until it knows one.
+ */
+function surveyCheck(c: HogClient): () => void {
+  let due = true;
+  return () => {
+    if (!due) return;
+    due = false;
+    void autoTrigger(c).then((found) => {
+      due = !found && usesExpoIapOnAndroid();
+    });
+  };
 }
 
 function withClient(name: string, work: (c: HogClient) => Promise<void>): Promise<void> {
@@ -127,12 +167,9 @@ export const RevenueHog = {
   /** Set up the SDK. Call once at app startup. Never throws. */
   configure(config: RevenueHogConfig = {}): void {
     try {
-      unhookIap?.();
-      unhookIap = undefined;
-      unhookForeground?.();
-      unhookForeground = undefined;
-      stopDayRollover?.();
-      stopDayRollover = undefined;
+      running.forEach((stop) => stop());
+      running = [];
+      storeHooks = [];
       offReason = detectAutomatedRun(
         readAutomatedRunSignals(detectAttestModule()),
         config.enableInTests === true
@@ -147,25 +184,47 @@ export const RevenueHog = {
       dormant = undefined;
       const created = new HogClient(config);
       client = created;
+      running.push(() => created.stop());
       presenter = config.churnSurveyPresenter;
+      if (switched !== undefined) void created.setAutomaticEventsEnabled(switched);
       // Before the first request, so it rarely has to wait for the token.
       created.ensureEnrollmentStarted();
-      void client.flush();
+      void created.startCapture();
+      const inForeground = !tryLaunchedInBackground();
+      const checkSurvey =
+        config.churnSurveyAutoTrigger !== false ? surveyCheck(created) : undefined;
+      const unhookAppState = tryHookAppState((state) => {
+        if (state === 'active') {
+          // The once-per-UTC-day guard makes every other foreground a no-op.
+          void created.sendDailyOpen();
+          checkSurvey?.();
+        } else {
+          renewStoreHooks();
+        }
+        void created.appStateChanged(state);
+      });
+      // Without AppState nobody says when the app is left, so no session is counted.
+      if (unhookAppState) {
+        running.push(unhookAppState);
+        // Ahead of the flush, which takes the new session along.
+        if (inForeground) void created.appStateChanged('active');
+      }
+      void created.flush();
       // Only the person bringing the app forward counts as an open: a
       // background launch waits for the first 'active' change instead.
-      if (!tryLaunchedInBackground()) void client.sendDailyOpen();
-      // The once-per-UTC-day guard makes every other foreground a no-op.
-      unhookForeground = tryHookAppState(() => void created.sendDailyOpen());
+      if (inForeground) void created.sendDailyOpen();
       // A session that runs across UTC midnight never comes back from the
       // background, so the new day gets its ping from a timer instead.
-      stopDayRollover = tryStartDayRollover(() => void created.sendDailyOpen());
-      if (config.churnSurveyAutoTrigger !== false) {
-        void autoTriggerAtLaunch(client);
-      }
+      const stopDayRollover = tryStartDayRollover(() => void created.sendDailyOpen());
+      if (stopDayRollover) running.push(stopDayRollover);
+      checkSurvey?.();
       if (config.autoAttribution !== false) {
-        unhookIap = tryHookReactNativeIap(
-          client,
-          new Logger(config.logLevel ?? 'warn')
+        listenToStore(tryHookPurchases(created, new Logger(config.logLevel ?? 'warn')));
+      }
+      // Also without attribution: a cancelled purchase has nobody to attribute.
+      if (created.mayRecord('purchases')) {
+        listenToStore(
+          tryHookPurchaseErrors((error, source, os) => void created.purchaseError(error, source, os))
         );
       }
     } catch (e) {
@@ -272,7 +331,8 @@ export const RevenueHog = {
 
   /**
    * Send buffered events and retry anything sitting in the offline queue
-   * (e.g. on connectivity regained or when the app backgrounds).
+   * (e.g. on connectivity regained). The SDK does this itself at launch and
+   * when the app goes to the background.
    */
   flush(): Promise<void> {
     return withClient('flush', (c) => c.flush());
@@ -284,11 +344,79 @@ export const RevenueHog = {
    * start with `rh_` (invalid names are dropped with a warning). Properties
    * are a small flat map (2 KB of JSON at most). Events are persisted and
    * sent in batches of up to 50: when 20 are waiting, about 10 seconds after
-   * the first, on `flush()`, and on the next launch. The reserved name
+   * the first, on `flush()`, when the app goes to the background, and on the
+   * next launch. The reserved name
    * `onboarding_step` with `{ step, index }` feeds the onboarding funnel.
    */
   track(name: string, properties?: EventProperties): Promise<void> {
     return withClient('track', (c) => c.track(name, properties));
+  },
+
+  /**
+   * Switch the events the SDK records by itself on or off, for apps that ask
+   * for consent. Remembered across launches. `false` holds from this moment
+   * and also throws away what was recorded and not sent yet; events from
+   * `track` stay. `true` cannot switch on what `configure()` leaves out. Can be
+   * called before `configure()`.
+   */
+  setAutomaticEventsEnabled(enabled: boolean): Promise<void> {
+    switched = enabled;
+    return client ? client.setAutomaticEventsEnabled(enabled) : Promise.resolve();
+  },
+
+  /**
+   * Android: call it right before your app asks for the rating prompt, for
+   * example before `requestReview()`. Google tells an app nothing about its
+   * prompt; with this call the SDK records whether it came up, and how long it
+   * was open. Does nothing on iOS, where the prompt is seen without it.
+   */
+  reviewPromptRequested(): Promise<void> {
+    return withClient('reviewPromptRequested', (c) => c.reviewPromptRequested());
+  },
+
+  /**
+   * Call it when a purchase begins, with the store's product ID. Records
+   * `rh_purchase_started`. The product also completes a cancelled or failed
+   * purchase that is reported without one in the next 30 minutes.
+   */
+  purchaseStarted(productId: string): Promise<void> {
+    renewStoreHooks();
+    return withClient('purchaseStarted', (c) => c.purchaseStarted(productId));
+  },
+
+  /**
+   * Record that the user closed the purchase sheet. Only for purchases made
+   * without `expo-iap` and `react-native-iap`, which the SDK listens to itself.
+   */
+  purchaseCancelled(productId?: string): Promise<void> {
+    return withClient('purchaseCancelled', (c) => c.purchaseCancelled(productId));
+  },
+
+  /**
+   * Record that a purchase failed. Pass the error as you got it: the SDK takes
+   * only a reason from it, and records a cancelled purchase as cancelled. Only
+   * for purchases made without `expo-iap` and `react-native-iap`.
+   */
+  purchaseFailed(productId?: string, error?: unknown): Promise<void> {
+    return withClient('purchaseFailed', (c) => c.purchaseFailed(productId, error));
+  },
+
+  /** Record that restoring purchases worked, or did not. */
+  restoreFinished(ok: boolean): Promise<void> {
+    return withClient('restoreFinished', (c) =>
+      c.recordAutomatic('rh_restore_finished', { ok: Boolean(ok) })
+    );
+  },
+
+  /**
+   * Record that the user went to manage their subscriptions. On iOS links to
+   * the App Store's page are seen without it; Apple's own sheet, and Google
+   * Play on Android, need this call.
+   */
+  manageSubscriptionOpened(): Promise<void> {
+    return withClient('manageSubscriptionOpened', (c) =>
+      c.recordAutomatic('rh_manage_subscription_opened')
+    );
   },
 
   /**
@@ -378,6 +506,7 @@ export type {
 export { churnSurveyLabels } from './churnSurveyLabels';
 export type { ChurnSurveyLabels } from './churnSurveyLabels';
 export { validEventName } from './client';
+export { AutomaticEvent } from './automaticEvents';
 export type {
   AdServicesTokenOptions,
   AttributePurchaseInput,

@@ -59,6 +59,21 @@ export function sanitizeNativeContext(raw: unknown): NativeDeviceContext {
   return out;
 }
 
+/** What `read` resolves, or undefined when it fails or takes longer than `timeoutMs`. */
+export async function withDeadline<T>(
+  read: () => Promise<T>,
+  timeoutMs: number
+): Promise<T | undefined> {
+  try {
+    return await Promise.race([
+      read(),
+      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), timeoutMs)),
+    ]);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Reads the native context with a deadline. A binary without the module
  * (Expo Go, a build from before 0.8.0), a rejection or a slow read all give
@@ -70,15 +85,7 @@ export async function readNativeContext(
 ): Promise<NativeDeviceContext> {
   const read = module?.getDeviceContext;
   if (typeof read !== 'function') return {};
-  try {
-    const raw = await Promise.race([
-      read.call(module),
-      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), timeoutMs)),
-    ]);
-    return sanitizeNativeContext(raw);
-  } catch {
-    return {};
-  }
+  return sanitizeNativeContext(await withDeadline(() => read.call(module), timeoutMs));
 }
 
 interface ReactNativeVersion {

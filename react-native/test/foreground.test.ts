@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  hookForeground,
+  hookAppState,
   launchedInBackground,
   msUntilNextUtcDay,
   ROLLOVER_MIN_DELAY_MS,
@@ -24,32 +24,30 @@ function fakeAppState() {
   return { appState, emit: (state: string) => listeners.forEach((l) => l(state)), listeners };
 }
 
-describe('hookForeground', () => {
-  it('fires on active only, and stops after unsubscribe', () => {
+describe('hookAppState', () => {
+  it('passes every change on, and stops after unsubscribe', () => {
     const { appState, emit, listeners } = fakeAppState();
-    const onActive = vi.fn();
-    const unhook = hookForeground(appState, onActive);
-    emit('background');
+    const onChange = vi.fn();
+    const unhook = hookAppState(appState, onChange);
     emit('inactive');
-    expect(onActive).not.toHaveBeenCalled();
+    emit('background');
     emit('active');
-    emit('active');
-    expect(onActive).toHaveBeenCalledTimes(2);
+    expect(onChange.mock.calls).toEqual([['inactive'], ['background'], ['active']]);
     unhook?.();
     expect(listeners.size).toBe(0);
   });
 
   it('never lets a throwing callback reach the host app', () => {
     const { appState, emit } = fakeAppState();
-    hookForeground(appState, () => {
+    hookAppState(appState, () => {
       throw new Error('boom');
     });
     expect(() => emit('active')).not.toThrow();
   });
 
   it('is inert without an AppState, and outside React Native', () => {
-    expect(hookForeground(undefined, () => {})).toBeUndefined();
-    expect(hookForeground({}, () => {})).toBeUndefined();
+    expect(hookAppState(undefined, () => {})).toBeUndefined();
+    expect(hookAppState({}, () => {})).toBeUndefined();
     expect(tryHookAppState(() => {})).toBeUndefined();
   });
 
@@ -59,7 +57,9 @@ describe('hookForeground', () => {
     const { client } = makeClient(transport, {}, memoryStorage(), () => now);
     const { appState, emit } = fakeAppState();
     const pending: Promise<void>[] = [];
-    hookForeground(appState, () => pending.push(client.sendDailyOpen()));
+    hookAppState(appState, (state) => {
+      if (state === 'active') pending.push(client.sendDailyOpen());
+    });
     const opens = () => transport.requests.filter((r) => r.url.endsWith('/api/sdk/v1/open')).length;
 
     await client.sendDailyOpen(); // launch
@@ -158,6 +158,17 @@ describe('day rollover', () => {
     fire();
     expect(onNewDay).toHaveBeenCalledTimes(1);
     expect(at()).toBeDefined();
+  });
+
+  it('waits at least a minute and little more than a day, whatever the clock says', () => {
+    const odd = [0, -1, Date.UTC(1969, 11, 31, 23, 59, 59, 999), NOON, Date.UTC(2099, 0, 1)];
+    for (const now of odd) {
+      const { clock, at } = fakeClock(now, 0.999);
+      scheduleDayRollover(vi.fn(), () => true, clock);
+      const delay = at()! - now;
+      expect(delay).toBeGreaterThanOrEqual(ROLLOVER_MIN_DELAY_MS);
+      expect(delay).toBeLessThanOrEqual(DAY + ROLLOVER_MIN_DELAY_MS + ROLLOVER_SPREAD_MS);
+    }
   });
 
   it('stops, and survives a throwing callback', () => {

@@ -1,11 +1,13 @@
 package dev.revenuehog.reactnative
 
+import android.app.Application
 import android.content.Context
 import android.os.Build
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactMethod
+import com.facebook.react.bridge.ReadableArray
 import com.facebook.react.module.annotations.ReactModule
 import com.google.android.play.core.integrity.IntegrityManagerFactory
 import com.google.android.play.core.integrity.IntegrityServiceException
@@ -84,6 +86,54 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
       } catch (_: Throwable) {
         ""
       }
+
+  /** Watches the system for automatic events. See src/capture.ts. */
+  private val automaticEvents by lazy {
+    (reactApplicationContext.applicationContext as? Application)?.let {
+      AutomaticEvents(it, { reactApplicationContext.currentActivity }, ::emit)
+    }
+  }
+
+  @ReactMethod
+  override fun automaticEventsSupported(promise: Promise) {
+    promise.resolve(true)
+  }
+
+  /** Nothing is wrapped on Android, so [methodWrapping] changes nothing. */
+  @ReactMethod
+  override fun startAutomaticEvents(
+      names: ReadableArray,
+      methodWrapping: Boolean,
+      statuses: String,
+  ) = quietly { automaticEvents?.start(names.toArrayList().filterIsInstance<String>(), statuses) }
+
+  @ReactMethod
+  override fun stopAutomaticEvents() = quietly { automaticEvents?.stop() }
+
+  @ReactMethod
+  override fun reviewPromptRequested() = quietly { automaticEvents?.reviewPromptRequested() }
+
+  /** JavaScript is reloaded, or React Native goes away. */
+  override fun invalidate() {
+    quietly { automaticEvents?.stop() }
+    super.invalidate()
+  }
+
+  /** Reaches JavaScript's `DeviceEventEmitter` on the old and the new architecture. */
+  private fun emit(event: String, payload: Any) = quietly {
+    if (reactApplicationContext.hasActiveReactInstance()) {
+      @Suppress("UNCHECKED_CAST")
+      val body = if (payload is Map<*, *>) Arguments.makeNativeMap(payload as Map<String, Any>) else payload
+      reactApplicationContext.emitDeviceEvent(event, body)
+    }
+  }
+
+  /** Nothing about automatic events may ever reach the app. */
+  private inline fun quietly(work: () -> Unit) {
+    try {
+      work()
+    } catch (_: Throwable) {}
+  }
 
   companion object {
     const val NAME = "RevenueHogAttest"

@@ -38,6 +38,22 @@ export interface AttestModule {
    * do not have it.
    */
   automatedRun?(): string;
+  /**
+   * Whether this device and process are ones automatic events are recorded on:
+   * an iPhone, an iPad or an Android device, not an iPhone app on a Mac and not
+   * an app extension. This one and the next three are optional: binaries built
+   * before 0.11.0 do not have them. See src/capture.ts.
+   */
+  automaticEventsSupported?(): Promise<boolean>;
+  /**
+   * Watches the system for `names`, or carries on with other names. On Android
+   * `rh_session` among them asks for the `RevenueHogAppState` events. `statuses`
+   * is the last `RevenueHogPermissionStatuses` event, or `''`.
+   */
+  startAutomaticEvents?(names: string[], methodWrapping: boolean, statuses: string): void;
+  stopAutomaticEvents?(): void;
+  /** Android: the app is about to ask for the rating prompt. */
+  reviewPromptRequested?(): void;
 }
 
 /**

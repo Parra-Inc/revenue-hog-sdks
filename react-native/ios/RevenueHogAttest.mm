@@ -1,5 +1,7 @@
 #import "RevenueHogAttest.h"
 
+#import <React/RCTInvalidating.h>
+
 // Built as a framework (use_frameworks!) the Swift header lives under the
 // module name; built as a static library it sits next to the sources.
 #if __has_include(<RevenueHogReactNative/RevenueHogReactNative-Swift.h>)
@@ -8,9 +10,17 @@
 #import "RevenueHogReactNative-Swift.h"
 #endif
 
+@interface RevenueHogAttest () <RCTInvalidating>
+@end
+
 // Primitives only: the enrollment protocol lives in TypeScript
 // (src/attestation.ts), where it is tested without a device.
-@implementation RevenueHogAttest
+@implementation RevenueHogAttest {
+  RevenueHogAutomaticEvents *_automaticEvents;
+}
+
+// Set by React Native. Reaches JavaScript on the old and the new architecture.
+@synthesize callableJSModules = _callableJSModules;
 
 RCT_EXPORT_MODULE()
 
@@ -75,6 +85,41 @@ RCT_EXPORT_METHOD(getDeviceContext:(RCTPromiseResolveBlock)resolve reject:(RCTPr
 RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD(NSString *, automatedRun)
 {
   return [RevenueHogAutomatedRun current];
+}
+
+RCT_EXPORT_METHOD(automaticEventsSupported:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+{
+  resolve(@([RevenueHogAutomaticEvents isSupported]));
+}
+
+RCT_EXPORT_METHOD(startAutomaticEvents:(NSArray<NSString *> *)names
+                  methodWrapping:(BOOL)methodWrapping
+                  statuses:(NSString *)statuses)
+{
+  if (_automaticEvents == nil) {
+    __weak RevenueHogAttest *weakSelf = self;
+    _automaticEvents = [[RevenueHogAutomaticEvents alloc] initWithEmit:^(NSString *event, id payload) {
+      [weakSelf.callableJSModules invokeModule:@"RCTDeviceEventEmitter"
+                                        method:@"emit"
+                                      withArgs:@[ event, payload ]];
+    }];
+  }
+  [_automaticEvents startWithNames:names methodWrapping:methodWrapping statuses:statuses];
+}
+
+RCT_EXPORT_METHOD(stopAutomaticEvents)
+{
+  [_automaticEvents stop];
+}
+
+// Android only. Here the system shows the prompt, and the capture sees it.
+RCT_EXPORT_METHOD(reviewPromptRequested) {}
+
+// JavaScript is reloaded, or React Native goes away.
+- (void)invalidate
+{
+  [_automaticEvents stop];
 }
 
 #ifdef RCT_NEW_ARCH_ENABLED

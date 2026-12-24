@@ -82,6 +82,52 @@ describe('PersistentQueue', () => {
     expect(await new PersistentQueue(storage).load()).toEqual([]);
   });
 
+  it('leaves out stored entries that are no requests', async () => {
+    const storage = memoryStorage();
+    const good = { path: '/a', body: '1' };
+    const damaged = [null, 7, 'text', {}, { path: '/b' }, { path: '/b', body: { not: 'text' } }];
+    await storage.setItem('rh_queue', JSON.stringify([...damaged, good]));
+    expect(await new PersistentQueue(storage).load()).toEqual([good]);
+  });
+
+  it('removeHead notices a store that swallows the write', async () => {
+    const storage = memoryStorage();
+    const item = { path: '/a', body: '1' };
+    await new PersistentQueue(storage).append(item);
+    const stuck = { ...storage, setItem: async () => {}, removeItem: async () => {} };
+    expect(await new PersistentQueue(stuck).removeHead(item)).toBe(false);
+  });
+
+  it('removeHead takes one of two equal requests', async () => {
+    const queue = new PersistentQueue(memoryStorage());
+    const item = { path: '/a', body: '1' };
+    await queue.append(item);
+    await queue.append(item);
+    expect(await queue.removeHead(item)).toBe(true);
+    expect(await queue.load()).toEqual([item]);
+  });
+
+  it('removeHead is not confused by a request that is queued meanwhile', async () => {
+    const storage = memoryStorage();
+    const queue = new PersistentQueue(storage);
+    const [first, second, late] = [
+      { path: '/a', body: '1' },
+      { path: '/a', body: '2' },
+      { path: '/a', body: '3' },
+    ] as const;
+    await queue.append(first);
+    await queue.append(second);
+    const busy = {
+      ...storage,
+      setItem: async (key: string, value: string) => {
+        await storage.setItem(key, value);
+        await queue.append(late);
+      },
+    };
+    expect(await new PersistentQueue(busy).removeHead(first)).toBe(true);
+    expect(await queue.load()).toEqual([second, late]);
+  });
+
   it('clear() empties the queue', async () => {
     const queue = new PersistentQueue(memoryStorage());
     await queue.append({ path: '/a', body: '1' });

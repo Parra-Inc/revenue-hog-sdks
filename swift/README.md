@@ -606,9 +606,9 @@ next UTC day.
   exponential backoff (3 attempts), then wait in an on-disk queue (cap
   100). The queue is replayed at launch, on `flush()`, on `identify`, and
   after any request succeeds. Any other `4xx` is dropped. A full queue
-  drops a new event batch rather than an older request, and a request that
-  needs room takes it from the oldest event batch first, so a backlog of
-  events never takes a purchase's place in the queue. The queue file is in
+  takes no new event batch: the events wait in front of it, the newest 1,000.
+  A request that needs room takes it from the oldest event batch, so a backlog
+  of events never takes a purchase's place in the queue. The queue file is in
   the app's Caches directory, which iOS may clear when storage runs low.
 - **Not everything queues.** The daily open ping and `paywallShown` try
   twice and give up. A paywall fetch and the survey fetch try once.

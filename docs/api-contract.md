@@ -148,7 +148,7 @@ out when unknown:
 | `appLanguage` | The app's UI language: iOS `preferredLocalizations.first` (`en`, `pt-BR`), Android a BCP 47 tag (`de-DE`) |
 | `pushPermission` | `authorized`, `denied`, `notDetermined`, `provisional` or `ephemeral`. Android sends only the first two |
 | `deviceClass` | `phone`, `tablet`, `mac`, `vision`, `tv`, `watch`, `foldable` or `desktop` |
-| `installSource` | iOS `app_store`, `testflight` or `xcode`, of which the last two make a test user. Android the installer package (`com.android.vending`) or `sideload` |
+| `installSource` | iOS `app_store`, `testflight` or `xcode`: the first says `Production`, the other two make a test user. Android the installer package (`com.android.vending`) or `sideload`, which say neither |
 
 **Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
 transaction in `jws`. When Apple's signature verifies, the purchase link is
@@ -232,8 +232,8 @@ results and shown as a separate count.
 - `id` is made by the SDK when the event is recorded, at most 64 letters,
   digits and hyphens (0.11.0 and later). The server stores each one once.
 - `environment` is the same as on `/open`. Events from anything but
-  `Production` are kept apart in the dashboard. React Native can't read it on
-  iOS and sends the `installSource` of `/open` instead (0.12.0 and later).
+  `Production` are kept apart in the dashboard. React Native does not send it
+  from iOS. It sends the `installSource` of `/open` along (0.12.0 and later).
 - The reserved `onboarding_step` event takes `{ step, index, value? }`.
   `step` follows the name rules, `index` is an integer from 0 to 99, and
   `value` is cut to 48 characters. An optional `answer` (a string or a

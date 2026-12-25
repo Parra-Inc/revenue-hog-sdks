@@ -504,8 +504,8 @@ Everything else needs the SDK's native code, so rebuild the app after
 updating: `signIn`, `leaving`, `reinstalls`, `widgets`, `launchTime`,
 `stability` and `copies` came with 0.12.0, the others with 0.11.0. On Android
 the new code also sees which of your domains a link is on, and the pushes that
-Firebase shows by itself, which in an older build need `expo-notifications` 55
-or later. In **Expo Go** you get sessions, screens and what you report
+Firebase shows by itself, which in an older build need `expo-notifications`
+0.28.2 or later. In **Expo Go** you get sessions, screens and what you report
 yourself, without the rating prompt. Nothing is recorded on the web, on a Mac,
 an Apple TV or an Apple Vision Pro (an iPad app there is recognized from
 visionOS 26.1 on), or while the SDK is off for a test.
@@ -547,10 +547,12 @@ Good to know:
   front. It does not count while the app is in use, when it is the way back
   from a sign-in, when a notification brought it, or as the address of Expo's
   development tools. On iOS the way back from a page your app opened in the
-  past 10 minutes does not count either. On Android one that comes from your
-  own app or goes to the activity of a library does not. An app that opens
-  every web page, like a browser, sends neither the domain nor the campaign
-  of one.
+  past 10 minutes does not count either, as long as `leaving` and method
+  wrapping are on. On Android one that comes from your own app or goes to the
+  activity of a library does not. An app that opens every web page, like a
+  browser, sends neither the domain nor the campaign of one. The SDK needs a
+  build with 0.12.0 to know that it is in such an app, so leave `links` out
+  until yours has one.
 - **The domain of a link** is known on Android from Android 12 on, and only
   sent when your manifest declares it: `acme.com` for `*.acme.com`. In a build
   from before 0.12.0 it is left out there, and a link that starts the app twice
@@ -597,24 +599,32 @@ Good to know:
 - **Limits.** At most 50 of one name per install and day. The names start
   with `rh_` and do not count toward your 32.
 
-### One line in Android's MainActivity
+### Android: links that open a closed app
 
 Android may end an app that waits in the background. When a push or a link
-brings it back, the activity is made again with the intent it had at first, and
-the new one arrives while JavaScript is still loading. The SDK then misses a
-push that Firebase showed, unless `expo-notifications` 55 or later knows of it,
-and before Android 15 a link too. This closes the gap:
+brings it back, the activity is made again with the intent it had at first. The
+new one follows in `onNewIntent`, before any JavaScript listens, and is lost:
+`Linking.getInitialURL()` does not know the link either, so your app opens on
+its first screen. A few lines in `MainActivity` keep it:
 
 ```kotlin
+private var wasOnScreen = false
+
 override fun onNewIntent(intent: Intent) {
   super.onNewIntent(intent)
-  setIntent(intent)
+  if (!wasOnScreen) setIntent(intent)
+}
+
+override fun onResume() {
+  super.onResume()
+  wasOnScreen = true
 }
 ```
 
-`Linking.getInitialURL()` answers with the latest link from then on. An Expo app
-that generates its `android` folder adds the line with a config plugin
-(`withMainActivity`).
+An Expo app that generates its `android` folder adds them with a config plugin
+(`withMainActivity`). Without them the SDK misses a push that Firebase showed,
+unless `expo-notifications` 0.28.2 or later knows of it, and before Android 15 a
+link too.
 
 ### Screens
 
@@ -697,9 +707,10 @@ The switch covers automatic events and nothing else. The daily open ping and
 the calls you make yourself, such as `track`, go on. If nothing at all may be
 sent before someone agrees, call `configure()` after that.
 
-After a no the SDK keeps today's counts and the short numbers of the last
-notifications and links on the device. They are never sent. They keep the
-limits, and an old open from counting after a yes.
+A no reaches what waits: events that were not sent yet are thrown away, and a
+request that failed is tried again without them. The SDK keeps today's counts
+and the short numbers of the last notifications and links on the device. They
+are never sent. They keep the limits, and an old open from counting after a yes.
 
 ### Privacy answers in the stores
 
@@ -864,9 +875,9 @@ next UTC day.
   exponential backoff (3 attempts), then wait in a queue (cap 100). The
   queue is replayed on `configure()`, on `flush()`, on `identify`, and
   after any request succeeds. Any other `4xx` is dropped. A full queue
-  drops a new event batch rather than an older request, and a request that
-  needs room takes it from the oldest event batch first, so a backlog of
-  events never takes a purchase's place in the queue.
+  takes no new event batch: the events wait in front of it, the newest 1,000.
+  A request that needs room takes it from the oldest event batch, so a backlog
+  of events never takes a purchase's place in the queue.
 - **Not everything queues.** The daily open ping and `paywallShown` try
   twice and give up. A paywall fetch and the survey fetch try once. Session
   totals are kept for 7 days and sent again until the server has them.

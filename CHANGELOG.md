@@ -44,10 +44,19 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   it twice, as an iPhone with iOS 27.2.1 did.
 - React Native: events from a TestFlight build counted as events of the App Store
   version for somebody who logged in on a day whose open was sent already.
+- All SDKs: after `setAutomaticEventsEnabled(false)` a request that was waiting
+  for its next attempt still went out with automatic events in it.
+- All SDKs: events were lost when the offline queue was full or could not be
+  written. They wait in front of it now, the newest 1,000.
+- Swift and React Native: after a second `configure()` the client before it could
+  undo changes to the offline queue. In React Native events went missing that way
+  too.
 - React Native: storage that could not be read, such as a secure store while the
   phone is locked, counted as empty. The SDK then made a new App Attest key and
   could write over the offline queue, waiting events and the list of reported
   purchases. An adapter's `getItem` has to reject what it cannot read.
+- React Native: a visit that began while storage did not answer was not counted.
+  It is now, as soon as storage does.
 
 ## 0.11.0 (2026-12-24)
 

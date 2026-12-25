@@ -163,11 +163,12 @@ RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembere
   to wrap.
 - `setAutomaticEventsEnabled(false)` is kept across launches until it is called
   with `true`. It also throws away what was recorded and not sent yet: this is
-  what an app calls when a person withdraws their consent. It works before
-  `configure()` too, and then nothing is recorded in between. What stays on the
-  device is never sent: today's counts for the limits below, and in React Native
-  the short numbers of the last 20 opens, which keep an old one from counting
-  after a yes.
+  what an app calls when a person withdraws their consent. A request that failed
+  is tried again without it, so every body is made right before it goes out. It
+  works before `configure()` too, and then nothing is recorded in between. What
+  stays on the device is never sent: today's counts for the limits below, and in
+  React Native the short numbers of the last 20 opens, with a note of the groups
+  they are complete for. They keep an old one from counting after a yes.
 - `enableAutomaticEvents: false` means never. The switch at run time cannot
   bring back what the options leave out.
 - The server can switch events off too, for one SDK version or for one app. It
@@ -231,7 +232,7 @@ A sign-in the SDK saw by itself and the app reports too, or the other way round,
 with the same provider and result within 30 seconds, counts once. `other` fits
 every provider: behind a sign-in service the SDK cannot tell who was asked. When
 the SDK had recorded `other` and the app names the provider, the event takes that
-name, as long as it was not sent yet.
+name, as long as no request has taken it along yet.
 
 `purchase`, `purchaseCancelled` and `purchaseFailed` fill in the product of the
 last `purchaseStarted` in the past 30 minutes when none is given.
@@ -424,8 +425,8 @@ to the front. Swiping one away is not an open.
   library that has not answered after 2 seconds is asked again the next time.
 - **React Native on Android** also has the native module tell of a push that
   Firebase shows by itself. The library and the module know it by the same ID, so
-  it counts once. Before version 55 the library gives such a push no ID, and then
-  only the module tells of it.
+  it counts once. Before version 0.28.2 the library gives such a push no ID, and
+  then only the module tells of it.
 - **Android.** A push that Firebase shows by itself opens the app with
   `google.message_id` in the intent. That key is not part of Android: it is from
   Firebase's open source code. One ID counts once per process, because an app may
@@ -459,10 +460,11 @@ scheme, for example from a mail, a website, a QR code or another app.
   When the system had ended the app and kept it among the recent ones, what opens
   it goes to `onNewIntent` before anybody listens, and `getIntent()` still has the
   old one. A link up to Android 14 and a push that Firebase shows by itself are
-  missed there, unless the activity calls `setIntent(intent)` or
-  `expo-notifications` knows the push. And after an update from a version that
-  kept no short numbers, the intent of the activity can be from before: in that
-  first launch neither a link nor a push from it counts as a cold open.
+  missed there, unless the activity calls `setIntent(intent)` for an intent that
+  comes before its first `onResume()`, or `expo-notifications` knows the push. And
+  the intent of the activity can be from a time nobody kept short numbers of:
+  before an update to 0.12.0, or while the group was off. In the first launch
+  after that neither a link nor a push from it counts as a cold open.
 - **Android.** The `VIEW` intent an activity is created with, unless it comes
   from the list of recent apps or a saved state, and the later ones through
   AndroidX's `addOnNewIntentListener`, where the activity has it. `configure()`
@@ -479,8 +481,9 @@ What does not count:
   `com.googleusercontent.apps.`, `msauth.`, `db-`) or by the names of its
   parameters: `code` or `error` together with `state`, `access_token`,
   `id_token`, `oauth_token`, `oauth_verifier` or `SAMLResponse`.
-- The way back from a page the app itself opened less than 10 minutes ago, where
-  the SDK sees that: a checkout in the browser, for example.
+- The way back from a page the app itself opened less than 10 minutes ago: a
+  checkout in the browser, for example. Not on Android, and in React Native only
+  where the `leaving` group and method wrapping are on.
 - The link of a notification that was just opened, within 5 seconds, or when both
   started the app.
 - The addresses of Expo's development tools: the schemes `exp`, `exps` and
@@ -506,7 +509,9 @@ declares as its own. For `*.acme.com` it is `acme.com`, because what stands befo
 it can name a customer. iOS does not tell an app which domains are its own, so
 there the domain is sent as it stands in the link, also `customer.acme.com`. An
 app that opens every web address, such as a browser, sends only `cold` and `kind`
-of a `web` link: the rest would tell where people go.
+of a `web` link: the rest would tell where people go. React Native cannot tell
+without the native code of 0.12.0, so until such an app has it, it leaves the
+group out.
 Nothing else of a link ever leaves the device.
 
 ## Sign-ins

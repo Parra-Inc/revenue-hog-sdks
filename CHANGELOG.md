@@ -14,8 +14,11 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 - All SDKs: four groups that stay off until an app asks for them: `screens`,
   `launchTime`, `stability` (crashes, hangs, out of memory) and `copies`.
 - All SDKs: `screen(name)`, `signInFinished` and `notificationOpened` for what no
-  SDK can see by itself. Swift and React Native: `ownPages` in the options, to
-  tell the app's own pages apart, for example the terms.
+  SDK can see by itself.
+- Swift and Android: `openedFromLink`, for an app that switched method wrapping
+  off and for an activity without AndroidX.
+- Swift and React Native: `ownPages` in the options, to tell the app's own pages
+  apart, for example the terms.
 
 ### Changed
 - React Native: opens from notifications are read from `expo-notifications`, now

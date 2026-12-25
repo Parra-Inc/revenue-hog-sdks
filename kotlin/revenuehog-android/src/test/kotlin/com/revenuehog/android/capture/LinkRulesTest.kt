@@ -135,6 +135,29 @@ class LinkRulesTest {
     }
 
     @Test
+    fun `only a domain with one part behind it can be a short link`() {
+        fun key(address: String) = LinkRules.shortLink(address, acme)?.key
+        assertEquals("Spring_24-a", key("https://go.acme.com/Spring_24-a?utm_source=x#top"))
+        for (address in listOf(
+            "https://go.acme.com", "https://go.acme.com/", "https://go.acme.com/a/b", "https://go.acme.com/a/", "https://go.acme.com//a",
+            "https://go.acme.com/a%20b", "https://go.acme.com/a.html", "https://go.acme.com/é", "https://go.acme.com?/spring",
+            "https://go.acme.com/" + "a".repeat(65), "acme://go.acme.com/spring", "acme:/spring",
+            "https://go.acme.com/spring?code=1&state=2",
+        )) assertNull(address, key(address))
+        assertNull(LinkRules.shortLink("https://go.acme.com/spring", OwnApp("com.acme.browser", opensEveryPage = { true })))
+    }
+
+    @Test
+    fun `a short link names the click only when it looks like one`() {
+        fun click(address: String) = LinkRules.shortLink(address, acme)?.clickId
+        assertEquals("01JFZ0000000000000000000AB", click("https://go.acme.com/a?b=1&rh_cid=01JFZ0000000000000000000AB#c"))
+        for (address in listOf(
+            "https://go.acme.com/a", "https://go.acme.com/a?rh_cid=secret", "https://go.acme.com/a#rh_cid=01JFZ0000000000000000000AB",
+            "https://go.acme.com/a?my_rh_cid=01JFZ0000000000000000000AB",
+        )) assertNull(address, click(address))
+    }
+
+    @Test
     fun `there is none for the way back from a library's page`() {
         assertNull(LinkRules.event("acme://paid", cold = false, "com.stripe.android.StripeBrowserLauncherActivity", acme))
         assertNull(LinkRules.event("content://media/1", cold = true, activity = null, acme))

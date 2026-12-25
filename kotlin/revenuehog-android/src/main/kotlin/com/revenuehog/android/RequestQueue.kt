@@ -43,20 +43,20 @@ internal class RequestQueue(
     }
 
     /**
-     * Appends [item], keeping the queue to [maxCount]. Event batches make the
-     * room, oldest first; only when none is queued does the oldest request
-     * go. A batch never makes room for itself: a full queue does not take it.
-     * So a backlog of events can never cost a purchase's attribution or
+     * Appends [item], keeping the queue to [maxCount]. Event batches and taps on
+     * links make the room, oldest first; only when none is queued does the
+     * oldest request go. They never make room for themselves: a full queue does
+     * not take them. So a backlog of events can never cost a purchase's attribution or
      * feedback its place. A login never goes, because one person would be two
      * users without it. Returns whether [item] was written.
      */
     fun append(item: PendingRequest): Boolean {
         val items = load().toMutableList()
-        if (items.size >= maxCount && item.isEventBatch) return false
+        if (items.size >= maxCount && item.isOnlyEvents) return false
         items.add(item)
         while (items.size > maxCount) {
-            val batch = items.indexOfFirst { it.isEventBatch }
-            val victim = if (batch == -1) items.indexOfFirst { !it.isLogin } else batch
+            val spare = items.indexOfFirst { it.isOnlyEvents }
+            val victim = if (spare == -1) items.indexOfFirst { !it.isLogin } else spare
             items.removeAt(maxOf(victim, 0))
         }
         return item in items && save(items)
@@ -74,7 +74,7 @@ internal class RequestQueue(
         return save(items.drop(1))
     }
 
-    /** Keeps only the queued events that [stays] accepts, and drops a batch that ends up empty. */
+    /** Keeps only the queued events and taps that [stays] accepts, and drops a batch that ends up empty. */
     fun keepEvents(stays: (JSONObject) -> Boolean) {
         val items = load()
         val kept = items.mapNotNull { it.keepEvents(stays) }
@@ -88,9 +88,15 @@ internal class RequestQueue(
     }
 }
 
-/** Event batches are what a full queue gives up first (see [RequestQueue.append]). */
 internal val PendingRequest.isEventBatch: Boolean
     get() = path == Payloads.EVENTS_PATH
+
+internal val PendingRequest.isLinkTap: Boolean
+    get() = path == Payloads.LINK_TAP_PATH
+
+/** What a full queue gives up first (see [RequestQueue.append]). */
+internal val PendingRequest.isOnlyEvents: Boolean
+    get() = isEventBatch || isLinkTap
 
 /** A login, which makes one user of two. The current user reported again, or their attributes, are none. */
 internal val PendingRequest.isLogin: Boolean
@@ -100,16 +106,23 @@ internal val PendingRequest.isLogin: Boolean
         false
     }
 
-/** The request with only the events that [stays] accepts. Null for a batch that ends up empty. */
-internal fun PendingRequest.keepEvents(stays: (JSONObject) -> Boolean): PendingRequest? = try {
-    val json = if (isEventBatch) JSONObject(body) else null
-    val events = json?.getJSONArray("events")?.let { all -> (0 until all.length()).map { all.getJSONObject(it) } }.orEmpty()
-    val kept = events.filter(stays)
-    when {
-        json == null || kept.size == events.size -> this
-        kept.isEmpty() -> null
-        else -> copy(body = json.put("events", JSONArray(kept)).toString())
+/**
+ * The request with only the events that [stays] accepts. Null for a batch that
+ * ends up empty. A tap on a link goes as its event would.
+ */
+internal fun PendingRequest.keepEvents(stays: (JSONObject) -> Boolean): PendingRequest? {
+    if (isLinkTap) return takeIf { stays(JSONObject().put("name", AutomaticGate.LINK_OPENED)) }
+    if (!isEventBatch) return this
+    return try {
+        val json = JSONObject(body)
+        val events = json.getJSONArray("events").let { all -> (0 until all.length()).map(all::getJSONObject) }
+        val kept = events.filter(stays)
+        when {
+            kept.size == events.size -> this
+            kept.isEmpty() -> null
+            else -> copy(body = json.put("events", JSONArray(kept)).toString())
+        }
+    } catch (_: Throwable) {
+        this
     }
-} catch (_: Throwable) {
-    this
 }

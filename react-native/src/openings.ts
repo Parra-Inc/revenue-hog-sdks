@@ -16,7 +16,7 @@ import {
 } from './automaticEvents';
 import type { NativeCapture, Seen } from './capture';
 import { Echoes } from './echoes';
-import { readLink } from './links';
+import { readLink, shortLink, type ShortLink } from './links';
 import type { Logger } from './logger';
 import { lastTap, opensApp } from './notifications';
 import { Presence } from './presence';
@@ -39,6 +39,7 @@ interface WaitingLink {
   at: number;
   /** Given to one that can be seen again, after a reload for example. */
   sighting?: Sighting;
+  short?: ShortLink;
 }
 
 /** What belongs to the process and not to one `configure()`: calling that again opens nothing. */
@@ -76,12 +77,16 @@ export interface OpeningsDeps {
   log: Logger;
   os: 'ios' | 'android';
   native: Pick<NativeCapture, 'followsApp' | 'followsOpens' | 'isReload' | 'isBrowser'>;
-  /** The `sighting` tells whether it is known already. */
+  /**
+   * The `sighting` tells whether it is known already, and `short` which short
+   * link it was, if it looks like one.
+   */
   record: (
     name: AutomaticEventName,
     properties: EventProperties,
     at: number,
-    sighting?: Sighting
+    sighting?: Sighting,
+    short?: ShortLink
   ) => void;
   process?: OpeningProcess;
 }
@@ -170,7 +175,11 @@ export class Openings {
       if (isPast || at < (this.process.onSince.get(name) ?? 0)) await gate.note(sighting.mark);
       else if (name !== LINK) await this.tapped(properties, at, sighting);
       else if (this.isOld(LINK, sighting, properties)) await gate.note(sighting.mark);
-      else await this.expect({ properties, at, sighting });
+      else {
+        // The ID is that of the task, a space and the address.
+        const short = this.short(id.slice(id.indexOf(' ') + 1));
+        await this.expect({ properties, at, sighting, short });
+      }
     });
   }
 
@@ -341,7 +350,7 @@ export class Openings {
     const sighting = { mark: markOf('link', address!), mayBeOld };
     const isNews = !onlyNote && !this.isOld(LINK, sighting, properties);
     await gate.startedWith(sighting.mark);
-    if (isNews) await this.expect({ properties, at, sighting });
+    if (isNews) await this.expect({ properties, at, sighting, short: this.short(address!) });
     else await gate.note(sighting.mark);
   }
 
@@ -359,7 +368,7 @@ export class Openings {
       if (!properties) return;
       // Many apps hand it to their activity, and then it looks like the link that started the app.
       if (os === 'android') await gate.note(markOf('link', address));
-      if (!isInUse) await this.expect({ properties, at });
+      if (!isInUse) await this.expect({ properties, at, short: this.short(address) });
     });
   }
 
@@ -375,6 +384,11 @@ export class Openings {
     return { cold, ...rest, ...(host && os === 'ios' ? { host } : {}) };
   }
 
+  /** A browser gets every address there is, and those are nobody's short links. */
+  private short(address: string): ShortLink | undefined {
+    return this.deps.native.isBrowser ? undefined : shortLink(address);
+  }
+
   private async expect(link: WaitingLink): Promise<void> {
     if (this.isExplained(link)) return this.settle(link);
     this.process.waiting.push(link);
@@ -383,8 +397,8 @@ export class Openings {
 
   private async settle(link: WaitingLink): Promise<void> {
     const { gate, record } = this.deps;
-    const { properties, at, sighting } = link;
-    if (!this.isExplained(link)) record(LINK, properties, at, sighting);
+    const { properties, at, sighting, short } = link;
+    if (!this.isExplained(link)) record(LINK, properties, at, sighting, short);
     else if (sighting) await gate.note(sighting.mark);
   }
 

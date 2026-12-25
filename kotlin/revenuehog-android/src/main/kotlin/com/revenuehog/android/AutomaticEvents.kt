@@ -41,7 +41,8 @@ enum class AutomaticEvent(internal vararg val names: String) {
 
     /**
      * A link opened the app: that it did, which of the app's own domains it
-     * was on, and `utm_source` and `utm_campaign`. Never the rest of it.
+     * was on, and `utm_source` and `utm_campaign`. Never the rest of it. A tap
+     * on one of the app's own short links is also counted for that link.
      */
     LINKS(AutomaticGate.LINK_OPENED),
 

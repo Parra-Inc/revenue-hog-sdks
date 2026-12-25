@@ -15,6 +15,7 @@ import {
 import { NativeCapture, type Seen } from './capture';
 import { Echoes } from './echoes';
 import { uuid } from './ids';
+import type { ShortLink } from './links';
 import { Logger } from './logger';
 import { Openings, type OpeningProcess } from './openings';
 import { readOwnPages } from './ownPages';
@@ -26,7 +27,15 @@ import {
   purchaseOutcome,
   type PurchaseOutcome,
 } from './purchaseErrors';
-import { EVENTS_PATH, IDENTIFY_PATH, isLogin, MAX_QUEUED, PersistentQueue, sameRequest } from './queue';
+import {
+  EVENTS_PATH,
+  IDENTIFY_PATH,
+  isLogin,
+  LINK_TAP_PATH,
+  MAX_QUEUED,
+  PersistentQueue,
+  sameRequest,
+} from './queue';
 import { deviceEvents } from './reactNative';
 import { screenName } from './sessionRecords';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
@@ -97,6 +106,7 @@ const IMPRESSION_PATH = '/api/sdk/v1/paywall/impression';
 const OPEN_PATH = '/api/sdk/v1/open';
 const CHURN_SURVEY_PATH = '/api/sdk/v1/churn-survey';
 const CHURN_RESPONSE_PATH = '/api/sdk/v1/churn-survey/response';
+const LINK_DOMAINS_PATH = '/api/sdk/v1/links';
 const FEEDBACK_PATH = '/api/sdk/v1/feedback';
 const PROPERTIES_PATH = '/api/sdk/v1/properties';
 const MAX_PROPERTIES_PER_CALL = 20;
@@ -139,6 +149,10 @@ const SIGN_IN_PROVIDERS: readonly SignInProvider[] = [
 ];
 const SIGN_IN_RESULTS: readonly SignInResult[] = ['finished', 'cancelled', 'failed'];
 const SIGN_IN = 'rh_sign_in_finished';
+const LINK = 'rh_opened_from_link';
+const LINK_DOMAINS_KEY = 'rh_link_domains';
+/** Short links on a new domain count a day later at the latest. */
+const LINK_DOMAINS_LAST_MS = 86_400_000;
 
 export interface ClientSeams {
   device?: DeviceContext;
@@ -350,8 +364,8 @@ export class HogClient {
       log: this.log,
       os: this.device.platform,
       native: this.capture,
-      record: (name, properties, at, sighting) =>
-        void this.recordAutomatic(name, properties, at, sighting),
+      record: (name, properties, at, sighting, short) =>
+        void this.recordAutomatic(name, properties, at, sighting, short),
       process: seams.openingProcess,
     });
   }
@@ -520,14 +534,15 @@ export class HogClient {
 
   /**
    * Records something the SDK noticed by itself, if every switch allows it and
-   * its limits are not used up. A `sighting` tells whether it is known already.
-   * Never rejects.
+   * its limits are not used up. A `sighting` tells whether it is known already,
+   * and `short` which short link it was, if it was one. Never rejects.
    */
   recordAutomatic(
     name: AutomaticEventName,
     properties?: EventProperties,
     at: number = this.now(),
-    sighting?: Sighting
+    sighting?: Sighting,
+    short?: ShortLink
   ): Promise<void> {
     // Asked now and when its turn comes: what happened while it was off stays
     // unrecorded, also when somebody switches it on in between.
@@ -537,7 +552,56 @@ export class HogClient {
       if (!(await this.gate.admit(name, at, sighting))) return;
       this.log.debug(`recorded ${name}`);
       await this.bufferEvent(name, properties, at, since);
+      // Nothing waits for the list of domains.
+      if (short) void this.countTap(short, at, since);
     });
+  }
+
+  /**
+   * iOS opens the app for one of its own short links without asking the
+   * browser, and Android may, so the server only hears of the tap from here.
+   * Any other link stays on the phone. Never rejects.
+   */
+  private async countTap({ host, key, clickId }: ShortLink, at: number, since: number): Promise<void> {
+    const domains = await this.linkDomains();
+    if (!domains.includes(host)) return;
+    await this.run(async () => {
+      if (!this.maySend(LINK, since)) return;
+      await this.recallInstallSource();
+      const environment = this.paywallEnvironment();
+      await this.send(LINK_TAP_PATH, {
+        bundleId: this.device.bundleId ?? 'unknown',
+        platform: this.device.platform,
+        host,
+        key,
+        // The server counts a tap once, however often it hears of it.
+        id: uuid(),
+        openedAt: new Date(at).toISOString(),
+        ...(clickId ? { clickId } : {}),
+        ...(environment ? { environment } : {}),
+        ...(this.installSource ? { installSource: this.installSource } : {}),
+        ...(this.device.deviceModel ? { deviceModel: this.device.deviceModel } : {}),
+      });
+    });
+  }
+
+  /**
+   * The domains whose links open this app. Asked for when a web link opened it,
+   * at most once a day, so an app without such links never asks. Without an
+   * answer the last one counts. Never rejects.
+   */
+  private async linkDomains(): Promise<unknown[]> {
+    type Stored = { at?: unknown; domains?: unknown } | null | undefined;
+    const { at, domains: known } = ((await readJson(this.storage, LINK_DOMAINS_KEY)) as Stored) ?? {};
+    const isFresh = typeof at === 'number' && Math.abs(this.now() - at) < LINK_DOMAINS_LAST_MS;
+    const domains = isFresh ? undefined : (await this.ask(LINK_DOMAINS_PATH))?.domains;
+    if (!Array.isArray(domains)) return Array.isArray(known) ? known : [];
+    try {
+      await this.storage.setItem(LINK_DOMAINS_KEY, JSON.stringify({ at: this.now(), domains }));
+    } catch {
+      // it is asked for again then
+    }
+    return domains;
   }
 
   private seen(seen: Seen): void {
@@ -1450,6 +1514,7 @@ export class HogClient {
       if (own.length < waiting.length) await this.saveEventBuffer(own);
     });
     const queued = this.queue.rewrite((item) => {
+      if (item.path === LINK_TAP_PATH) return null;
       if (item.path !== EVENTS_PATH) return item;
       const body = filterEvents(item.body, (name) => !isAutomatic(name));
       if (body === null) return null;
@@ -1572,29 +1637,37 @@ export class HogClient {
   }
 
   private async fetchChurnSurvey(): Promise<Record<string, unknown> | null> {
-    const params = [
-      ['bundleId', this.device.bundleId ?? 'unknown'],
-      ['platform', this.device.platform],
-      ['appUserId', await this.appUserId()],
-      ...(this.device.locale ? [['locale', this.device.locale]] : []),
-    ]
-      .map(([k, v]) => `${k}=${encodeURIComponent(v as string)}`)
+    return this.ask(CHURN_SURVEY_PATH, { appUserId: await this.appUserId(), locale: this.device.locale });
+  }
+
+  /**
+   * What the server says about this app. Null without an answer, which is never
+   * worth a second try: nothing is lost by asking later. Never rejects.
+   */
+  private async ask(
+    path: string,
+    more: Record<string, string | undefined> = {}
+  ): Promise<Record<string, unknown> | null> {
+    const params = Object.entries({
+      bundleId: this.device.bundleId ?? 'unknown',
+      platform: this.device.platform,
+      ...more,
+    })
+      .flatMap(([name, value]) => (value ? `${name}=${encodeURIComponent(value)}` : []))
       .join('&');
     try {
-      const res = await this.fetchFn(`${this.baseUrl}${CHURN_SURVEY_PATH}?${params}`, {
+      const res = await this.fetchFn(`${this.baseUrl}${path}?${params}`, {
         method: 'GET',
         headers: attestationHeaders(await this.resolveAttestation()),
       });
       if (res.status < 200 || res.status >= 300 || typeof res.text !== 'function') {
-        this.log.warn(`${res.status} from ${CHURN_SURVEY_PATH}`);
+        this.log.warn(`${res.status} from ${path}`);
         return null;
       }
       const parsed = JSON.parse(await res.text()) as unknown;
       return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
     } catch (e) {
-      this.log.debug(
-        `network error on ${CHURN_SURVEY_PATH}: ${e instanceof Error ? e.message : String(e)}`
-      );
+      this.log.debug(`no answer from ${path}: ${e instanceof Error ? e.message : String(e)}`);
       return null;
     }
   }
@@ -1882,12 +1955,16 @@ export class HogClient {
    * merged away. Not while a login waits behind it: the server would hear of the
    * new user from this request, and only then that it is the one it knows. An
    * event batch goes out without the automatic events that were switched off
-   * `since` it was read.
+   * `since` it was read, and a tap on a link not at all when those are.
    */
   private async currentBody(item: PendingRequest, since: number): Promise<Body> {
     if (item.path === EVENTS_PATH) {
       await this.gate.load();
       return () => filterEvents(item.body, (name) => this.maySend(name, since));
+    }
+    if (item.path === LINK_TAP_PATH) {
+      await this.gate.load();
+      return () => (this.maySend(LINK, since) ? item.body : null);
     }
     if (item.path !== ATTRIBUTE_PATH || (await this.loginIsQueued())) return item.body;
     try {

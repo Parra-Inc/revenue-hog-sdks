@@ -11,6 +11,14 @@ internal data class OpenedLink(
     val campaign: String?,
 )
 
+/** What names a short link, for an address like `https://go.example.com/spring`. */
+internal data class ShortLink(
+    val host: String,
+    val key: String,
+    /** The click that a browser counted before it handed over to the app. */
+    val clickId: String?,
+)
+
 /** Reads links that opened the app. Nothing here touches Android, and nothing keeps the link. */
 internal object LinkRules {
     /**
@@ -57,6 +65,21 @@ internal object LinkRules {
     }
 
     /**
+     * What names a short link, if [address] looks like one. It is never part
+     * of the event, and the client only sends it when the domain is one that
+     * the server named as the app's own.
+     */
+    fun shortLink(address: String, app: OwnApp): ShortLink? {
+        val host = read(address)?.takeIf { it.kind == WEB }?.host ?: return null
+        val path = address.substringAfter("://").substringBefore('#').substringBefore('?')
+        val key = path.substringAfter('/', "")
+        if (!KEY.matches(key) || app.isBrowser) return null
+        val query = address.substringBefore('#').substringAfter('?', "")
+        val clickId = query.split('&').firstOrNull { it.startsWith("rh_cid=") }?.substringAfter('=')
+        return ShortLink(host, key, clickId?.takeIf(CLICK_ID::matches))
+    }
+
+    /**
      * Whether a link with this [scheme] and these names of [parameters], both
      * in lowercase, is how a provider sends somebody back to the app after a
      * sign-in. The names are those of OAuth 2, OpenID Connect, OAuth 1 and
@@ -99,6 +122,8 @@ internal object LinkRules {
     private val CALLBACK_SCHEMES = setOf("msauth")
     private val CALLBACK_PREFIXES = listOf("com.googleusercontent.apps.", "msauth.", "db-")
     private val TOKENS = listOf("access_token", "id_token", "oauth_token", "oauth_verifier", "samlresponse")
+    private val KEY = Regex("[A-Za-z0-9_-]{1,64}")
+    private val CLICK_ID = Regex("[A-Za-z0-9]{26}")
     private val TAG = Regex("[\\p{L}\\p{M}\\p{N} ._+-]{1,40}")
 
     /** The server takes no longer domain. */

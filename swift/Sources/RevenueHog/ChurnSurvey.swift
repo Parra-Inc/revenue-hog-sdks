@@ -250,30 +250,9 @@ extension HogClient {
     }
 
     private func fetchChurnSurvey() async -> ChurnSurveyResponsePayload? {
-        var components = URLComponents(
-            url: options.baseURL.appendingPathComponent("/api/sdk/v1/churn-survey"),
-            resolvingAgainstBaseURL: false
-        )
-        var query = [
-            URLQueryItem(name: "bundleId", value: device.bundleId),
-            URLQueryItem(name: "platform", value: device.platform),
-            URLQueryItem(name: "appUserId", value: appUserId),
-        ]
+        var query = [URLQueryItem(name: "appUserId", value: appUserId)]
         if let locale = device.locale { query.append(URLQueryItem(name: "locale", value: locale)) }
-        components?.queryItems = query
-        guard let url = components?.url else { return nil }
-        let headers = await requestHeaders()
-        do {
-            let response = try await transport.get(url: url, headers: headers)
-            guard (200..<300).contains(response.status) else {
-                log.warn("\(response.status) from /api/sdk/v1/churn-survey")
-                return nil
-            }
-            return try? JSONDecoder().decode(ChurnSurveyResponsePayload.self, from: response.body)
-        } catch {
-            log.debug("network error on /api/sdk/v1/churn-survey: \(error.localizedDescription)")
-            return nil
-        }
+        return await ask("/api/sdk/v1/churn-survey", query)
     }
 
     /// Auto-renew states of this user's current subscriptions, from StoreKit.

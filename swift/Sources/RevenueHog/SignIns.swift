@@ -13,7 +13,8 @@ extension HogClient {
         // The page of a sign-in service, for example, which then asks someone.
         let who = provider == Self.unknownProvider ? nil : provider
         guard let told = signIns.echo(of: result, about: who, from: source, at: at) else {
-            return recordAutomatic(AutomaticEvent.signInFinished, properties, at: at)
+            recordAutomatic(AutomaticEvent.signInFinished, properties, at: at)
+            return
         }
         log.debug("this sign-in is already recorded")
         // The app knows who that was.

@@ -21,6 +21,11 @@ them twice. What makes two IDs one person is under "Logins" in
   switched on. It is what your server signed the user ID with. Without it such an
   app could not report who its Android users are, because RevenueHog does not
   verify Android installs.
+- All SDKs: taps on your own short links that open the app without a browser. iOS
+  does that where the app is installed, and RevenueHog never heard of them. The SDK
+  reports such a tap when the link is on one of your link domains, without a user
+  ID. Of any other link it still sends nothing but the domain and the campaign
+  tags. The group `links` switches it on and off.
 
 ### Changed
 - All SDKs: a second user ID within ten seconds of the first is taken for the same

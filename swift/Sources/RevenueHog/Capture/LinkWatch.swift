@@ -24,6 +24,15 @@ struct OpenedLink: Equatable {
     var host: String?
     var source: String?
     var campaign: String?
+    /// The one part of an address like `https://go.example.com/spring`, which is
+    /// how a short link looks. Never part of the event: the client only sends it
+    /// when the domain is one that the server named as the app's own.
+    var key: String?
+    /// The click that a browser counted before it handed over to the app.
+    var clickId: String?
+
+    /// What the two are called on their way to the client.
+    static let keyName = "shortKey", clickName = "clickId"
 
     /// Nil when nobody followed a link from outside: a file, the way back from
     /// a sign-in, a tap on the app's own widget, or a tool of a developer.
@@ -47,7 +56,11 @@ struct OpenedLink: Equatable {
         kind = isWeb ? .web : .app
         // In a browser the domain and the tags would tell where people go.
         if isWeb, isBrowser { return }
-        if kind == .web { host = Self.domain(parts.host) }
+        if kind == .web {
+            host = Self.domain(parts.host)
+            key = Self.shortKey(parts.percentEncodedPath)
+            clickId = Self.clickId(in: parts)
+        }
         source = Self.tag("utm_source", in: parts)
         campaign = Self.tag("utm_campaign", in: parts)
     }
@@ -79,6 +92,22 @@ struct OpenedLink: Equatable {
               host.contains("."), !host.split(separator: ".", omittingEmptySubsequences: false).contains("")
         else { return nil }
         return host
+    }
+
+    private static let letters = Set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+    private static func shortKey(_ path: String) -> String? {
+        let key = path.dropFirst()
+        guard (1...64).contains(key.count), key.allSatisfy({ letters.contains($0) || $0 == "_" || $0 == "-" })
+        else { return nil }
+        return String(key)
+    }
+
+    private static func clickId(in parts: URLComponents) -> String? {
+        guard let id = parts.queryItems?.first(where: { $0.name == "rh_cid" })?.value, id.count == 26,
+              id.allSatisfy(letters.contains)
+        else { return nil }
+        return id
     }
 
     private static let tagCharacters = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: " ._-+"))
@@ -163,6 +192,8 @@ extension AutomaticCapture {
         properties["host"] = link.host
         properties["source"] = link.source
         properties["campaign"] = link.campaign
+        properties[OpenedLink.keyName] = link.key
+        properties[OpenedLink.clickName] = link.clickId
         tell("rh_opened_from_link", properties, at: at)
     }
 

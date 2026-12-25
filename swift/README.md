@@ -327,7 +327,7 @@ On iPhone and iPad the SDK records a short list of things by itself:
 | `.sharing` | The share sheet was used or closed, and whether it was Messages, Mail, AirDrop, Copy or saving a picture. Any other app is only "other". |
 | `.screenshots` | Someone took a screenshot |
 | `.notifications` | Someone opened the app from a notification, and whether that was a push from a server or one your app scheduled |
-| `.links` | A link opened the app, a universal link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. |
+| `.links` | A link opened the app, a universal link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. A tap on one of your own RevenueHog short links also counts for that link. |
 | `.signIn` | A sign-in finished, was cancelled or failed, after how many seconds, and with which provider. Never who it was. |
 | `.leaving` | Someone left for your app's page in Settings, the App Store or a link. Of a link only whether it was a page, a mail, a call or another app, and which of your `ownPages`. |
 | `.reinstalls` | Someone deleted the app and is back |

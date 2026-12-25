@@ -2,12 +2,14 @@ package com.revenuehog.android
 
 import com.revenuehog.android.capture.LinkRules
 import com.revenuehog.android.capture.OwnApp
+import com.revenuehog.android.capture.ShortLink
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executor
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.locks.ReentrantLock
 import kotlin.concurrent.withLock
+import kotlin.math.abs
 
 /**
  * All SDK state and networking. Every public entry point runs on [executor]
@@ -320,8 +322,38 @@ internal class HogClient(
         automaticTask { tick ->
             // It can ask the system, so not for something that is switched off.
             if (!automatic.allows(AutomaticGate.LINK_OPENED)) return@automaticTask
-            LinkRules.event(address, cold, activity, app)?.let { record(AutomaticGate.LINK_OPENED, it, at, tick) }
+            val event = LinkRules.event(address, cold, activity, app) ?: return@automaticTask
+            if (record(AutomaticGate.LINK_OPENED, event, at, tick)) LinkRules.shortLink(address, app)?.let { countTap(it, at) }
         }
+    }
+
+    /**
+     * Android may open the app for one of its own short links without asking
+     * the browser, and then the server only hears of the tap from here. Any
+     * other link stays on the phone.
+     */
+    private fun countTap(link: ShortLink, at: Long) {
+        if (link.host !in linkDomains() || !automatic.allows(AutomaticGate.LINK_OPENED)) return
+        send(Payloads.LINK_TAP_PATH, Payloads.linkTap(device, link, newId(), isoUtc(at)))
+    }
+
+    /**
+     * The domains whose links open this app. Asked for when a web link opened
+     * it, at most once a day, so an app without such links never asks. Without
+     * an answer the last one counts.
+     */
+    private fun linkDomains(): List<String> {
+        val known = try {
+            JSONObject(store.get(KEY_LINK_DOMAINS) ?: "{}")
+        } catch (_: Throwable) {
+            JSONObject()
+        }
+        val at = now()
+        val isFresh = known.has("at") && abs(at - known.optLong("at")) < LINK_DOMAINS_LAST_MS
+        val fresh = if (isFresh) null else ask(Payloads.LINK_DOMAINS_PATH)?.optJSONArray("domains")
+        if (fresh != null) store.put(KEY_LINK_DOMAINS, JSONObject().put("at", at).put("domains", fresh).toString())
+        val domains = fresh ?: known.optJSONArray("domains") ?: return emptyList()
+        return (0 until domains.length()).map(domains::optString)
     }
 
     /** The app says which screen is showing. */
@@ -380,9 +412,11 @@ internal class HogClient(
         run { if (since == refusals.count) work(tick) }
     }
 
-    private fun record(name: String, properties: Map<String, Any?>, at: Long, tick: Long) {
-        if (!automatic.admit(name, now(), tick)) return
+    /** Returns whether it was recorded. */
+    private fun record(name: String, properties: Map<String, Any?>, at: Long, tick: Long): Boolean {
+        if (!automatic.admit(name, now(), tick)) return false
         bufferEvent(name, EventRules.properties(properties.filterValues { it != null }), at)
+        return true
     }
 
     /**
@@ -622,24 +656,7 @@ internal class HogClient(
     }
 
     private fun churnSurveyNow(automatic: Boolean): ChurnSurvey? {
-        val query = listOfNotNull(
-            "bundleId" to device.bundleId,
-            "platform" to device.platform,
-            "appUserId" to appUserId(),
-            device.locale?.let { "locale" to it },
-        ).joinToString("&") { (k, v) -> "$k=" + java.net.URLEncoder.encode(v, "UTF-8") }
-        val url = options.baseUrl.trimEnd('/') + Payloads.CHURN_SURVEY_PATH + "?" + query
-        val response = try {
-            transport.get(url, requestHeaders())
-        } catch (t: Throwable) {
-            log.debug("network error on ${Payloads.CHURN_SURVEY_PATH}: ${t.message}")
-            return null
-        }
-        if (response.status !in 200..299) {
-            log.warn("${response.status} from ${Payloads.CHURN_SURVEY_PATH}")
-            return null
-        }
-        val answer = JSONObject(response.body)
+        val answer = ask(Payloads.CHURN_SURVEY_PATH, "appUserId" to appUserId(), "locale" to device.locale) ?: return null
         val parsed = ChurnSurveyRules.parse(answer.optJSONObject("survey")) ?: return null
         if (answer.has("show")) {
             if (!answer.optBoolean("show")) {
@@ -1290,6 +1307,25 @@ internal class HogClient(
         }
     }
 
+    /**
+     * What the server says about this app. Null without an answer, which is
+     * never worth a second try: nothing is lost by asking later.
+     */
+    private fun ask(path: String, vararg more: Pair<String, String?>): JSONObject? {
+        val query = (listOf("bundleId" to device.bundleId, "platform" to device.platform) + more)
+            .mapNotNull { (name, value) -> value?.let { "$name=" + java.net.URLEncoder.encode(it, "UTF-8") } }
+            .joinToString("&")
+        return try {
+            val response = transport.get(options.baseUrl.trimEnd('/') + path + "?" + query, requestHeaders())
+            if (response.status in 200..299) return JSONObject(response.body)
+            log.warn("${response.status} from $path")
+            null
+        } catch (t: Throwable) {
+            log.debug("no answer from $path: ${t.message}")
+            null
+        }
+    }
+
     // ── attestation state ───────────────────────────────────────────────────
 
     private fun ensureEnrollmentStarted() {
@@ -1533,6 +1569,10 @@ internal class HogClient(
         const val KEY_CHURN_SHOWN_AT = "rh_churn_shown_at"
         const val KEY_CHURN_HANDLED = "rh_churn_handled"
         const val KEY_EVENT_BUFFER = "rh_event_buffer"
+        const val KEY_LINK_DOMAINS = "rh_link_domains"
+
+        /** Short links on a new domain count a day later at the latest. */
+        const val LINK_DOMAINS_LAST_MS = 24 * 3_600_000L
         const val MAX_ATTEMPTS = 3
 
         /** How long a started purchase lends its product to an outcome that names none. */

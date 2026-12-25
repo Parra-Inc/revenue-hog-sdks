@@ -6,11 +6,13 @@ const KEY = 'rh_queue';
 /** How many requests are kept. */
 export const MAX_QUEUED = 100;
 
-/** Event batches are what a full queue gives up first. */
 export const EVENTS_PATH = '/api/sdk/v1/events';
+export const LINK_TAP_PATH = '/api/sdk/v1/links/open';
 export const IDENTIFY_PATH = '/api/sdk/v1/identify';
 
-const isEventBatch = (item: PendingRequest): boolean => item.path === EVENTS_PATH;
+/** Event batches and taps on links are what a full queue gives up first. */
+const isOnlyEvents = ({ path }: PendingRequest): boolean =>
+  path === EVENTS_PATH || path === LINK_TAP_PATH;
 
 /** A login, which makes one user of two. The current user reported again, or their attributes, are none. */
 export function isLogin(item: PendingRequest): boolean {
@@ -65,12 +67,12 @@ export class PersistentQueue {
   }
 
   /**
-   * Appends `item`, keeping the queue to the cap. Event batches make the
-   * room, oldest first; only when none is queued does the oldest request go.
-   * A batch never makes room for itself: a full queue does not take it. So a
-   * backlog of events can never cost a purchase's attribution or feedback its
-   * place. A login never goes, because one person would be two users without
-   * it. Returns whether `item` was written.
+   * Appends `item`, keeping the queue to the cap. Event batches and taps on
+   * links make the room, oldest first; only when none is queued does the oldest
+   * request go. They never make room for themselves: a full queue does not take
+   * them. So a backlog of events can never cost a purchase's attribution or
+   * feedback its place. A login never goes, because one person would be two
+   * users without it. Returns whether `item` was written.
    */
   append(item: PendingRequest): Promise<boolean> {
     return inTurn(() => this.appendNow(item));
@@ -78,11 +80,11 @@ export class PersistentQueue {
 
   private async appendNow(item: PendingRequest): Promise<boolean> {
     const items = await this.load();
-    if (!items || (items.length >= MAX_QUEUED && isEventBatch(item))) return false;
+    if (!items || (items.length >= MAX_QUEUED && isOnlyEvents(item))) return false;
     items.push(item);
     while (items.length > MAX_QUEUED) {
-      const batch = items.findIndex(isEventBatch);
-      const victim = batch === -1 ? items.findIndex((one) => !isLogin(one)) : batch;
+      const spare = items.findIndex(isOnlyEvents);
+      const victim = spare === -1 ? items.findIndex((one) => !isLogin(one)) : spare;
       items.splice(Math.max(victim, 0), 1);
     }
     return items.includes(item) && this.save(items);

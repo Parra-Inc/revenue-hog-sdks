@@ -33,9 +33,10 @@ struct DiskQueue {
         return (try? data.write(to: fileURL, options: .atomic)) != nil
     }
 
-    /// Appends `item`, keeping the queue to `maxCount`. Event batches make the
-    /// room, oldest first; only when none is queued does the oldest request
-    /// go. A batch never makes room for itself: a full queue does not take it.
+    /// Appends `item`, keeping the queue to `maxCount`. Event batches and taps on
+    /// links make the room, oldest first; only when none is queued does the
+    /// oldest request go. They never make room for themselves: a full queue does
+    /// not take them.
     /// So a backlog of events can never cost a purchase's attribution or
     /// feedback its place. A login never goes, because one person would be two
     /// users without it. Returns whether `item` was written.
@@ -44,10 +45,10 @@ struct DiskQueue {
         Self.lock.lock()
         defer { Self.lock.unlock() }
         var items = load()
-        if items.count >= maxCount, item.isEventBatch { return false }
+        if items.count >= maxCount, item.isOnlyEvents { return false }
         items.append(item)
         while items.count > maxCount {
-            items.remove(at: items.firstIndex(where: \.isEventBatch) ?? items.firstIndex { !$0.isLogin } ?? 0)
+            items.remove(at: items.firstIndex(where: \.isOnlyEvents) ?? items.firstIndex { !$0.isLogin } ?? 0)
         }
         return items.contains(item) && save(items)
     }

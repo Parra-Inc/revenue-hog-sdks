@@ -26,7 +26,8 @@ public enum AutomaticEvent: String, CaseIterable, Sendable {
     /// Never what the notification says.
     case notifications
     /// Someone opened the app from a link outside of it. The domain and the
-    /// campaign tags are kept, and nothing else of the link.
+    /// campaign tags are kept, and nothing else of the link. A tap on one of
+    /// the app's own short links is also counted for that link.
     case links
     /// A sign-in was finished, cancelled or failed, and who it was with.
     /// Never who signed in.
@@ -73,6 +74,7 @@ extension AutomaticEvent {
     static let everything = "*"
 
     static let signInFinished = "rh_sign_in_finished"
+    static let openedFromLink = "rh_opened_from_link"
 
     /// The names on the wire, from docs/automatic-events.md.
     var names: [String] {
@@ -93,7 +95,7 @@ extension AutomaticEvent {
         case .sharing: return ["rh_shared"]
         case .screenshots: return ["rh_screenshot_taken"]
         case .notifications: return ["rh_notification_opened"]
-        case .links: return ["rh_opened_from_link"]
+        case .links: return [Self.openedFromLink]
         case .signIn: return [Self.signInFinished]
         case .leaving: return ["rh_settings_opened", "rh_app_store_page_opened", "rh_outside_link_opened"]
         case .reinstalls: return ["rh_app_reinstalled"]
@@ -347,10 +349,10 @@ extension HogClient {
     }
 
     private func recordCaptured(_ name: String, _ properties: [String: PropertyValue], at: Date) {
-        if name == AutomaticEvent.signInFinished {
-            signInFinished(properties, at: at, from: .system)
-        } else {
-            recordAutomatic(name, properties, at: at)
+        switch name {
+        case AutomaticEvent.signInFinished: signInFinished(properties, at: at, from: .system)
+        case AutomaticEvent.openedFromLink: openedFromLink(properties, at: at)
+        default: recordAutomatic(name, properties, at: at)
         }
     }
 
@@ -372,14 +374,15 @@ extension HogClient {
         storage.permissionStatuses = statuses
     }
 
-    /// Records an automatic event if everything allows it. Never waits for
-    /// the network.
-    func recordAutomatic(_ name: String, _ properties: [String: PropertyValue] = [:], at: Date) {
-        guard gate.allows(name) else { return }
+    /// Records an automatic event if everything allows it, and returns whether
+    /// it did. Never waits for the network.
+    @discardableResult
+    func recordAutomatic(_ name: String, _ properties: [String: PropertyValue] = [:], at: Date) -> Bool {
+        guard gate.allows(name) else { return false }
         var limits = storage.automaticLimits
         guard limits.admit(name, at: at, now: now()) else {
             log.debug("\(name) not recorded, there were too many")
-            return
+            return false
         }
         storage.automaticLimits = limits
         let isFull = buffer(BufferedEvent(
@@ -389,6 +392,7 @@ extension HogClient {
             appUserId: appUserId
         ))
         if isFull { Task { await flushEvents() } }
+        return true
     }
 
     /// The app's own events always, automatic ones while everything allows them.
@@ -397,6 +401,7 @@ extension HogClient {
     /// A queued request without the events that may not be sent any more. Nil
     /// when nothing is left of it.
     func withoutForbiddenEvents(_ item: PendingRequest) -> PendingRequest? {
+        if item.isLinkTap { return gate.allows(AutomaticEvent.openedFromLink) ? item : nil }
         guard item.isEventBatch,
               var batch = try? JSONDecoder().decode(EventBatchPayload.self, from: item.body),
               !batch.events.allSatisfy(maySend)

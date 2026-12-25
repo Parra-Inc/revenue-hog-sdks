@@ -195,8 +195,12 @@ struct PendingRequest: Codable, Equatable {
     var path: String
     var body: Data
 
-    /// Event batches are what a full queue gives up first (see `DiskQueue.append`).
     var isEventBatch: Bool { path == HogClient.eventsPath }
+    var isLinkTap: Bool { path == HogClient.linkTapPath }
+
+    /// What a full queue gives up first (see `DiskQueue.append`), and what may
+    /// not be sent any more once automatic events are switched off.
+    var isOnlyEvents: Bool { isEventBatch || isLinkTap }
 
     /// A login makes one user of two. The current user reported again, or their
     /// attributes, are none.

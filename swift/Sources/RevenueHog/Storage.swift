@@ -292,6 +292,13 @@ struct Storage: Sendable {
         nonmutating set { encode(newValue, forKey: "rh_automatic_limits") }
     }
 
+    /// The app's own link domains. Belongs to the app and not to a user, so it
+    /// stays at `reset()`.
+    var linkDomains: LinkDomains? {
+        get { decoded("rh_link_domains") }
+        nonmutating set { encode(newValue, forKey: "rh_link_domains") }
+    }
+
     /// Session totals the server may not have yet.
     var sessionRecords: [SessionRecord] {
         get { (decoded("rh_sessions") ?? []).filter(\.isPlausible) }

@@ -599,7 +599,9 @@ object RevenueHog {
      * A link opened the app. Only an activity that does not come from AndroidX
      * needs it, and only in its `onNewIntent`: pass `intent.data`. Everything
      * else is seen without it. Of the link only the domain is kept, when it is
-     * one of the app's own, and `utm_source` and `utm_campaign`.
+     * one of the app's own, and `utm_source` and `utm_campaign`. Only a short
+     * link on one of the app's own link domains in RevenueHog is also counted
+     * as such.
      */
     @JvmStatic
     fun openedFromLink(uri: Uri?) {

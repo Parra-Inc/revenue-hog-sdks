@@ -395,7 +395,7 @@ only and never reads any content. Every event and value is listed in
 | `REVIEW_PROMPT` | Whether the rating prompt appeared, and for how many seconds | One line |
 | `MANAGE_SUBSCRIPTION` | Someone went to manage their subscription | One line |
 | `NOTIFICATIONS` | Someone opened the app from a notification | Nothing for pushes that Firebase shows. [One line](#notifications-you-build-yourself) for all others. |
-| `LINKS` | A link opened the app, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. | Nothing |
+| `LINKS` | A link opened the app, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. A tap on one of your own RevenueHog short links also counts for that link. | Nothing |
 | `SIGN_IN` | A sign-in finished, was cancelled or failed, and with which provider. Never who it was. | One line |
 | `WIDGETS` | How many of your widgets are on the home screen | Nothing |
 

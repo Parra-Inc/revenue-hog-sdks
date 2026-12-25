@@ -519,7 +519,7 @@ lists every event with its values.
 | `sharing` | Something was shared or not, and which way: messages, mail, copy, AirDrop, save or other | Automatic | Not recorded |
 | `screenshots` | Someone took a screenshot | Automatic | Not recorded |
 | `notifications` | Someone opened the app from a notification, and whether that was a push from a server or one your app scheduled | Automatic with `expo-notifications`. One line for other libraries. | Automatic with `expo-notifications` and for pushes that Firebase shows by itself. One line for the others. |
-| `links` | A link opened the app, a universal link, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. | Automatic | Automatic |
+| `links` | A link opened the app, a universal link, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. A tap on one of your own RevenueHog short links also counts for that link. | Automatic | Automatic |
 | `signIn` | A sign-in finished, was cancelled or failed, and with which provider. Never who it was. | Sign in with Apple, passkeys and the system's web sign-in are automatic. One line for the others. | One line |
 | `leaving` | Someone left for the app's page in Settings, the App Store or a link. Of a link only whether it was a page, a mail, a call or another app, and which of your `ownPages`. | Automatic | Not recorded |
 | `reinstalls` | Someone deleted the app and is back | Automatic | Not recorded |

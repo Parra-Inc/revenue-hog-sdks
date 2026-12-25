@@ -463,7 +463,7 @@ actor HogClient {
     /// first in the queue: automatic events were switched off meanwhile, and
     /// what is left of it comes next.
     private func currentBody(of item: PendingRequest) -> Data? {
-        if item.isEventBatch {
+        if item.isOnlyEvents {
             return queue.load().first == item ? withoutForbiddenEvents(item)?.body : nil
         }
         guard item.path == Self.attributePath,
@@ -475,12 +475,37 @@ actor HogClient {
         return (try? Payloads.encoder.encode(payload)) ?? item.body
     }
 
+    /// What the server says about this app. Nil without an answer, which is
+    /// never worth a second try: nothing is lost by asking later.
+    func ask<Answer: Decodable>(_ path: String, _ more: [URLQueryItem] = []) async -> Answer? {
+        var components = URLComponents(
+            url: options.baseURL.appendingPathComponent(path), resolvingAgainstBaseURL: false
+        )
+        components?.queryItems = [
+            URLQueryItem(name: "bundleId", value: device.bundleId),
+            URLQueryItem(name: "platform", value: device.platform),
+        ] + more
+        guard let url = components?.url else { return nil }
+        let headers = await requestHeaders()
+        do {
+            let response = try await transport.get(url: url, headers: headers)
+            guard (200..<300).contains(response.status) else {
+                log.warn("\(response.status) from \(path)")
+                return nil
+            }
+            return try? JSONDecoder().decode(Answer.self, from: response.body)
+        } catch {
+            log.debug("network error on \(path): \(error.localizedDescription)")
+            return nil
+        }
+    }
+
     // MARK: - Store environment
 
     /// Resolves the StoreKit environment once, off the hot path. Best-effort:
     /// platforms and OS versions without AppTransaction simply omit the
     /// field, which the server reads as Production.
-    private func startStoreEnvironmentResolution() {
+    func startStoreEnvironmentResolution() {
         guard storeEnvironment == nil, storeEnvironmentTask == nil else { return }
         let source = storeEnvironmentSource
         storeEnvironmentTask = Task.detached(priority: .utility) { [weak self] in

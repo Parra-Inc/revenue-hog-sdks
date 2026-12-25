@@ -14,8 +14,18 @@ export interface OpenedLink {
   campaign?: string;
 }
 
+/** What names a short link, for an address like `https://go.example.com/spring`. */
+export interface ShortLink {
+  host: string;
+  key: string;
+  /** The click that a browser counted before it handed over to the app. */
+  clickId?: string;
+}
+
 /** As the server takes it. */
 const DOMAIN = /^(?=.{1,100}$)[a-z0-9_-]+(\.[a-z0-9_-]+)+$/;
+const ONE_PART = /^[^/]*:\/\/[^/]*\/([A-Za-z0-9_-]{1,64})$/;
+const CLICK_ID = /^[A-Za-z0-9]{26}$/;
 const CAMPAIGN = campaignPattern();
 
 /** Undefined when nobody followed `address` from outside. */
@@ -37,6 +47,21 @@ export function readLink(address: string): OpenedLink | undefined {
     ...(source ? { source } : {}),
     ...(campaign ? { campaign } : {}),
   };
+}
+
+/**
+ * Undefined when `address` does not look like a short link. What names one is
+ * never part of the event, and the client only sends it when the domain is one
+ * that the server named as the app's own.
+ */
+export function shortLink(address: string): ShortLink | undefined {
+  const { kind, host } = readLink(address) ?? {};
+  const [page, query] = cut(cut(address, '#')[0], '?');
+  const key = ONE_PART.exec(page)?.[1];
+  if (kind !== 'web' || !host || !key) return undefined;
+  const pairs = query.split('&').map((pair) => cut(pair, '='));
+  const clickId = pairs.find(([name]) => name === 'rh_cid')?.[1] ?? '';
+  return { host, key, ...(CLICK_ID.test(clickId) ? { clickId } : {}) };
 }
 
 /**

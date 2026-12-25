@@ -12,8 +12,10 @@ extension RevenueHog {
     /// by itself.
     ///
     /// The domain of a web link and its `utm_source` and `utm_campaign` are
-    /// kept, and nothing else of it. A link that arrives while people use the
-    /// app is not recorded, and neither is the way back from a sign-in.
+    /// kept, and nothing else of it. Only a short link on one of the app's own
+    /// link domains in RevenueHog is also counted as such. A link that arrives
+    /// while people use the app is not recorded, and neither is the way back
+    /// from a sign-in.
     public static func openedFromLink(_ url: URL) {
         let at = Date()
         guard clientOrWarning() != nil else { return }

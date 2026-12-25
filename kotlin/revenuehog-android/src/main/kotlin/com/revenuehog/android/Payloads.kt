@@ -1,5 +1,6 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.capture.ShortLink
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,6 +42,8 @@ internal object Payloads {
     const val EVENTS_PATH = "/api/sdk/v1/events"
     const val FEEDBACK_PATH = "/api/sdk/v1/feedback"
     const val PROPERTIES_PATH = "/api/sdk/v1/properties"
+    const val LINK_DOMAINS_PATH = "/api/sdk/v1/links"
+    const val LINK_TAP_PATH = "/api/sdk/v1/links/open"
     const val ATTEST_CHALLENGE_PATH = "/api/sdk/v1/attest/challenge"
     const val ATTEST_PATH = "/api/sdk/v1/attest"
 
@@ -152,6 +155,25 @@ internal object Payloads {
             .put("events", JSONArray(events))
         if (device.debuggable) json.put("environment", "Sandbox")
         if (sessions.isNotEmpty()) json.put("sessions", JSONArray(sessions.map { it.toJson() }))
+        return json
+    }
+
+    /**
+     * A tap on one of the app's own short links. It does not say who it was,
+     * and the server counts it once, however often it hears of [id].
+     */
+    fun linkTap(device: DeviceInfo, link: ShortLink, id: String, openedAt: String): JSONObject {
+        val json = JSONObject()
+            .put("bundleId", device.bundleId)
+            .put("platform", device.platform)
+            .put("host", link.host)
+            .put("key", link.key)
+            .put("id", id)
+            .put("openedAt", openedAt)
+        link.clickId?.let { json.put("clickId", it) }
+        if (device.debuggable) json.put("environment", "Sandbox")
+        ContextMappers.nonEmpty(device.installSource)?.let { json.put("installSource", it) }
+        ContextMappers.nonEmpty(device.deviceModel)?.let { json.put("deviceModel", it) }
         return json
     }
 

@@ -68,6 +68,13 @@ POST /feedback           { bundleId, kind, message, platform?, appUserId?, anony
 POST /adservices         { bundleId, installId, token, platform?, environment?,
                            appVersion?, storefront? }
                          -> { ok }
+
+GET  /links?bundleId&platform
+                         -> { domains: [string] }
+POST /links/open         { bundleId, id, host, key, platform?, openedAt?,
+                           clickId?, environment?, installSource?,
+                           deviceModel? }
+                         -> { ok }
 ```
 
 `platform` is `"ios"` or `"android"`. No endpoint rejects a request for
@@ -199,6 +206,7 @@ A request whose response was lost may be sent again. What happens then:
 | `/churn-survey/response` | Ignored when it carries the same `responseId` |
 | `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. `widgets` and `screens` come from the later copy: the one with more sessions, or with as many and more seconds. |
 | `/properties` | Merged. The last write for a key wins. |
+| `/links/open` | Ignored when it carries the same `id` |
 | `/feedback` | Stored again |
 | `/paywall/impression` | Counted again |
 
@@ -261,9 +269,9 @@ run them.
 - `/open`, `/feedback` and `/paywall` do not wait for a login. They carry the user
   of the moment they were called. The first two send `anonymousAppUserId` with it,
   so the login can still find a user they created.
-- `/identify`, `/attribute`, `/properties` and `/churn-survey/response` may arrive
-  twice, so the SDK writes them into the queue before it sends them (0.13.0 and
-  later). They leave the queue once the server has them. They go out in the order of
+- `/identify`, `/attribute`, `/properties`, `/churn-survey/response` and
+  `/links/open` may arrive twice, so the SDK writes them into the queue before it
+  sends them (0.13.0 and later). They leave the queue once the server has them. They go out in the order of
   the calls, so an older value never replaces a newer one.
 - When the server keeps failing on the request at the front, a new one behind it is
   tried once all the same. It stays in the queue and goes out again after the older
@@ -319,6 +327,16 @@ results and shown as a separate count.
   `value` is cut to 48 characters. An optional `answer` (a string or a
   list of up to 10 strings) is also written as a user property, keyed by
   `properties.property` or else the step name.
+
+**Links** (0.13.0 and later). `/links` names the app's own link domains, and
+those of the apps that belong to the same product. The list is empty when there
+are none. `/links/open` reports a tap on a short link that opened the app without
+a browser, see "Own short links" in [automatic-events.md](automatic-events.md).
+`host` and `key` are the domain and the one part behind it, `id` is 8 to 64
+letters, digits and hyphens, and `openedAt` is an ISO 8601 time: a tap older than
+30 days is not counted, and one in the future counts for now. A tap counts for a
+link on one of those domains, in `Production`. The answer is `{ ok: true }`
+whether it counted or not.
 
 **Automatic events** (0.11.0 and later). Names that start with `rh_` are
 accepted from the fixed list in [automatic-events.md](automatic-events.md) and

@@ -512,7 +512,37 @@ app that opens every web address, such as a browser, sends only `cold` and `kind
 of a `web` link: the rest would tell where people go. React Native cannot tell
 without the native code of 0.12.0, so until such an app has it, it leaves the
 group out.
-Nothing else of a link ever leaves the device.
+Nothing else of a link leaves the device, except for the app's own short links.
+
+### Own short links
+
+RevenueHog counts a short link such as `https://go.example.com/spring` when a
+browser asks its server where to go. Where the app is installed, iOS opens the
+app right away and nobody asks. So the SDK tells the server about that tap
+(0.13.0 and later):
+
+- Only after `rh_opened_from_link` was recorded for it. What does not count above
+  does not count here either, and nothing does while the group is off.
+- Only for a `web` link with one part behind the domain, 1 to 64 letters, digits,
+  hyphens or underscores. That is how a short link looks.
+- Only when the server has named its domain as one of the app's link domains. The
+  SDK asks for them (`GET /links`) when the first link of that kind opens the app,
+  then at most once a day, and does not say which link it was. Without an answer
+  the last list counts. Without a list nothing is sent.
+- What is sent (`POST /links/open`) is the domain, the one part, the time, the
+  click ID that RevenueHog's own page put into the link, and what tells a test
+  from the real thing: `environment`, `installSource` and `deviceModel`. No user
+  ID.
+- It waits in the offline queue like any other request, and has an ID so that it
+  counts once. Switching automatic events off throws it away. A full queue gives
+  it up as early as an event.
+- The event stays as it is above, without that part of the link.
+- The server leaves the tap out when a browser has asked it about the same one:
+  the same click ID, or the same network and kind of device within two minutes.
+
+On Android the browser opens such a link, so the tap is counted there. The app
+only gets it when the person has allowed the domain for it in Android's settings.
+Then it is reported as on iOS.
 
 ## Sign-ins
 
@@ -696,7 +726,8 @@ then also reports what was copied elsewhere.
 5. Never read content: what is shared, the clipboard, notification text, typed
    text or full links. A link the app opens is only compared with the store's own
    addresses and the app's `ownPages`. Of a link that opens the app only the
-   parts named under "Links" are kept.
+   parts named under "Links" are kept, and only one of the app's own short links
+   is sent.
 6. The name of another company's extension is never sent: it would show which
    apps are installed.
 7. Our own work happens afterwards and off the main thread. What stays on it is

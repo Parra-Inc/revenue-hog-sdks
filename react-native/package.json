@@ -30,6 +30,7 @@
   "peerDependencies": {
     "@react-native-async-storage/async-storage": "*",
     "expo-iap": "*",
+    "expo-notifications": "*",
     "react": ">=17",
     "react-native": ">=0.74",
     "react-native-iap": "*"
@@ -39,6 +40,9 @@
       "optional": true
     },
     "expo-iap": {
+      "optional": true
+    },
+    "expo-notifications": {
       "optional": true
     },
     "react": {

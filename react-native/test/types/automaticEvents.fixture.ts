@@ -1,7 +1,7 @@
 // Type-level test: compiled by `npm run test:types` against the built
 // declarations, as an app would consume them.
 import RevenueHog, { AutomaticEvent } from '../../dist/index';
-import type { RevenueHogConfig } from '../../dist/index';
+import type { RevenueHogConfig, SignInProvider, SignInResult } from '../../dist/index';
 
 // The name is a type and a value.
 const own: AutomaticEvent[] = ['reviewPrompt', 'sessions'];
@@ -14,7 +14,18 @@ const every = [
   'manageSubscription',
   'sharing',
   'screenshots',
+  'notifications',
+  'links',
+  'signIn',
+  'leaving',
+  'reinstalls',
+  'widgets',
+  'screens',
+  'launchTime',
+  'stability',
+  'copies',
 ] as const;
+const pages = ['example.com/terms', 'help.example.com'] as const;
 
 export const configs: RevenueHogConfig[] = [
   { enableAutomaticEvents: false },
@@ -22,6 +33,9 @@ export const configs: RevenueHogConfig[] = [
   { automaticEvents: fewer },
   { automaticEvents: every },
   { automaticEvents: AutomaticEvent.standard },
+  { automaticEvents: [...AutomaticEvent.standard, 'screens'] },
+  { ownPages: pages },
+  { ownPages: ['example.com'] },
   // @ts-expect-error a group the SDK does not have
   { automaticEvents: ['revewPrompt'] },
 ];
@@ -32,6 +46,9 @@ export const complete: Same<AutomaticEvent, (typeof every)[number]> = true;
 
 // @ts-expect-error the standard list is the same for everyone
 AutomaticEvent.standard.push('screenshots');
+
+const provider: SignInProvider = 'google';
+const result: SignInResult = 'cancelled';
 
 export const calls: Promise<void>[] = [
   RevenueHog.setAutomaticEventsEnabled(false),
@@ -44,6 +61,17 @@ export const calls: Promise<void>[] = [
   RevenueHog.purchaseFailed(undefined, 'E_NETWORK_ERROR'),
   RevenueHog.restoreFinished(true),
   RevenueHog.manageSubscriptionOpened(),
+  RevenueHog.screen('Paywall'),
+  RevenueHog.signInFinished('apple', 'finished'),
+  RevenueHog.signInFinished(provider, result),
+  RevenueHog.notificationOpened(),
+  RevenueHog.notificationOpened({ remote: true }),
   // @ts-expect-error a purchase starts with a product
   RevenueHog.purchaseStarted(),
+  // @ts-expect-error a screen has a name
+  RevenueHog.screen(),
+  // @ts-expect-error a provider without a name of its own is 'other'
+  RevenueHog.signInFinished('okta', 'finished'),
+  // @ts-expect-error a sign-in ends in one of three ways
+  RevenueHog.signInFinished('apple'),
 ];

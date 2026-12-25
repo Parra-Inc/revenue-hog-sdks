@@ -241,3 +241,16 @@ describe('HogClient', () => {
     });
   });
 });
+
+describe('configure() twice', () => {
+  it('loses no event that the first client is still writing', async () => {
+    const transport = mockFetch();
+    const storage = memoryStorage();
+    const first = makeClient(transport, {}, storage).client;
+    const second = makeClient(transport, {}, storage).client;
+    await Promise.all([first.track('before'), second.track('after')]);
+    await second.flush();
+    const names = transport.requests.flatMap((r) => (r.body.events as { name: string }[]) ?? []).map((e) => e.name);
+    expect(names.sort()).toEqual(['after', 'before']);
+  });
+});

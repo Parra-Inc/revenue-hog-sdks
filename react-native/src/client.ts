@@ -1,9 +1,11 @@
 import { SDK_VERSION } from './version';
 import {
   AutomaticEventGate,
+  inTurn,
   isAutomatic,
   LAST_OPEN_KEY,
   LAUNCH_TIME,
+  SESSIONS,
   trySupportedPlatform,
   WIDGETS,
   type AutomaticEvent,
@@ -181,6 +183,20 @@ function fallbackPaywall(entitlement: string, productIds: string[]): Paywall {
   };
 }
 
+/**
+ * What a request sends. Events come as a function that is asked right before
+ * every attempt, because somebody can say no while a request waits. It answers
+ * null when nothing is left to send.
+ */
+type Body = string | (() => string | null);
+
+/**
+ * How often somebody has said no to automatic events, whichever client heard
+ * it. What was recorded before the last time never goes out, also when a yes
+ * follows while it is still on its way to storage or to the server.
+ */
+let refusals = 0;
+
 export class HogClient {
   private readonly baseUrl: string;
   private readonly storage: StorageAdapter;
@@ -335,10 +351,12 @@ export class HogClient {
 
   /** Enqueue an operation; never rejects. */
   private run(work: () => Promise<void>): Promise<void> {
-    this.ops = this.ops.then(work).catch((e) => {
-      this.log.error(`swallowed: ${e instanceof Error ? e.message : String(e)}`);
-    });
+    this.ops = this.ops.then(work).catch((e) => this.swallow(e));
     return this.ops;
+  }
+
+  private swallow(e: unknown): void {
+    this.log.error(`swallowed: ${e instanceof Error ? e.message : String(e)}`);
   }
 
   identify(userId: string, attributes?: Record<string, string>): Promise<void> {
@@ -486,10 +504,11 @@ export class HogClient {
     // Asked now and when its turn comes: what happened while it was off stays
     // unrecorded, also when somebody switches it on in between.
     if (this.gate.forbids(name)) return Promise.resolve();
+    const since = refusals;
     return this.run(async () => {
       if (!(await this.gate.admit(name, at, sighting))) return;
       this.log.debug(`recorded ${name}`);
-      await this.bufferEvent(name, properties, at);
+      await this.bufferEvent(name, properties, at, since);
     });
   }
 
@@ -513,13 +532,14 @@ export class HogClient {
    */
   setAutomaticEventsEnabled(enabled: boolean): Promise<void> {
     const on = Boolean(enabled);
+    if (!on) refusals++;
     const stored = this.gate.setEnabled(on);
+    const dropped = on ? undefined : this.dropAutomatic();
     const sessions = on ? this.sessions.switched() : this.sessions.discard();
     const opened = this.openings.switched();
     const captured = this.capture.update();
     return this.run(async () => {
-      if (!on) await this.dropAutomatic();
-      await Promise.all([stored, sessions, opened, captured]);
+      await Promise.all([stored, dropped, sessions, opened, captured]);
     });
   }
 
@@ -591,17 +611,19 @@ export class HogClient {
     return by === 'app' && provider && !told.about ? this.nameSignIn(told.at, provider) : Promise.resolve();
   }
 
-  /** Only one that is still waiting. Once it is sent, it stays as it is. */
+  /** Only one that is still in the buffer. Once it is on its way, it stays as it is. */
   private nameSignIn(at: number, provider: string): Promise<void> {
-    return this.run(async () => {
-      const waiting = (await this.eventBuffer()) ?? [];
-      const one = waiting.find(
-        (event) => event.name === SIGN_IN && event.at === at && event.properties?.provider === 'other'
-      );
-      if (!one) return;
-      one.properties = { ...one.properties, provider };
-      await this.saveEventBuffer(waiting);
-    });
+    return this.run(() =>
+      inTurn(async () => {
+        const waiting = (await this.eventBuffer()) ?? [];
+        const one = waiting.find(
+          (event) => event.name === SIGN_IN && event.at === at && event.properties?.provider === 'other'
+        );
+        if (!one) return;
+        one.properties = { ...one.properties, provider };
+        await this.saveEventBuffer(waiting);
+      })
+    );
   }
 
   /** A notification opened the app, says the app. */
@@ -995,22 +1017,29 @@ export class HogClient {
   private async bufferEvent(
     name: string,
     properties: EventProperties | undefined,
-    at: number
+    at: number,
+    since = refusals
   ): Promise<void> {
-    const buffer = await this.eventBuffer();
-    if (!buffer) {
+    const appUserId = await this.appUserId();
+    const waiting = await inTurn(async () => {
+      const buffer = await this.eventBuffer();
+      if (buffer && !this.maySend(name, since)) return buffer.length;
+      buffer?.push({
+        id: uuid(),
+        name,
+        ...(properties && Object.keys(properties).length > 0 ? { properties } : {}),
+        at,
+        appUserId,
+      });
+      if (buffer) await this.saveEventBuffer(buffer.slice(-MAX_BUFFERED));
+      return buffer?.length;
+    });
+    if (waiting === undefined) {
       this.log.warn(`${name} is lost: storage cannot be read`);
       return;
     }
-    buffer.push({
-      id: uuid(),
-      name,
-      ...(properties && Object.keys(properties).length > 0 ? { properties } : {}),
-      at,
-      appUserId: await this.appUserId(),
-    });
-    await this.saveEventBuffer(buffer.slice(-MAX_BUFFERED));
-    if (buffer.length >= BATCH_THRESHOLD) await this.flushEvents();
+    // Not with every event above that, for when nobody takes them.
+    if (waiting % BATCH_THRESHOLD === 0) await this.flushEvents();
     else this.scheduleEventFlush();
   }
 
@@ -1037,29 +1066,39 @@ export class HogClient {
    */
   private async flushEvents({ withSessions = true } = {}): Promise<boolean> {
     this.clearEventTimer();
+    const since = refusals;
     await this.gate.load();
     await this.recallInstallSource();
     const loggedIn = await this.sendQueuedLogin();
     let sessions = withSessions && loggedIn ? await this.sessions.unsent() : [];
-    const waiting = (await this.eventBuffer()) ?? [];
-    if (waiting.some((event) => !event.id)) {
-      for (const event of waiting) event.id ??= uuid();
-      // Stored first, so that they are the same when they are sent again.
-      await this.saveEventBuffer(waiting);
-    }
+    const stored = await inTurn(async () => {
+      const buffer = (await this.eventBuffer()) ?? [];
+      if (buffer.some((event) => !event.id)) {
+        for (const event of buffer) event.id ??= uuid();
+        // Stored first, so that they are the same when they are sent again.
+        await this.saveEventBuffer(buffer);
+      }
+      return buffer;
+    });
+    // While nobody knows the switches, automatic events stay where they are.
+    const waiting = stored.filter((event) => this.gate.isKnown || !isAutomatic(event.name));
     for (let i = 0; i < waiting.length || sessions.length > 0; i += MAX_BATCH) {
       const batch = waiting.slice(i, i + MAX_BATCH);
-      const events = batch.filter((event) => this.maySend(event.name));
-      if (events.length > 0 || sessions.length > 0) {
-        const body = this.eventsBody(events, sessions);
-        // Totals alone need no second attempt, the next request has them again.
-        if (await this.deliver(EVENTS_PATH, body, events.length > 0 ? MAX_ATTEMPTS : 1)) {
-          await this.sessions.accepted(sessions);
-        } else if (events.length > 0) {
-          await this.enqueue(EVENTS_PATH, this.eventsBody(events));
-        }
-        sessions = [];
+      const totals = sessions;
+      let sent: SessionTotals[] = [];
+      const allowed = (): BufferedEvent[] => batch.filter((event) => this.maySend(event.name, since));
+      const body = (): string | null => {
+        const events = allowed();
+        sent = this.maySend(SESSIONS, since) ? totals : [];
+        return events.length + sent.length > 0 ? this.eventsBody(events, sent) : null;
+      };
+      // Totals alone need no second attempt, the next request has them again.
+      if (await this.deliver(EVENTS_PATH, body, allowed().length > 0 ? MAX_ATTEMPTS : 1)) {
+        await this.sessions.accepted(sent);
+      } else if (allowed().length > 0 && !(await this.enqueue(EVENTS_PATH, this.eventsBody(allowed())))) {
+        return loggedIn; // nobody took them, so they stay in the buffer
       }
+      sessions = [];
       await this.unbuffer(batch);
     }
     return loggedIn;
@@ -1113,27 +1152,39 @@ export class HogClient {
   private async unbuffer(events: BufferedEvent[]): Promise<void> {
     if (events.length === 0) return;
     const ids = new Set(events.map((event) => event.id));
-    const left = (await this.eventBuffer())?.filter((event) => !ids.has(event.id));
-    // Left there they are sent again, and the server stores each id once.
-    if (left) await this.saveEventBuffer(left);
+    await inTurn(async () => {
+      const left = (await this.eventBuffer())?.filter((event) => !ids.has(event.id));
+      // Left there they are sent again, and the server stores each id once.
+      if (left) await this.saveEventBuffer(left);
+    });
   }
 
-  /** The app's own events always, automatic ones only while the switches allow them. */
-  private maySend(name: string): boolean {
-    return !isAutomatic(name) || this.gate.allows(name);
+  /**
+   * The app's own events always, automatic ones only while the switches allow
+   * them, and only if nobody has said no `since` they were recorded or read.
+   */
+  private maySend(name: string, since: number): boolean {
+    return !isAutomatic(name) || (since === refusals && this.gate.allows(name));
   }
 
-  /** Throws away the automatic events that were not sent yet. What the app tracked itself stays. */
+  /**
+   * Throws away the automatic events that were not sent yet. What the app
+   * tracked itself stays. Not behind the requests that are under way, because
+   * what comes after them in the same flush must not find any. Never rejects.
+   */
   private async dropAutomatic(): Promise<void> {
-    const waiting = (await this.eventBuffer()) ?? [];
-    const own = waiting.filter((event) => !isAutomatic(event.name));
-    if (own.length < waiting.length) await this.saveEventBuffer(own);
-    await this.queue.rewrite((item) => {
+    const buffered = inTurn(async () => {
+      const waiting = (await this.eventBuffer()) ?? [];
+      const own = waiting.filter((event) => !isAutomatic(event.name));
+      if (own.length < waiting.length) await this.saveEventBuffer(own);
+    });
+    const queued = this.queue.rewrite((item) => {
       if (item.path !== EVENTS_PATH) return item;
       const body = filterEvents(item.body, (name) => !isAutomatic(name));
       if (body === null) return null;
       return body === item.body ? item : { ...item, body };
     });
+    await Promise.all([buffered, queued]).catch((e) => this.swallow(e));
   }
 
   /**
@@ -1435,7 +1486,7 @@ export class HogClient {
   /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
   private async enqueue(path: string, body: string): Promise<boolean> {
     if (!(await this.queue.append({ path, body }))) {
-      this.log.warn(`queue full or unwritable, dropped ${path}`);
+      this.log.warn(`${path} not queued: the queue is full or cannot be written`);
       return false;
     }
     this.log.info(`queued ${path} for later delivery`);
@@ -1451,11 +1502,11 @@ export class HogClient {
    */
   private async flushQueue(): Promise<void> {
     for (let left = MAX_QUEUED; left > 0; left--) {
-      const item = (await this.queue.load())?.[0];
+      const since = refusals;
+      const item = await this.queue.head();
       if (!item) return;
       this.log.debug(`flushing queued ${item.path}`);
-      const body = await this.currentBody(item);
-      if (body !== null && !(await this.deliver(item.path, body, 1))) return;
+      if (!(await this.deliver(item.path, await this.currentBody(item, since), 1))) return;
       if (item.path === ADSERVICES_PATH) await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
       if (!(await this.queue.removeHead(item))) {
         // Left at the head, it would be sent again on every flush.
@@ -1471,12 +1522,12 @@ export class HogClient {
    * the new user straight away, and the server keeps whichever link lands
    * last, so an older one replayed after that would hand the purchase back
    * to a user the server has merged away. An event batch goes out without the
-   * automatic events that were switched off since. Null when nothing is left.
+   * automatic events that were switched off `since` it was read.
    */
-  private async currentBody(item: PendingRequest): Promise<string | null> {
+  private async currentBody(item: PendingRequest, since: number): Promise<Body> {
     if (item.path === EVENTS_PATH) {
       await this.gate.load();
-      return filterEvents(item.body, (name) => this.maySend(name));
+      return () => filterEvents(item.body, (name) => this.maySend(name, since));
     }
     if (item.path !== ATTRIBUTE_PATH) return item.body;
     try {
@@ -1493,7 +1544,7 @@ export class HogClient {
    * True when delivered — or permanently rejected (a request the server
    * will never accept is dropped, not retried forever).
    */
-  private async deliver(path: string, body: string, attempts: number): Promise<boolean> {
+  private async deliver(path: string, body: Body, attempts: number): Promise<boolean> {
     const res = await this.deliverResponse(path, body, attempts);
     if (res && (path === EVENTS_PATH || path === OPEN_PATH)) await this.readSwitches(res);
     return res !== null;
@@ -1574,7 +1625,7 @@ export class HogClient {
    */
   private async deliverResponse(
     path: string,
-    body: string,
+    body: Body,
     attempts: number
   ): Promise<{ status: number; text?: () => Promise<string> } | null> {
     let attempt = 0;
@@ -1583,8 +1634,10 @@ export class HogClient {
         'Content-Type': 'application/json',
         ...attestationHeaders(await this.resolveAttestation()),
       };
+      const current = typeof body === 'string' ? body : body();
+      if (current === null) return { status: 204 }; // nothing of it may be sent any more
       try {
-        const res = await this.fetchFn(`${this.baseUrl}${path}`, { method: 'POST', headers, body });
+        const res = await this.fetchFn(`${this.baseUrl}${path}`, { method: 'POST', headers, body: current });
         if (res.status >= 200 && res.status < 300) return res;
         if (res.status === 401 && 'Authorization' in headers) {
           await this.handleUnauthorized();

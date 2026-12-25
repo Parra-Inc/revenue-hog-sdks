@@ -64,6 +64,8 @@ export interface SessionProcess {
     /** The screen that got an exit then, which coming back takes away again. */
     leftFrom?: string;
   };
+  /** The visit under way began at `at` and is not counted yet, because storage did not answer. */
+  uncounted?: { at: number; isNew: boolean };
   /** The screen that is showing, and whether this session has a view of it. */
   screen?: { name: string; counted: boolean };
   /** How many widgets there were at the last look. */
@@ -184,7 +186,7 @@ export class SessionTracker {
     let out: SessionTotals[] = [];
     await this.run(async () => {
       if (!(await this.mayCount())) return;
-      await this.load();
+      if (this.foreground) await this.countVisit();
       this.addTime(this.inFrontUntil(at));
       out = this.keep()
         .filter((record) => !isAccepted(record))
@@ -236,7 +238,7 @@ export class SessionTracker {
 
   private async enter(at: number): Promise<void> {
     this.inactiveAt = undefined;
-    if (this.foreground) return; // was only inactive
+    if (this.foreground) return this.countVisit(); // was only inactive
     this.foreground = true;
     const { process } = this;
     const last = process.session;
@@ -250,7 +252,16 @@ export class SessionTracker {
       process.seen = true;
       if (process.screen) process.screen.counted = false;
     }
-    if (await this.mayCount()) await this.count(at, !goesOn);
+    process.uncounted = { at, isNew: !goesOn || process.uncounted?.isNew === true };
+    await this.countVisit();
+  }
+
+  /** Counts the visit under way, unless that was done. Tried again later when storage does not answer. */
+  private async countVisit(): Promise<void> {
+    const { uncounted } = this.process;
+    if (!uncounted) return;
+    if (await this.mayCount()) await this.count(uncounted.at, uncounted.isNew);
+    else if (this.deps.gate.forbids(SESSIONS)) this.process.uncounted = undefined;
   }
 
   /** The app was left. */
@@ -261,6 +272,7 @@ export class SessionTracker {
     this.inactiveAt = undefined;
     const { session, screen } = this.process;
     if (session) session.leftAt = leftAt;
+    await this.countVisit();
     if (!this.counting) return;
     this.addTime(leftAt);
     if (session && screen?.counted && addExit(this.counting.record, screen.name, 1)) {
@@ -311,6 +323,7 @@ export class SessionTracker {
     if (!session) return;
     const records = await this.load();
     this.user ??= await this.deps.appUserId();
+    this.process.uncounted = undefined;
     const record = records[records.length - 1];
     const { leftFrom } = session;
     session.leftFrom = undefined;
@@ -372,8 +385,9 @@ export class SessionTracker {
     this.counting = undefined;
     this.process.widgets = this.process.launchMs = undefined;
     this.forgetScreen();
-    // First, because only the other value says that there is this one.
-    if (this.storedScreens !== '') await storage.removeItem(SCREENS_KEY);
+    // First, because only the other value says that there is this one, and not
+    // even that after an older version of the SDK wrote it.
+    await storage.removeItem(SCREENS_KEY);
     this.storedScreens = '';
     await storage.removeItem(SESSIONS_KEY);
   }

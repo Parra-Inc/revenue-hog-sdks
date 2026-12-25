@@ -1,3 +1,4 @@
+import { inTurn } from './automaticEvents';
 import { readJson } from './storage';
 import type { PendingRequest, StorageAdapter } from './types';
 
@@ -47,14 +48,23 @@ export class PersistentQueue {
     }
   }
 
+  /** The oldest request, once everything that was to change before this is written. */
+  head(): Promise<PendingRequest | undefined> {
+    return inTurn(async () => (await this.load())?.[0]);
+  }
+
   /**
    * Appends `item`, keeping the queue to the cap. Event batches make the
    * room, oldest first; only when none is queued does the oldest request go.
-   * A batch never makes room for itself: a full queue drops it instead. So a
+   * A batch never makes room for itself: a full queue does not take it. So a
    * backlog of events can never cost a purchase's attribution, an identify,
    * or feedback its place. Returns whether `item` was written.
    */
-  async append(item: PendingRequest): Promise<boolean> {
+  append(item: PendingRequest): Promise<boolean> {
+    return inTurn(() => this.appendNow(item));
+  }
+
+  private async appendNow(item: PendingRequest): Promise<boolean> {
     const items = await this.load();
     if (!items || (items.length >= MAX_QUEUED && isEventBatch(item))) return false;
     items.push(item);
@@ -71,24 +81,29 @@ export class PersistentQueue {
    * append over the cap evicted `item` while it was out for delivery. Returns
    * false when nobody can say that it is gone.
    */
-  async removeHead(item: PendingRequest): Promise<boolean> {
+  removeHead(item: PendingRequest): Promise<boolean> {
+    return inTurn(() => this.removeHeadNow(item));
+  }
+
+  private async removeHeadNow(item: PendingRequest): Promise<boolean> {
     const items = await this.load();
     if (!items) return false;
     if (!sameRequest(items[0], item)) return true;
     items.shift();
     if (!(await this.save(items))) return false;
     // A store can swallow a write that failed. Taken for removed, the head
-    // would be sent again, and again. A longer queue alone does not say that:
-    // after a second configure() two clients can add to it.
+    // would be sent again, and again.
     const now = await this.load();
-    return now !== undefined && (now.length <= items.length || !sameRequest(now[0], item));
+    return now !== undefined && now.length <= items.length;
   }
 
   /** Puts what `change` returns in the place of each request, and takes out those it returns null for. */
-  async rewrite(change: (item: PendingRequest) => PendingRequest | null): Promise<void> {
-    const items = (await this.load()) ?? [];
-    const next = items.flatMap((item) => change(item) ?? []);
-    if (next.length < items.length || next.some((item, i) => item !== items[i])) await this.save(next);
+  rewrite(change: (item: PendingRequest) => PendingRequest | null): Promise<void> {
+    return inTurn(async () => {
+      const items = (await this.load()) ?? [];
+      const next = items.flatMap((item) => change(item) ?? []);
+      if (next.length < items.length || next.some((item, i) => item !== items[i])) await this.save(next);
+    });
   }
 
   async clear(): Promise<void> {

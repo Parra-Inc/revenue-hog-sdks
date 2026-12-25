@@ -5,7 +5,14 @@ import { newOpeningProcess } from '../src/openings';
 import { newSessionProcess } from '../src/sessions';
 import { memoryStorage } from '../src/storage';
 import type { RevenueHogConfig, StorageAdapter } from '../src/types';
-import { fakeAttest, lockedStorage, makeClient, mockFetch, type MockFetch } from './helpers';
+import {
+  fakeAttest,
+  lockedStorage,
+  makeClient,
+  mockFetch,
+  type MockFetch,
+  type ScriptedResponse,
+} from './helpers';
 
 const NOON = Date.UTC(2026, 11, 24, 12, 0, 0);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -49,6 +56,30 @@ function phone(
 }
 
 const off = (names: string[]) => ({ status: 200, json: JSON.stringify({ ok: true, automaticOff: names }) });
+
+/** Lets everything run that has been set off. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
+
+/** `hold()` keeps back the answer to the next request until what it returns is called. */
+function slowTransport(script?: ScriptedResponse[]) {
+  const transport = mockFetch(script);
+  const { fetch } = transport;
+  let held: Promise<void> | undefined;
+  transport.fetch = async (url, init) => {
+    const response = fetch(url, init);
+    response.catch(() => {}); // thrown below, when it is time
+    const wait = held;
+    held = undefined;
+    await wait;
+    return response;
+  };
+  const hold = () => {
+    let answer = () => {};
+    held = new Promise<void>((resolve) => (answer = resolve));
+    return () => answer();
+  };
+  return { transport, hold };
+}
 
 describe('event batches on the wire', () => {
   it('has an id for every event, the time of the call, and the environment', async () => {
@@ -149,22 +180,12 @@ describe('event batches on the wire', () => {
   });
 
   it('an event recorded while a batch is under way is not lost', async () => {
-    let answer = () => {};
-    const transport = mockFetch();
-    const inner = transport.fetch;
-    let first = true;
-    transport.fetch = async (url, init) => {
-      const res = await inner(url, init);
-      if (first && url.endsWith('/events')) {
-        first = false;
-        await new Promise<void>((resolve) => (answer = resolve));
-      }
-      return res;
-    };
+    const { transport, hold } = slowTransport();
     const app = phone(transport);
     await app.client.track('one');
+    const answer = hold();
     const flushed = app.client.flush();
-    await new Promise((r) => setTimeout(r, 0));
+    await settle();
     const tracked = app.client.track('two');
     answer();
     await flushed;
@@ -491,6 +512,121 @@ describe('the switches and what was recorded already', () => {
     await app.client.setAutomaticEventsEnabled(true);
     await app.client.flush();
     expect(app.transport.requests).toEqual([]);
+  });
+
+  describe.each([
+    ['a no', [false]],
+    ['a no and then a yes', [false, true]],
+  ])('%s while a request is under way', (_name, answers) => {
+    const say = (app: ReturnType<typeof phone>) =>
+      answers.forEach((on) => void app.client.setAutomaticEventsEnabled(on));
+
+    it('holds for its next attempt', async () => {
+      const { transport, hold } = slowTransport(['network-error']);
+      const app = phone(transport);
+      await app.client.appStateChanged('active');
+      await app.client.recordAutomatic('rh_screenshot_taken');
+      await app.client.track('own');
+      const answer = hold();
+      const flushed = app.client.flush();
+      await settle();
+      say(app);
+      answer();
+      await flushed;
+      const [first, second, ...more] = app.batches();
+      expect(first).toMatchObject({ events: [{ name: 'rh_screenshot_taken' }, { name: 'own' }], sessions: [{}] });
+      expect(second!.events.map((e) => e.name)).toEqual(['own']);
+      expect(second!.sessions).toBeUndefined();
+      expect(more).toEqual([]);
+    });
+
+    it('holds when that was its last attempt', async () => {
+      const transport = mockFetch(Array(3).fill('network-error'));
+      const { fetch } = transport;
+      transport.fetch = (url, init) => {
+        const answer = fetch(url, init);
+        if (transport.requests.length === 3) say(app);
+        return answer;
+      };
+      const app = phone(transport);
+      await app.client.recordAutomatic('rh_screenshot_taken');
+      await app.client.track('own');
+      await app.client.flush();
+      await app.client.flush();
+      const both = ['rh_screenshot_taken', 'own'];
+      expect(app.batches().map((b) => b.events.map((e) => e.name))).toEqual([both, both, both, ['own']]);
+    });
+
+    it('holds for what waits in the queue behind it', async () => {
+      const { transport, hold } = slowTransport(Array(4).fill('network-error'));
+      const app = phone(transport);
+      await app.client.recordAutomatic('rh_screenshot_taken');
+      await app.client.track('own_queued');
+      await app.client.flush(); // offline
+      await app.client.track('own');
+      transport.requests.length = 0;
+      const answer = hold();
+      const flushed = app.client.flush();
+      await settle();
+      expect(app.names()).toEqual(['own']);
+      say(app);
+      answer();
+      await flushed;
+      expect(app.names()).toEqual(['own', 'own_queued']);
+    });
+
+    it('holds for what is on its way to the buffer', async () => {
+      const { transport, hold } = slowTransport();
+      const app = phone(transport);
+      await app.client.track('own');
+      const answer = hold();
+      void app.client.flush();
+      await settle();
+      void app.client.recordAutomatic('rh_screenshot_taken');
+      say(app);
+      void app.client.recordAutomatic('rh_shared', { completed: true });
+      answer();
+      await app.client.flush();
+      expect(app.names()).toEqual(answers.at(-1) ? ['own', 'rh_shared'] : ['own']);
+    });
+  });
+
+  it('a session that begins with a yes is not taken for one the server has', async () => {
+    const { transport, hold } = slowTransport(Array(30).fill('network-error'));
+    const app = phone(transport);
+    await app.client.appStateChanged('active');
+    await app.client.identify('user_1'); // offline, so it waits, and the next flush sends it first
+    transport.script.length = 0;
+    const answer = hold();
+    const flushed = app.client.flush();
+    await settle();
+    void app.client.setAutomaticEventsEnabled(false);
+    void app.client.setAutomaticEventsEnabled(true);
+    answer();
+    await flushed;
+    await app.client.flush();
+    expect(app.batches().flatMap((b) => b.sessions ?? [])).toMatchObject([{ appUserId: 'user_1', sessions: 1 }]);
+  });
+
+  it('a no holds when storage refuses it, and rejects nothing', async () => {
+    const storage = memoryStorage();
+    const { transport, hold } = slowTransport();
+    const removeItem = async (key: string) => {
+      if (key === 'rh_event_buffer') throw new Error('full');
+      await storage.removeItem(key);
+    };
+    const app = phone(transport, {}, {}, { ...storage, removeItem });
+    await app.client.recordAutomatic('rh_screenshot_taken');
+    const answer = hold();
+    const flushed = app.client.flush();
+    await settle();
+    const said = app.client.setAutomaticEventsEnabled(false);
+    await settle();
+    answer();
+    await Promise.all([flushed, said]);
+    transport.requests.length = 0;
+    await app.client.flush();
+    expect(app.batches()).toEqual([]);
   });
 
   it('is remembered, and switching on again starts from there', async () => {

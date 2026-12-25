@@ -150,14 +150,16 @@ describe('PersistentQueue', () => {
     ] as const;
     await queue.append(first);
     await queue.append(second);
+    let added: Promise<boolean> | undefined;
     const busy = {
       ...storage,
       setItem: async (key: string, value: string) => {
         await storage.setItem(key, value);
-        await queue.append(late);
+        added = queue.append(late);
       },
     };
     expect(await new PersistentQueue(busy).removeHead(first)).toBe(true);
+    expect(await added).toBe(true);
     expect(await queue.load()).toEqual([second, late]);
   });
 
@@ -166,5 +168,22 @@ describe('PersistentQueue', () => {
     await queue.append({ path: '/a', body: '1' });
     await queue.clear();
     expect(await queue.load()).toEqual([]);
+  });
+
+  it('names the oldest request once what was to change before is written', async () => {
+    const queue = new PersistentQueue(memoryStorage());
+    await queue.append({ path: '/a', body: '1' });
+    expect(await queue.head()).toEqual({ path: '/a', body: '1' });
+    void queue.rewrite((item) => ({ ...item, body: '2' }));
+    expect(await queue.head()).toEqual({ path: '/a', body: '2' });
+    void queue.rewrite(() => null);
+    expect(await queue.head()).toBeUndefined();
+  });
+
+  it('keeps what two clients add at the same moment', async () => {
+    const storage = memoryStorage();
+    const [one, other] = [new PersistentQueue(storage), new PersistentQueue(storage)];
+    await Promise.all([one.append({ path: '/a', body: '1' }), other.append({ path: '/a', body: '2' })]);
+    expect(await one.load()).toHaveLength(2);
   });
 });

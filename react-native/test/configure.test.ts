@@ -3,7 +3,7 @@ import { AutomaticEvent } from '../src/automaticEvents';
 import { memoryStorage } from '../src/storage';
 import type { RevenueHogConfig, StorageAdapter } from '../src/types';
 import { captureModule, newCaptureModule } from './captureModule';
-import { mockFetch } from './helpers';
+import { lockedStorage, mockFetch } from './helpers';
 import { installModules } from './modules';
 import { expoWithNotifications, fakeLinking, fakeNotifications, tap } from './openers';
 import {
@@ -92,6 +92,80 @@ async function launch(
     paths: () => transport.requests.map((r) => r.url.split('/v1/')[1]),
   };
 }
+
+describe('a visit that begins while storage does not answer', () => {
+  it.each(['rh_sessions', 'rh_auto_events'])('is counted from its start once %s can be read', async (key) => {
+    const phone = lockedStorage({}, key);
+    const rn = reactNative('ios');
+    const app = await launch({ 'react-native': rn.module }, { storage: phone.storage });
+    app.configure();
+    await app.sdk.flush();
+    expect(app.sessions()).toEqual([]);
+    phone.locked = false;
+    clock += 60_000;
+    rn.emit('inactive');
+    rn.emit('background');
+    await app.sdk.flush();
+    clock += 5000;
+    rn.emit('active');
+    await app.sdk.flush();
+    expect(app.sessions().at(-1)).toMatchObject({ sessions: 1, cold: 1, seconds: 60 });
+  });
+
+  it('is still a new one after the app was left for a moment', async () => {
+    const phone = lockedStorage({}, 'rh_sessions');
+    phone.locked = false;
+    const rn = reactNative('ios');
+    const first = await launch({ 'react-native': rn.module }, { storage: phone.storage });
+    first.configure();
+    await first.sdk.flush();
+    phone.locked = true;
+    const app = await launch({ 'react-native': rn.module }, { storage: phone.storage });
+    app.configure();
+    rn.emit('background');
+    await app.sdk.flush();
+    phone.locked = false;
+    clock += 5000;
+    rn.emit('active');
+    clock += 10_000;
+    await app.sdk.flush();
+    expect(app.sessions().at(-1)).toMatchObject({ sessions: 2, cold: 2, seconds: 10 });
+  });
+});
+
+describe('events that cannot go out', () => {
+  it('stay in the buffer while the queue takes none', async () => {
+    const queued = JSON.stringify(Array(100).fill({ path: '/api/sdk/v1/attribute', body: '{}' }));
+    const storage = memoryStorage();
+    await storage.setItem('rh_queue', queued);
+    const app = await launch({}, { storage });
+    app.configure();
+    app.transport.script.push(...Array(8).fill('network-error'));
+    await app.sdk.track('own');
+    await app.sdk.flush();
+    expect(app.batches().length).toBeGreaterThan(0);
+    app.transport.script.length = 0;
+    app.transport.requests.length = 0;
+    await app.sdk.flush();
+    expect(app.sent()).toEqual([['own', undefined]]);
+  });
+
+  it('stay in the buffer while nobody can read the switches', async () => {
+    const phone = lockedStorage({}, 'rh_auto_events');
+    phone.locked = false;
+    const app = await launch({ 'react-native': reactNative('ios').module }, { storage: phone.storage });
+    app.configure();
+    await app.sdk.restoreFinished(true);
+    phone.locked = true;
+    app.configure(); // reads them again
+    await app.sdk.track('own');
+    await app.sdk.flush();
+    expect(app.sent()).toEqual([['own', undefined]]);
+    phone.locked = false;
+    await app.sdk.flush();
+    expect(app.sent().map(([name]) => name)).toEqual(['own', 'rh_restore_finished']);
+  });
+});
 
 describe('sessions from AppState', () => {
   it('counts the launch, and sends the totals when the app is left', async () => {
@@ -221,6 +295,26 @@ describe('setAutomaticEventsEnabled around configure()', () => {
     await app.sdk.flush();
     expect(app.batches()).toEqual([]);
     expect(await app.storage.getItem('rh_sessions')).toBeNull();
+  });
+
+  it('holds for a request of the client before, which waits for its next attempt', async () => {
+    const app = await launch({ 'react-native': reactNative('ios').module });
+    app.configure();
+    await app.sdk.restoreFinished(true);
+    await app.sdk.track('own');
+    app.transport.requests.length = 0;
+    clock += 5000;
+    app.transport.script.push('network-error');
+    const sending = app.sdk.flush();
+    await vi.waitFor(() => expect(app.batches()).toHaveLength(1));
+    app.configure();
+    await app.sdk.setAutomaticEventsEnabled(false);
+    await sending;
+    const [first, ...later] = app.batches().map((b) => b.events.map((e) => e.name));
+    expect(first).toEqual(['rh_restore_finished', 'own']);
+    // Both clients send it, with one id.
+    expect(later).toEqual([['own'], ['own']]);
+    expect(app.sessions()).toHaveLength(1);
   });
 
   it('holds for every configure() of this launch, also when storage keeps nothing', async () => {

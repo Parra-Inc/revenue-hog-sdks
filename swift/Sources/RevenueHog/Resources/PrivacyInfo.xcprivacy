@@ -59,8 +59,10 @@
 		</dict>
 		<!--
 		  Funnel events from track, automatic events (rating prompt, permission
-		  answers, purchases that were started and given up, shares, screenshots),
-		  session totals, paywall impressions and daily opens.
+		  answers, purchases that were started and given up, shares, screenshots,
+		  what opened the app, sign-ins, ways out, reinstalls), session totals,
+		  paywall impressions and daily opens. Crashes and the launch time are only
+		  recorded when an app asks for them, and it declares those itself.
 		-->
 		<dict>
 			<key>NSPrivacyCollectedDataType</key>

@@ -14,8 +14,8 @@ Apple cannot tell a server:
 - paywall products you change or A/B test from the dashboard, without an
   app update
 - a churn survey, funnel events, in-app feedback and Apple Ads attribution
-- what became of your rating prompt, purchases that were given up, answers to
-  permission questions and time in the app, most of it
+- what opened the app, what became of your rating prompt, sign-ins and
+  purchases that were given up, and time in the app, most of it
   [without any code](#automatic-events)
 
 It takes one line at launch. See
@@ -124,6 +124,9 @@ Apple's sandbox automatically, so `production` is always the right value.
 | `try await RevenueHog.restorePurchases()` | In place of `AppStore.sync()`. Records whether it worked. |
 | `RevenueHog.purchaseStarted(_:)`, `purchaseCancelled(_:)`, `purchaseFailed(_:error:)`, `restoreFinished(ok:)` | The same by hand, for purchases that another SDK makes. |
 | `RevenueHog.manageSubscriptionOpened()` | Call it before you show Apple's sheet for managing subscriptions. |
+| `RevenueHog.screen(_:)`, `.hogScreen(_:)` on a view | Says which [screen](#screens) is showing. Needs `.screens` in `automaticEvents`. |
+| `RevenueHog.signInFinished(_:_:)` | How a sign-in ended that the SDK [cannot see](#sign-ins-and-ways-out), such as `.google` and `.finished`. |
+| `RevenueHog.notificationOpened(_:)`, `openedFromLink(_:)` | What [opened the app](#what-opened-the-app), for an app without method wrapping. |
 | `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous ID. Device enrollment and the install ID survive. Queued requests and unsent events still deliver under the user they were recorded for. |
 | `await RevenueHog.installId` | This install's ID (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`. |
 | `await RevenueHog.appAccountToken` | The same ID as a `UUID`, for StoreKit's `appAccountToken` purchase option. |
@@ -142,13 +145,14 @@ RevenueHog.configure(options: Options(
     enableAdServicesAttribution: true,                      // default
     enableInTests: false,                                   // default
     enableAutomaticEvents: true,                            // default
-    automaticEvents: AutomaticEvent.standard,               // default, all groups
-    enableMethodWrapping: true                              // default
+    automaticEvents: AutomaticEvent.standard,               // default, all groups but four
+    enableMethodWrapping: true,                             // default
+    ownPages: []                                            // default
 ))
 ```
 
 `logLevel` is `.debug`, `.info`, `.warn`, `.error` or `.silent`. The SDK
-prints with a `[revenuehog]` prefix. The last three options are explained
+prints with a `[revenuehog]` prefix. The last four options are explained
 under [Automatic events](#automatic-events).
 
 ### Tests and previews
@@ -264,13 +268,31 @@ On iPhone and iPad the SDK records a short list of things by itself:
 | `.manageSubscription` | Someone opened the page to manage their subscriptions |
 | `.sharing` | The share sheet was used or closed, and whether it was Messages, Mail, AirDrop, Copy or saving a picture. Any other app is only "other". |
 | `.screenshots` | Someone took a screenshot |
+| `.notifications` | Someone opened the app from a notification, and whether that was a push from a server or one your app scheduled |
+| `.links` | A link opened the app, a universal link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. |
+| `.signIn` | A sign-in finished, was cancelled or failed, after how many seconds, and with which provider. Never who it was. |
+| `.leaving` | Someone left for your app's page in Settings, the App Store or a link. Of a link only whether it was a page, a mail, a call or another app, and which of your `ownPages`. |
+| `.reinstalls` | Someone deleted the app and is back |
+| `.widgets` | How many of your widgets are in use |
 
-It never reads content: not what is shared, and not what is on a screenshot. A
-link your app opens is only compared with the App Store's own pages, and is
-neither kept nor sent. A purchase that went through is not in the list,
-because RevenueHog hears of it from the App Store. At most 50 events of one
-name are recorded per install and day. Nothing is recorded on a Mac, Apple TV,
-Apple Watch or Apple Vision Pro, or in app extensions.
+Four more groups stay off until you ask for them:
+
+| Group | What is recorded |
+|---|---|
+| `.screens` | Which [screens](#screens) people see, and which one they leave the app from |
+| `.launchTime` | How long the app takes to start |
+| `.stability` | That the app crashed, hung or ran out of memory, and in which version. Not where in your code, so keep your crash reporter. |
+| `.copies` | That something was copied in the app, never what |
+
+```swift
+Options(automaticEvents: AutomaticEvent.standard.union([.screens, .stability]))
+```
+
+It never reads content: not what is shared or copied, not what a notification
+says, and not what is on a screenshot. A purchase that went through is not in
+the list, because RevenueHog hears of it from the App Store. At most 50 events
+of one name are recorded per install and day. Nothing is recorded on a Mac,
+Apple TV, Apple Watch or Apple Vision Pro, or in app extensions.
 
 The names start with `rh_`, and they do not count toward the 32 names your
 app has for `track`. The [contract](../docs/automatic-events.md) lists every
@@ -281,16 +303,19 @@ event with its properties.
 ```swift
 Options(enableAutomaticEvents: false)                  // nothing automatic
 Options(automaticEvents: [.reviewPrompt, .sessions])   // only these groups
+Options(automaticEvents: AutomaticEvent.standard.subtracting([.links]))   // all but one
 Options(enableMethodWrapping: false)                   // leaves system methods alone
 RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembered
 ```
 
-- **Method wrapping.** No notification tells that an app asked for a rating,
-  opened a link or showed the share sheet, so the SDK wraps these three
-  public methods. The original always runs first, with the same arguments.
-  With `enableMethodWrapping: false` it leaves them alone. Then a prompt that
-  did not appear, links to the review and subscriptions pages, and sharing
-  are not recorded.
+- **Method wrapping.** iOS does not tell anybody that an app asked for a
+  rating, opened a link, showed a share sheet or a sign-in, or what opened it.
+  So the SDK wraps a few public methods, only for the groups that are on, and
+  always calls the original with the same arguments. With
+  `enableMethodWrapping: false` it leaves them alone. Then a prompt that did
+  not appear, links to the review and subscriptions pages, sharing, sign-ins,
+  ways out and UIKit's screens are not recorded, and what opened the app takes
+  a line of your code.
 - **At run time.** `setAutomaticEventsEnabled(false)` is remembered across
   launches and throws away what was not sent yet. `true` does not bring back
   what your options leave out.
@@ -311,6 +336,62 @@ RevenueHog.setAutomaticEventsEnabled(true)
 
 This switch is only for automatic events. `track`, the daily open ping and
 purchase attribution go on without it.
+
+### What opened the app
+
+Call `configure()` in the `init` of your `App`, or in
+`didFinishLaunchingWithOptions`. Called later, it misses the notification or
+the link that started the app.
+
+- **Notifications.** iOS tells only your notification delegate about a tap, so
+  the SDK listens in on `userNotificationCenter(_:didReceive:)` there. An app
+  without that method records nothing here. A button counts when it opens the
+  app.
+- **Links.** The SDK sees them in every app with scenes, and SwiftUI apps have
+  them. A link counts when it opens the app or brings it back to the front. It
+  does not count while the app is in use, when a notification brought it, or
+  when it is the way back from a sign-in or from a page your app opened in the
+  past 10 minutes.
+- **Links in your own widgets** can look like any other. With
+  `utm_source=widget` in them you can tell those apart.
+
+An app without scenes, without method wrapping, or with a notification delegate
+that only passes its calls on to another object adds a line where they arrive:
+
+```swift
+RevenueHog.notificationOpened(response)
+RevenueHog.openedFromLink(url)
+```
+
+### Sign-ins and ways out
+
+- **Sign-ins.** The SDK sees Sign in with Apple, passkeys and
+  `ASWebAuthenticationSession`, which most sign-in SDKs use. For any other way
+  add `RevenueHog.signInFinished(.google, .finished)`, or `.cancelled` or
+  `.failed`. One that both saw counts once. `finished` means that the provider
+  sent the person back, not that your app let them in.
+- **Ways out.** A link counts when someone really left the app for it. Its
+  address is never sent. To tell pages of your own apart, name them:
+  `Options(ownPages: ["example.com/terms", "help.example.com"])`. The entry
+  that fits is sent, and "example.com/terms" also fits
+  `https://www.example.com/terms/eu?lang=en`. Apple's store sheet inside the
+  app counts as the App Store. Ad networks use it too, so in an app with ads
+  those taps count as well.
+- **Reinstalls.** Deleting an app keeps its Keychain, and the SDK leaves a mark
+  there. Only someone who had 0.12.0 before is seen coming back.
+
+### Screens
+
+With `.screens` on, a UIKit view controller of your app counts under the name of
+its class. SwiftUI views need a name:
+
+```swift
+PaywallView().hogScreen("Paywall")
+```
+
+`RevenueHog.screen("Paywall")` does the same from anywhere in the app, and beats
+the name of the class. Use fixed names of at most 60 characters, never a title
+someone typed, a name or an ID. A day has room for 30 of them.
 
 ### Purchases
 
@@ -373,7 +454,8 @@ A session starts when the app comes to the foreground and ends when it goes to
 the background. Coming back within 30 seconds continues the same one, and an
 alert or a purchase sheet does not end it. Sessions are not sent one by one:
 the SDK keeps totals per user and UTC day, and sends them when the app goes to
-the background and along with events.
+the background and along with events. `.widgets`, `.screens` and `.launchTime`
+are part of these totals, so they need `.sessions` too.
 
 ## Paywall products from the dashboard
 
@@ -566,6 +648,15 @@ the user, for analytics, not used for tracking. Your answers to the App Privacy
 questions in App Store Connect are still yours to give, and should cover
 the features your app uses, plus anything you pass in `setAttributes` or
 event properties.
+
+Two groups of automatic events are something else, and the SDK's manifest leaves
+them out because they are off by default. An app that asks for them adds this to
+its answers and to its own privacy manifest, linked to the user, for analytics:
+
+| Group | Answer in App Store Connect | Type in the manifest |
+|---|---|---|
+| `.stability` | **Crash Data** | `NSPrivacyCollectedDataTypeCrashData` |
+| `.launchTime` | **Performance Data** | `NSPrivacyCollectedDataTypePerformanceData` |
 
 ## Troubleshooting
 

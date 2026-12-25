@@ -158,7 +158,11 @@ final class AutomaticCapture: @unchecked Sendable {
     /// Stops reporting and forgets what it was in the middle of. The wrapped
     /// methods stay in place, because another SDK may have wrapped them after
     /// this one, and only pass the call on.
-    func stop() {
+    func stop() { stop(forget: true) }
+
+    /// Without `forget` the last number of widgets stays, for somebody who
+    /// starts again right away.
+    func stop(forget: Bool) {
         lock.lock()
         names = []
         observe()
@@ -174,7 +178,7 @@ final class AutomaticCapture: @unchecked Sendable {
             self.prompt = ReviewPromptWatch()
             self.permissions = PermissionWatch()
             self.saveStatuses = nil
-            CaptureMemory.widgets = WidgetWatch()
+            if forget { CaptureMemory.widgets = WidgetWatch() }
             StabilityWatch.shared.turn(on: false)
         }
     }
@@ -501,5 +505,7 @@ final class AutomaticCapture: @unchecked Sendable {
     ) {}
 
     func stop() {}
+
+    func stop(forget: Bool) {}
 }
 #endif

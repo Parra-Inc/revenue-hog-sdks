@@ -12,6 +12,7 @@ Pod::Spec.new do |s|
   s.platforms    = { :ios => defined?(min_ios_version_supported) ? min_ios_version_supported : "13.4" }
   s.source       = { :git => "#{package["repository"]["url"]}.git", :tag => s.version.to_s }
   s.source_files = "ios/**/*.{h,mm,swift}"
+  s.resource_bundles = { "RevenueHogReactNative_privacy" => ["ios/PrivacyInfo.xcprivacy"] }
   s.swift_version = "5.0"
   # The Objective-C++ module calls into the Swift file through the generated header.
   s.pod_target_xcconfig = { "DEFINES_MODULE" => "YES" }

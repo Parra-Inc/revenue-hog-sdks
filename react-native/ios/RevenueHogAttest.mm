@@ -29,6 +29,19 @@ RCT_EXPORT_MODULE()
   return NO;
 }
 
+- (instancetype)init
+{
+  if (self = [super init]) {
+    __weak RevenueHogAttest *weakSelf = self;
+    _automaticEvents = [[RevenueHogAutomaticEvents alloc] initWithEmit:^(NSString *event, id payload) {
+      [weakSelf.callableJSModules invokeModule:@"RCTDeviceEventEmitter"
+                                        method:@"emit"
+                                      withArgs:@[ event, payload ]];
+    }];
+  }
+  return self;
+}
+
 RCT_EXPORT_METHOD(isSupported:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
 {
   resolve(@([RevenueHogAttestImpl isSupported]));
@@ -97,14 +110,6 @@ RCT_EXPORT_METHOD(startAutomaticEvents:(NSArray<NSString *> *)names
                   methodWrapping:(BOOL)methodWrapping
                   statuses:(NSString *)statuses)
 {
-  if (_automaticEvents == nil) {
-    __weak RevenueHogAttest *weakSelf = self;
-    _automaticEvents = [[RevenueHogAutomaticEvents alloc] initWithEmit:^(NSString *event, id payload) {
-      [weakSelf.callableJSModules invokeModule:@"RCTDeviceEventEmitter"
-                                        method:@"emit"
-                                      withArgs:@[ event, payload ]];
-    }];
-  }
   [_automaticEvents startWithNames:names methodWrapping:methodWrapping statuses:statuses];
 }
 
@@ -115,6 +120,28 @@ RCT_EXPORT_METHOD(stopAutomaticEvents)
 
 // Android only. Here the system shows the prompt, and the capture sees it.
 RCT_EXPORT_METHOD(reviewPromptRequested) {}
+
+RCT_EXPORT_METHOD(configured:(double)at)
+{
+  [_automaticEvents configuredAt:at];
+}
+
+RCT_EXPORT_METHOD(setOwnPages:(NSArray<NSString *> *)pages)
+{
+  [_automaticEvents setOwnPages:pages];
+}
+
+// Synchronous, both from memory: whether a link that JavaScript finds at its
+// start is old news, and what may be said about one, is asked when it comes.
+RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD(NSNumber *, isReload)
+{
+  return @([_automaticEvents isReload]);
+}
+
+RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD(NSNumber *, isBrowser)
+{
+  return @([RevenueHogAutomaticEvents isBrowser]);
+}
 
 // JavaScript is reloaded, or React Native goes away.
 - (void)invalidate

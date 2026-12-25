@@ -96,7 +96,7 @@ final class OpenedLinkTests: XCTestCase {
     }
 
     /// It opens every address there is, so they tell where people go.
-    func testABrowserSaysNothingButThatItWasALink() {
+    func testABrowserSaysOfAWebLinkOnlyThatItWasOne() {
         for link in [
             address("https://example.com/?utm_source=x", own: ["http", "https"]),
             page("https://example.com/?utm_source=x", own: ["http", "https"]),
@@ -105,7 +105,20 @@ final class OpenedLinkTests: XCTestCase {
             XCTAssertNil(link?.host)
             XCTAssertNil(link?.source)
         }
-        XCTAssertNil(address("mybrowser://open?utm_source=x", own: ["mybrowser", "https"])?.source)
+        let own = address("mybrowser://open?utm_source=x", own: ["mybrowser", "https"])
+        XCTAssertEqual(own?.kind, .app)
+        XCTAssertEqual(own?.source, "x")
+    }
+
+    func testTheToolsOfADeveloperDoNotCount() {
+        for text in [
+            "exp://192.168.1.20:8081", "exps://example.com", "EXP+my-app://expo-development-client/?url=http%3A%2F%2F192.168.1.20%3A8081",
+            "myapp://expo-development-client/?url=http%3A%2F%2F192.168.1.20%3A8081",
+        ] {
+            XCTAssertNil(address(text), text)
+        }
+        XCTAssertNotNil(address("expenses://open"))
+        XCTAssertNotNil(address("myapp://expo"))
     }
 
     func testAFileIsNoLink() {

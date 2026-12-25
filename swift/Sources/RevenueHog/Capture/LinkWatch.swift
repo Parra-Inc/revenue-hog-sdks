@@ -26,7 +26,7 @@ struct OpenedLink: Equatable {
     var campaign: String?
 
     /// Nil when nobody followed a link from outside: a file, the way back from
-    /// a sign-in, or a tap on the app's own widget.
+    /// a sign-in, a tap on the app's own widget, or a tool of a developer.
     ///
     /// - Parameter ownSchemes: the ones the app declares, in lowercase.
     init?(_ way: Way, ownSchemes: Set<String>) {
@@ -37,7 +37,7 @@ struct OpenedLink: Equatable {
         }
         guard let parts = URLComponents(url: url, resolvingAgainstBaseURL: true),
               let scheme = parts.scheme?.lowercased(), scheme != "file",
-              !Self.isBackFromSignIn(scheme, parts)
+              !Self.isBackFromSignIn(scheme, parts), !Self.isDevelopment(scheme, parts.host)
         else { return nil }
         let isWeb = scheme == "https" || scheme == "http"
         let isBrowser = !ownSchemes.isDisjoint(with: ["https", "http"])
@@ -46,7 +46,7 @@ struct OpenedLink: Equatable {
         if case .address = way, isWeb, !isBrowser { return nil }
         kind = isWeb ? .web : .app
         // In a browser the domain and the tags would tell where people go.
-        guard !isBrowser else { return }
+        if isWeb, isBrowser { return }
         if kind == .web { host = Self.domain(parts.host) }
         source = Self.tag("utm_source", in: parts)
         campaign = Self.tag("utm_campaign", in: parts)
@@ -65,6 +65,11 @@ struct OpenedLink: Equatable {
         return !names.isDisjoint(with: [
             "access_token", "id_token", "oauth_token", "oauth_verifier", "samlresponse",
         ])
+    }
+
+    /// How Expo's tools open an app that is being developed.
+    private static func isDevelopment(_ scheme: String, _ host: String?) -> Bool {
+        ["exp", "exps"].contains(scheme) || scheme.hasPrefix("exp+") || host?.lowercased() == "expo-development-client"
     }
 
     private static let domainCharacters = Set("abcdefghijklmnopqrstuvwxyz0123456789.-_")

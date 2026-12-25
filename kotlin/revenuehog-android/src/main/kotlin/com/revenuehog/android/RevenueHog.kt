@@ -353,7 +353,7 @@ object RevenueHog {
             app,
             presence,
             pushOpened = { _, cold, _ -> client?.notificationOpened(cold, remote = true, button = false) },
-            linkOpened = { address, activity, cold, _ -> client?.openedFromLink(address, cold, activity) },
+            linkOpened = { address, activity, cold, _ -> client?.openedFromLink(address, cold, activity.javaClass.name) },
         )
     }
 

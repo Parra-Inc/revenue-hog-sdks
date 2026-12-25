@@ -76,4 +76,30 @@ class CaptureTest {
         assertNull(wasToShow(start(1, 6, asked = null)))
         assertNull(wasToShow())
     }
+
+    private fun lastOpen(vararg starts: ProcessStart) =
+        ProcessStart.lastOpen(starts.asList(), name, began, now = began + 3_000)?.link
+
+    private fun open(link: String, asked: Long, noted: Long = asked + 60, type: Int = ProcessStart.COLD, process: String = name) =
+        ProcessStart(process, type, 11, asked, noted, link)
+
+    @Test
+    fun `who comes late asks for the last open of this process`() {
+        val earlier = open("acme://yesterday", asked = began - 86_400_000)
+        val first = open("acme://now", asked = began - 40)
+        assertEquals("acme://now", lastOpen(first, earlier))
+        assertEquals("a slow phone", "acme://now", lastOpen(open("acme://now", asked = began - 4_000, noted = began - 1), earlier))
+        assertEquals("acme://again", lastOpen(open("acme://again", asked = began + 2_000, type = 3), first))
+        val inTheBackground = start(ProcessStart.COLD, 3)
+        assertEquals("acme://now", lastOpen(open("acme://now", asked = began + 2_000, type = 2), inTheBackground, earlier))
+        assertNull(lastOpen(inTheBackground, earlier))
+    }
+
+    @Test
+    fun `the last open of an earlier process is not one of this one`() {
+        assertNull("it ended a moment ago", lastOpen(open("acme://before", asked = began - 4_463, noted = began - 4_341)))
+        assertNull(lastOpen(open("acme://before", asked = began - 3_445, noted = began - 3_390, type = 2)))
+        assertNull("from before the restart of the phone", lastOpen(open("acme://before", asked = began + 900_000)))
+        assertNull(lastOpen(open("acme://web", asked = began - 40, process = "$name:web")))
+    }
 }

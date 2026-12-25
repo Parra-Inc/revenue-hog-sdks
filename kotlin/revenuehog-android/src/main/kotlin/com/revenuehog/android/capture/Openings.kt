@@ -25,8 +25,8 @@ internal class Openings(
      * server, and none of its buttons. `id` is the one Firebase gave it.
      */
     private val pushOpened: (id: String, cold: Boolean, mayBeOld: Boolean) -> Unit,
-    /** An activity of the class `activity` got a link. [LinkRules.event] says what becomes of it. */
-    private val linkOpened: (address: String, activity: String, cold: Boolean, mayBeOld: Boolean) -> Unit,
+    /** `activity` got a link. [LinkRules.event] says what becomes of it. */
+    private val linkOpened: (address: String, activity: Activity, cold: Boolean, mayBeOld: Boolean) -> Unit,
 ) : ActivityWatch(app) {
     private val main = Handler(Looper.getMainLooper())
 
@@ -41,25 +41,41 @@ internal class Openings(
 
     /**
      * Starts in an app whose activity is there already, because its JavaScript
-     * sets the SDK up. [current] is asked for it on the main thread, and its
-     * intent is read if nothing has read one in this process yet.
+     * sets the SDK up. [current] is asked for it on the main thread. What
+     * opened the app is looked up once per process.
      *
      * It is too late then to learn whether the activity came with a saved
      * state. With one, its intent is from a process that the system has ended
-     * since, and it was seen there. So what is found in it is reported as
-     * something that `mayBeOld`, and the caller has to recognize it.
+     * since, and it was seen there. The intent that opened the app this time
+     * went to the activity before anybody could listen. Android 15 and later
+     * know it, if it was a link. What nobody can tell apart is reported as
+     * something that `mayBeOld`, and the caller has to recognize it: a push by
+     * its ID, and a link by its address and the ID of its activity's task. The
+     * task stays the same when the system ends the process, and somebody who
+     * opens an app that was closed gets a new one.
      */
     fun startLate(current: () -> Activity?) {
         start()
+        val open = if (firstIsRead.get()) null else ProcessStart.lastOpen(app)
         main.post {
             quietly {
                 val activity = current()
                 if (activity == null || !isWatching) return@quietly
                 ifAndroidX { newIntents.listen(activity) }
-                if (firstIsRead.compareAndSet(false, true)) arrived(activity, activity.intent, isLate = true)
+                if (firstIsRead.compareAndSet(false, true)) lookBack(activity, open)
                 presence.assume(onScreen = activity.window?.peekDecorView()?.isShown == true)
             }
         }
+    }
+
+    private fun lookBack(activity: Activity, open: ProcessStart?) {
+        val own = activity.intent
+        val ownLink = own?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+        if (open == null || open.link == ownLink) {
+            arrived(activity, own, isFirst = true, mayBeOld = open?.isFollowed != true)
+        } else if (open.link != null && open.isFollowed) {
+            linkOpened(open.link, activity, true, false)
+        } // else something else opened the app, its own widget for example, and the link of its activity is from before
     }
 
     override fun stop() {
@@ -88,19 +104,22 @@ internal class Openings(
 
     override fun onActivityDestroyed(activity: Activity) = ifAndroidX { newIntents.forget(activity) }
 
-    private fun arrived(activity: Activity, intent: Intent?, isLate: Boolean = false) = quietly {
+    /** With [isFirst] it opened the app, however long it took to get here. */
+    private fun arrived(activity: Activity, intent: Intent?, isFirst: Boolean = false, mayBeOld: Boolean = false) = quietly {
         if (intent == null || intent === last?.get()) return@quietly
         last = WeakReference(intent)
-        // The list of recent apps opens an activity with the intent it once had.
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return@quietly
+        val sender = sender(activity)
+        // The list of recent apps opens an activity with the intent it once had, and so does
+        // the system UI of Android 17 after the update of an app that was in front.
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 || sender == SYSTEM_UI) return@quietly
         val tick = SystemClock.elapsedRealtime()
-        // The app was opened with the first one, however long it took to get here.
-        val cold = isLate || presence.isCold(tick)
+        val cold = isFirst || presence.isCold(tick)
         val push = pushIn(intent)
         if (push != null) {
-            pushOpened(push, cold, isLate)
-        } else if (intent.action == Intent.ACTION_VIEW && (isLate || !presence.isInUse(tick)) && !isFromApp(activity)) {
-            intent.dataString?.let { linkOpened(it, activity.javaClass.name, cold, isLate) }
+            pushOpened(push, cold, mayBeOld)
+        } else if (intent.action == Intent.ACTION_VIEW && (isFirst || !presence.isInUse(tick))) {
+            // From the app itself, which is also how a tap on its own notification or widget looks.
+            if (sender != app.packageName) intent.dataString?.let { linkOpened(it, activity, cold, mayBeOld) }
         }
     }
 
@@ -115,13 +134,8 @@ internal class Openings(
         null // an extra of a class that this app does not have
     }
 
-    /**
-     * Whether the app opened itself, which is also how a tap on its own
-     * notification or widget looks. A sender can make this up, and then only
-     * keeps its own link from being counted.
-     */
-    private fun isFromApp(activity: Activity): Boolean =
-        activity.referrer?.let { it.scheme == "android-app" && it.host == app.packageName } == true
+    /** The app an intent came from. It can be made up, and then only keeps the sender's own link from being counted. */
+    private fun sender(activity: Activity): String? = activity.referrer?.takeIf { it.scheme == "android-app" }?.host
 
     private inline fun ifAndroidX(work: () -> Unit) {
         if (withoutAndroidX) return
@@ -135,6 +149,7 @@ internal class Openings(
 
     private companion object {
         const val FIREBASE_MESSAGE_ID = "google.message_id"
+        const val SYSTEM_UI = "com.android.systemui"
 
         /** The first activity of a process has one intent, however often JavaScript starts anew. */
         val firstIsRead = AtomicBoolean()

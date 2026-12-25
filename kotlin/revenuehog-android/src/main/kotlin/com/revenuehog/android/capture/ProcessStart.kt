@@ -3,15 +3,29 @@ package com.revenuehog.android.capture
 import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import java.util.concurrent.TimeUnit
 
 /**
- * One start of a process of the app, as Android 15 and later remember it.
- * [asked] is when somebody asked for it, by `SystemClock.uptimeMillis()`.
+ * One start of a process of the app or of an activity in it, as Android 15 and
+ * later remember it. [asked] is when somebody asked for it, by
+ * `SystemClock.uptimeMillis()`, and [noted] the last moment of it that the
+ * system knows.
  */
-internal class ProcessStart(val process: String?, val type: Int, val reason: Int, val asked: Long?) {
+internal class ProcessStart(
+    val process: String?,
+    val type: Int,
+    val reason: Int,
+    val asked: Long?,
+    val noted: Long? = asked,
+    /** The address it was to show, if it was one. */
+    val link: String? = null,
+    /** Somebody just followed the link. The list of recent apps names the activity that had it, and a link does not. */
+    val isFollowed: Boolean = false,
+) {
     companion object {
         /** `ApplicationStartInfo.START_TYPE_COLD`. The others begin in a process that is there already. */
         const val COLD = 1
@@ -31,10 +45,28 @@ internal class ProcessStart(val process: String?, val type: Int, val reason: Int
             starts.firstOrNull { it.process == name && it.type == COLD && it.asked in began - MAX_WAIT..began }
                 ?.let { it.reason in SHOWING }
 
+        /**
+         * The last time the process called [name] was opened, from when it
+         * [began] until [now]. When Android opens an activity again by itself,
+         * after an update for example, there is no record of it, and the last
+         * one belongs to an earlier process.
+         */
+        fun lastOpen(starts: List<ProcessStart>, name: String, began: Long, now: Long): ProcessStart? =
+            starts.firstOrNull { it.process == name && it.reason in SHOWING && it.noted in began - MAX_BIND..now }
+
+        /** The last time this process was opened, for somebody who was not there yet. Null when the system does not say. */
+        fun lastOpen(app: Context): ProcessStart? = runCatching {
+            if (Build.VERSION.SDK_INT < 35) return null
+            lastOpen(ofApp(app), Application.getProcessName(), Process.getStartUptimeMillis(), SystemClock.uptimeMillis())
+        }.getOrNull()
+
         private val SHOWING = setOf(LAUNCHER, RECENTS, ACTIVITY)
 
         /** The system gives up on a process that takes longer than this to begin. */
         private const val MAX_WAIT = 10_000L
+
+        /** The system notes when it hands the app to its new process, which is a moment before that one begins with it. */
+        private const val MAX_BIND = 1_000L
 
         /**
          * How many milliseconds passed from the start of this process to [end],
@@ -58,12 +90,17 @@ internal class ProcessStart(val process: String?, val type: Int, val reason: Int
                 .invoke(manager, 0) as List<*>
             return starts.filterNotNull().map {
                 fun read(getter: String) = it.javaClass.getMethod(getter).invoke(it)
-                val asked = (read("getStartupTimestamps") as Map<*, *>)[ASKED] as Long?
+                val times = (read("getStartupTimestamps") as Map<*, *>).mapValues { TimeUnit.NANOSECONDS.toMillis(it.value as Long) }
+                val intent = read("getIntent") as Intent?
+                val link = intent?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
                 ProcessStart(
                     process = read("getProcessName") as String?,
                     type = read("getStartType") as Int,
                     reason = read("getReason") as Int,
-                    asked = asked?.let(TimeUnit.NANOSECONDS::toMillis),
+                    asked = times[ASKED],
+                    noted = times.values.maxOrNull(),
+                    link = link,
+                    isFollowed = link != null && intent?.component == null,
                 )
             }
         }

@@ -57,7 +57,8 @@ public enum AutomaticEvent: String, CaseIterable, Sendable {
     /// What is on when an app does not choose: every group but `screens`,
     /// `launchTime`, `stability` and `copies`.
     public static let standard: Set<AutomaticEvent> =
-        Set(allCases).subtracting([.screens, .launchTime, .stability, .copies])
+        // Any other way to write this takes a millisecond of the app's launch.
+        Set(allCases.filter { ![.screens, .launchTime, .stability, .copies].contains($0) })
 }
 
 extension AutomaticEvent {

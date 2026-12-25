@@ -66,6 +66,7 @@ final class AutomaticCapture: @unchecked Sendable {
     var leaving = LeavingWatch()
     var ownPages = OwnPages([])
     private var copies = CopyWatch()
+    private var screenshots = ScreenshotWatch()
     private var prompt = ReviewPromptWatch()
     private var permissions = PermissionWatch()
     private var saveStatuses: (([String: String]) -> Void)?
@@ -216,7 +217,10 @@ final class AutomaticCapture: @unchecked Sendable {
             if let window = note.object as? UIWindow { self.windowAppeared(window) }
         }
         on(UIApplication.userDidTakeScreenshotNotification, for: ["rh_screenshot_taken"]) { _ in
-            self.tell("rh_screenshot_taken")
+            let at = Date()
+            self.queue.async {
+                if self.screenshots.taken(at: at) { self.tell("rh_screenshot_taken", at: at) }
+            }
         }
         on(UIPasteboard.changedNotification, for: ["rh_content_copied"]) { note in
             // The other ones are the app's own, to move things around in it.

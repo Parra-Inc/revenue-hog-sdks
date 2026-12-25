@@ -1,10 +1,14 @@
 import Foundation
 
 /// FIFO queue of undelivered requests, persisted as a single JSON file.
-/// Only ever touched from inside the `HogClient` actor.
 struct DiskQueue {
     let fileURL: URL
     let maxCount: Int
+
+    /// Held from reading to writing. After a second `configure()` two clients
+    /// share the file for a moment, and neither may undo what the other has
+    /// just written.
+    private static let lock = NSLock()
 
     init(directory: URL, maxCount: Int = 100) {
         self.fileURL = directory.appendingPathComponent("revenuehog-queue.json")
@@ -31,11 +35,13 @@ struct DiskQueue {
 
     /// Appends `item`, keeping the queue to `maxCount`. Event batches make the
     /// room, oldest first; only when none is queued does the oldest request
-    /// go. A batch never makes room for itself: a full queue drops it instead.
+    /// go. A batch never makes room for itself: a full queue does not take it.
     /// So a backlog of events can never cost a purchase's attribution, an
     /// identify, or feedback its place. Returns whether `item` was written.
     @discardableResult
     func append(_ item: PendingRequest) -> Bool {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         var items = load()
         if items.count >= maxCount, item.isEventBatch { return false }
         items.append(item)
@@ -52,6 +58,8 @@ struct DiskQueue {
     /// false only when the removal could not be written.
     @discardableResult
     func removeHead(_ item: PendingRequest) -> Bool {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         var items = load()
         guard items.first == item else { return true }
         items.removeFirst()
@@ -61,6 +69,8 @@ struct DiskQueue {
     /// Changes requests where they are in the queue, or drops the ones
     /// `change` returns nil for.
     func rewrite(_ change: (PendingRequest) -> PendingRequest?) {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         let items = load()
         let kept = items.compactMap(change)
         if kept != items { save(kept) }

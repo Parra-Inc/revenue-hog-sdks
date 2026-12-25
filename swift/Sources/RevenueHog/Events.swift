@@ -225,14 +225,12 @@ extension HogClient {
         let count = storage.inOneStep {
             var buffer = storage.eventBuffer
             buffer.append(event)
-            if buffer.count > EventRules.maxBuffered {
-                buffer.removeFirst(buffer.count - EventRules.maxBuffered)
-            }
-            storage.eventBuffer = buffer
+            storage.eventBuffer = Array(buffer.suffix(EventRules.maxBuffered))
             return buffer.count
         }
-        // The ones on their way are still in the buffer.
-        if count - eventsInFlight >= EventRules.batchThreshold { return true }
+        // The ones on their way are still in the buffer. Not with every event
+        // above that, for when nobody takes them.
+        if (count - eventsInFlight).isMultiple(of: EventRules.batchThreshold) { return true }
         scheduleEventFlush()
         return false
     }
@@ -282,13 +280,23 @@ extension HogClient {
             defer { eventsInFlight = 0 }
             // Like the open ping, a batch waits a moment for StoreKit.
             await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
-            if let body = try? Payloads.encoder.encode(batchPayload(batch, sessions)),
-               await deliver(path: Self.eventsPath, body: body, attempts: 3) {
+            let hasSessions = !sessions.isEmpty
+            let isDelivered = await deliver(path: Self.eventsPath, attempts: 3) {
+                let left = maySend(of: batch)
+                sessions = hasSessions ? waitingSessions() : []
+                guard !left.isEmpty || !sessions.isEmpty else { return nil }
+                return try? Payloads.encoder.encode(batchPayload(left, sessions))
+            }
+            if isDelivered {
                 acceptSessions(sessions)
-            } else if let left = stillBuffered(batch), let body = try? Payloads.encoder.encode(batchPayload(left)) {
+            } else {
                 // Never with the sessions: they are totals, and newer ones go
                 // out next time.
-                enqueue(Self.eventsPath, body)
+                let left = maySend(of: batch)
+                if !left.isEmpty, let body = try? Payloads.encoder.encode(batchPayload(left)),
+                   !enqueue(Self.eventsPath, body) {
+                    return // Nobody took them, so they stay in the buffer.
+                }
             }
             sessions = []
             let ids = Set(batch.map(\.id))
@@ -330,13 +338,12 @@ extension HogClient {
         }
     }
 
-    /// The part of a batch that was not taken back while it was on its way,
-    /// for example because automatic events were switched off. Nil when
-    /// nothing is left.
-    private func stillBuffered(_ batch: [BufferedEvent]) -> [BufferedEvent]? {
+    /// What may still be sent of a batch: whoever switches automatic events off
+    /// also takes the ones that wait out of the buffer, and switching them on
+    /// again does not bring those back.
+    private func maySend(of batch: [BufferedEvent]) -> [BufferedEvent] {
         let ids = Set(storage.eventBuffer.map(\.id))
-        let left = batch.filter { ids.contains($0.id) }
-        return left.isEmpty ? nil : left
+        return batch.filter { !$0.isAutomatic || ids.contains($0.id) }
     }
 
     static let eventsPath = "/api/sdk/v1/events"
@@ -428,7 +435,7 @@ extension HogClient {
             return reject("could not encode feedback")
         }
         let path = "/api/sdk/v1/feedback"
-        guard let response = await deliverResponse(path: path, body: body, attempts: 3) else {
+        guard let response = await deliverResponse(path: path, attempts: 3, body: { body }) else {
             return enqueue(path, body) ? .queued : reject("could not be saved for later")
         }
         guard (200..<300).contains(response.status) else {

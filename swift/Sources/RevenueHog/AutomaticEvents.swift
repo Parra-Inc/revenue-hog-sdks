@@ -382,24 +382,30 @@ extension HogClient {
         if isFull { Task { await flushEvents() } }
     }
 
+    /// The app's own events always, automatic ones while everything allows them.
+    private func maySend(_ event: BufferedEvent) -> Bool { !event.isAutomatic || gate.allows(event.name) }
+
+    /// A queued request without the events that may not be sent any more. Nil
+    /// when nothing is left of it.
+    func withoutForbiddenEvents(_ item: PendingRequest) -> PendingRequest? {
+        guard item.isEventBatch,
+              var batch = try? JSONDecoder().decode(EventBatchPayload.self, from: item.body),
+              !batch.events.allSatisfy(maySend)
+        else { return item }
+        batch.events = batch.events.filter(maySend)
+        guard !batch.events.isEmpty, let body = try? Payloads.encoder.encode(batch) else { return nil }
+        return PendingRequest(path: item.path, body: body)
+    }
+
     /// Takes automatic events that may not be recorded any more out of
     /// everything that is waiting to be sent.
     private func dropWhatIsNotAllowed() {
-        let mayStay: @Sendable (BufferedEvent) -> Bool = { [gate] in !$0.isAutomatic || gate.allows($0.name) }
         storage.inOneStep {
             let waiting = storage.eventBuffer
-            let kept = waiting.filter(mayStay)
+            let kept = waiting.filter(maySend)
             if kept.count < waiting.count { storage.eventBuffer = kept }
         }
-        queue.rewrite { item in
-            guard item.isEventBatch,
-                  var batch = try? JSONDecoder().decode(EventBatchPayload.self, from: item.body),
-                  !batch.events.allSatisfy(mayStay)
-            else { return item }
-            batch.events = batch.events.filter(mayStay)
-            guard !batch.events.isEmpty, let body = try? Payloads.encoder.encode(batch) else { return nil }
-            return PendingRequest(path: item.path, body: body)
-        }
+        queue.rewrite(withoutForbiddenEvents)
         if !gate.allows(AutomaticEvent.session) { forgetSessions() }
         forgetPartsOfSessions()
         if !gate.allowsPurchases { purchases = PurchaseMemory() }

@@ -166,6 +166,10 @@ final class AutomaticEventsTests: XCTestCase {
     private var storage: Storage { Storage(store: store, secure: MemoryStore()) }
     private var waiting: [String] { storage.eventBuffer.map(\.name) }
 
+    private func names(_ request: RecordedRequest) -> [String] {
+        (request.json["events"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }
+    }
+
     private func events(_ transport: MockTransport) -> [[String: Any]] {
         transport.recorded.filter { $0.url.path == HogClient.eventsPath }
             .flatMap { $0.json["events"] as? [[String: Any]] ?? [] }
@@ -416,18 +420,132 @@ final class AutomaticEventsTests: XCTestCase {
 
     /// Consent is withdrawn while a batch that will fail is under way.
     func testABatchUnderWayDoesNotBringForgottenEventsBack() async throws {
-        let transport = FailingTransport()
+        let transport = HookTransport()
         let client = makeClient(transport)
         await client.startAutomaticEvents()
         await client.track("tap", properties: nil)
         await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
-        transport.onPost = { [weak client] in await client?.switchAutomaticEvents(on: false) }
+        transport.onPost = { [weak client] _ in
+            await client?.switchAutomaticEvents(on: false)
+            throw URLError(.notConnectedToInternet)
+        }
         await client.flushEvents()
         let queued = try DiskQueue(directory: directory).load().map {
             try JSONDecoder().decode(EventBatchPayload.self, from: $0.body)
         }
         XCTAssertEqual(queued.map { $0.events.map(\.name) }, [["tap"]])
         XCTAssertEqual(waiting, [])
+    }
+
+    /// The first attempt has left already. The next one goes without what was
+    /// taken back, also when somebody has agreed again by then.
+    func testANoReachesARequestThatWaitsForItsNextAttempt() async {
+        for agreesAgain in [false, true] {
+            store = MemoryStore()
+            let transport = HookTransport()
+            let client = makeClient(transport)
+            await client.startAutomaticEvents()
+            await client.cameToForeground(at: clock.value)
+            await client.track("tap", properties: nil)
+            await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
+            transport.onPost = { [unowned transport, weak client] _ in
+                guard transport.recorded.count == 1 else { return }
+                await client?.switchAutomaticEvents(on: false)
+                if agreesAgain { await client?.switchAutomaticEvents(on: true) }
+                throw HookTransport.Status(code: 503)
+            }
+            await client.flushEvents()
+
+            XCTAssertEqual(transport.recorded.map(names), [["tap", "rh_screenshot_taken"], ["tap"]])
+            XCTAssertEqual(waiting, [])
+            let keys = transport.recorded.map { ($0.json["sessions"] as? [[String: Any]])?.map { $0["key"] as? String } }
+            XCTAssertEqual(keys.first??.count, 1)
+            if agreesAgain {
+                XCTAssertEqual(keys.last??.count, 1)
+                XCTAssertNotEqual(keys.first, keys.last, "a new record from here on")
+                XCTAssertEqual(storage.sessionRecords.map(\.isAccepted), [true])
+            } else {
+                XCTAssertNil(keys.last ?? nil)
+                XCTAssertEqual(storage.sessionRecords, [])
+            }
+        }
+    }
+
+    func testANoDuringTheLastAttemptReachesWhatIsQueued() async {
+        for agreesAgain in [false, true] {
+            store = MemoryStore()
+            let transport = HookTransport()
+            let client = makeClient(transport)
+            await client.track("tap", properties: nil)
+            await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
+            transport.onPost = { [unowned transport, weak client] _ in
+                guard transport.recorded.count <= 3 else { return }
+                if transport.recorded.count == 3 {
+                    await client?.switchAutomaticEvents(on: false)
+                    if agreesAgain { await client?.switchAutomaticEvents(on: true) }
+                }
+                throw HookTransport.Status(code: 503)
+            }
+            await client.flushEvents()
+            await client.flush()
+            let both = ["tap", "rh_screenshot_taken"]
+            XCTAssertEqual(transport.recorded.map(names), [both, both, both, ["tap"]])
+        }
+    }
+
+    func testNothingIsLeftOfARequestThatIsWaiting() async {
+        let transport = HookTransport()
+        let client = makeClient(transport)
+        await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
+        transport.onPost = { [weak client] _ in
+            await client?.switchAutomaticEvents(on: false)
+            throw HookTransport.Status(code: 503)
+        }
+        await client.flushEvents()
+        XCTAssertEqual(transport.recorded.map(names), [["rh_screenshot_taken"]])
+        XCTAssertEqual(DiskQueue(directory: directory).load(), [])
+        XCTAssertEqual(waiting, [])
+    }
+
+    /// The server has the totals that went out, and not the ones since.
+    func testTotalsFromAfterANoAreNotTakenForSent() async {
+        let transport = HookTransport()
+        let client = makeClient(transport)
+        await client.startAutomaticEvents()
+        await client.cameToForeground(at: clock.value)
+        await client.track("tap", properties: nil)
+        transport.onPost = { [weak client] _ in
+            await client?.switchAutomaticEvents(on: false)
+            await client?.switchAutomaticEvents(on: true)
+        }
+        await client.flushEvents()
+        XCTAssertEqual(storage.sessionRecords.map(\.isAccepted), [false])
+    }
+
+    /// The same for a batch from the queue, which waits for a new token here.
+    func testANoReachesABatchFromTheQueueThatIsWaiting() async {
+        for agreesAgain in [false, true] {
+            store = MemoryStore()
+            let transport = HookTransport()
+            let client = makeClient(transport)
+            transport.onPost = { _ in throw URLError(.notConnectedToInternet) }
+            await client.track("tap", properties: nil)
+            await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
+            await client.flushEvents()
+            XCTAssertEqual(DiskQueue(directory: directory).load().count, 1)
+
+            let before = transport.recorded.count
+            transport.onPost = { [unowned transport, weak client] _ in
+                guard transport.recorded.count == before + 1 else { return }
+                await client?.switchAutomaticEvents(on: false)
+                if agreesAgain { await client?.switchAutomaticEvents(on: true) }
+                throw HookTransport.Status(code: 401)
+            }
+            await client.flush()
+            let sent = transport.recorded.dropFirst(before).filter { $0.url.path == HogClient.eventsPath }
+            XCTAssertEqual(sent.map(names), [["tap", "rh_screenshot_taken"], ["tap"]])
+            XCTAssertEqual(DiskQueue(directory: directory).load(), [])
+        }
     }
 
     // MARK: - The server's switch
@@ -510,19 +628,5 @@ final class AutomaticEventsTests: XCTestCase {
         ))
         await client.start()
         XCTAssertEqual(events(transport).map { $0["name"] as? String }, ["tap", "rh_shared"])
-    }
-}
-
-/// Fails every request after running `onPost`.
-private final class FailingTransport: Transport, @unchecked Sendable {
-    var onPost: @Sendable () async -> Void = {}
-
-    func post(url: URL, body: Data, headers: [String: String]) async throws -> TransportResponse {
-        await onPost()
-        throw URLError(.notConnectedToInternet)
-    }
-
-    func get(url: URL, headers: [String: String]) async throws -> TransportResponse {
-        throw URLError(.notConnectedToInternet)
     }
 }

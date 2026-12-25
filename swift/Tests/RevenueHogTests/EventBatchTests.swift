@@ -188,6 +188,41 @@ final class EventBatchTests: XCTestCase {
         XCTAssertEqual(transport.recorded.count, queue.maxCount)
     }
 
+    /// A full queue takes no batch. The events wait in the buffer until one
+    /// arrives.
+    func testEventsWaitInTheBufferWhileTheQueueIsFull() async {
+        let queue = DiskQueue(directory: directory)
+        for index in 0..<queue.maxCount {
+            queue.append(PendingRequest(path: "/api/sdk/v1/feedback", body: Data("\(index)".utf8)))
+        }
+        let net = MockTransport.Response.networkError
+        let transport = MockTransport(script: [net, net, net])
+        let client = TestSupport.makeClient(transport: transport, store: store, queueDirectory: directory)
+        await client.track("tap", properties: nil)
+        await client.flushEvents()
+        XCTAssertEqual(storage.eventBuffer.map(\.name), ["tap"])
+        XCTAssertEqual(queue.load().count, queue.maxCount)
+
+        await client.flushEvents()
+        XCTAssertEqual(events(transport.recorded.last).map { $0["name"] as? String }, ["tap"])
+        XCTAssertEqual(storage.eventBuffer, [])
+    }
+
+    /// Nobody takes them for a long time. That must not mean a request with
+    /// every event, and the newest are the ones to keep.
+    func testALongBacklogDoesNotCallForABatchWithEveryEvent() async {
+        func event(_ at: Int) -> BufferedEvent {
+            BufferedEvent(name: "tap", properties: nil, at: Int64(at), appUserId: "u")
+        }
+        storage.eventBuffer = (0..<EventRules.maxBuffered - 30).map(event)
+        let client = TestSupport.makeClient(transport: MockTransport(), store: store, queueDirectory: directory)
+        var calls: [Int] = []
+        for index in 0..<60 where await client.buffer(event(EventRules.maxBuffered - 30 + index)) { calls.append(index) }
+        XCTAssertEqual(calls, [9, 29])
+        XCTAssertEqual(storage.eventBuffer.count, EventRules.maxBuffered)
+        XCTAssertEqual(storage.eventBuffer.last?.at, Int64(EventRules.maxBuffered + 29))
+    }
+
     /// Events that are already on their way do not call for another batch.
     func testTheThresholdCountsOnlyWhatIsStillWaiting() async {
         let transport = HookTransport()

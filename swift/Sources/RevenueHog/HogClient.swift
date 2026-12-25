@@ -434,7 +434,7 @@ actor HogClient {
                 guard removeHead(item) else { return }
                 continue
             }
-            guard await deliver(path: item.path, body: currentBody(of: item), attempts: 1) else { return }
+            guard await deliver(path: item.path, attempts: 1, body: { currentBody(of: item) }) else { return }
             if item.path == Self.adServicesPath { storage.adServicesSent = true }
             guard removeHead(item) else { return }
         }
@@ -455,8 +455,13 @@ actor HogClient {
     /// the new user straight away, and the server keeps whichever link lands
     /// last, so an older one replayed after that would hand the purchase back
     /// to a user the server has merged away. Its `jws` stays, and the server
-    /// only ever counts that in the link's favor.
-    private func currentBody(of item: PendingRequest) -> Data {
+    /// only ever counts that in the link's favor. A batch does not go out when
+    /// it is no longer the first in the queue: automatic events were switched
+    /// off meanwhile, and what is left of it comes next.
+    private func currentBody(of item: PendingRequest) -> Data? {
+        if item.isEventBatch {
+            return queue.load().first == item ? withoutForbiddenEvents(item)?.body : nil
+        }
         guard item.path == Self.attributePath,
               var payload = try? JSONDecoder().decode(AttributePayload.self, from: item.body),
               let owner = storage.sentTransactions[payload.originalTransactionId],
@@ -632,7 +637,7 @@ actor HogClient {
     @discardableResult
     func enqueue(_ path: String, _ body: Data) -> Bool {
         guard queue.append(PendingRequest(path: path, body: body)) else {
-            log.warn("queue full or unwritable, dropped \(path)")
+            log.warn("\(path) not queued: the queue is full or cannot be written")
             return false
         }
         log.info("queued \(path) for later delivery")
@@ -655,17 +660,25 @@ actor HogClient {
     /// Returns true when delivered (or permanently rejected; a request the
     /// server will never accept is dropped, not retried forever).
     func deliver(path: String, body: Data, attempts: Int) async -> Bool {
-        await deliverResponse(path: path, body: body, attempts: attempts) != nil
+        await deliver(path: path, attempts: attempts, body: { body })
+    }
+
+    /// `body` is asked right before every attempt, because automatic events can
+    /// be switched off while a request waits. Nil means that nothing of it may
+    /// be sent any more, which is as good as delivered.
+    func deliver(path: String, attempts: Int, body: () -> Data?) async -> Bool {
+        await deliverResponse(path: path, attempts: attempts, body: body) != nil
     }
 
     /// The final response when delivered (2xx) or permanently rejected
     /// (anything the server will never accept); nil when the request should
     /// be queued and retried later (network error, 429, 5xx).
-    func deliverResponse(path: String, body: Data, attempts: Int) async -> TransportResponse? {
+    func deliverResponse(path: String, attempts: Int, body: () -> Data?) async -> TransportResponse? {
         let url = options.baseURL.appendingPathComponent(path)
         var attempt = 0
         while attempt < attempts {
             let headers = await requestHeaders()
+            guard let body = body() else { return TransportResponse(status: 204, body: Data()) }
             do {
                 let response = try await transport.post(url: url, body: body, headers: headers)
                 switch response.status {

@@ -32,6 +32,15 @@ final class DiskQueueTests: XCTestCase {
         XCTAssertEqual(reloaded.map(\.path), ["/a"])
     }
 
+    /// An app that calls `configure()` again has two clients for a moment.
+    func testTwoClientsDoNotUndoEachOther() {
+        let queues = [DiskQueue(directory: directory), DiskQueue(directory: directory)]
+        DispatchQueue.concurrentPerform(iterations: 80) { index in
+            _ = queues[index % 2].append(PendingRequest(path: "/\(index)", body: Data()))
+        }
+        XCTAssertEqual(Set(queues[0].load().map(\.path)).count, 80)
+    }
+
     func testCapsAtMaxCountDroppingOldest() {
         let queue = DiskQueue(directory: directory, maxCount: 3)
         for i in 1...5 {

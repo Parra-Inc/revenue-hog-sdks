@@ -111,11 +111,14 @@ final class MockTransport: Transport, @unchecked Sendable {
 
 /// A transport that answers 200 after running `onPost`, while the caller is
 /// still waiting on the response: the window in which the actor's other work
-/// interleaves with a delivery.
+/// interleaves with a delivery. What the hook throws is the answer instead: a
+/// `Status`, or an error of the network.
 final class HookTransport: Transport, @unchecked Sendable {
+    struct Status: Error { let code: Int }
+
     private let lock = NSLock()
     private var requests: [RecordedRequest] = []
-    var onPost: @Sendable (RecordedRequest) async -> Void = { _ in }
+    var onPost: @Sendable (RecordedRequest) async throws -> Void = { _ in }
 
     var recorded: [RecordedRequest] {
         lock.lock(); defer { lock.unlock() }
@@ -125,7 +128,11 @@ final class HookTransport: Transport, @unchecked Sendable {
     func post(url: URL, body: Data, headers: [String: String]) async throws -> TransportResponse {
         let request = RecordedRequest(url: url, body: body, headers: headers)
         record(request)
-        await onPost(request)
+        do {
+            try await onPost(request)
+        } catch let answer as Status {
+            return TransportResponse(status: answer.code, body: Data())
+        }
         return TransportResponse(status: 200, body: Data())
     }
 

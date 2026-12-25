@@ -74,7 +74,7 @@ export interface OpeningsDeps {
   now: () => number;
   log: Logger;
   os: 'ios' | 'android';
-  native: Pick<NativeCapture, 'followsOpens' | 'isReload' | 'isBrowser'>;
+  native: Pick<NativeCapture, 'followsApp' | 'followsOpens' | 'isReload' | 'isBrowser'>;
   /** The `sighting` tells whether it is known already. */
   record: (
     name: AutomaticEventName,
@@ -120,9 +120,12 @@ export class Openings {
     this.clearTimer();
   }
 
-  /** The app is `active`, `inactive` or in the `background` since `at`. */
-  appState(state: string, at: number): void {
-    this.process.presence.appState(state, at);
+  /** The app is `active`, `inactive` or in the `background`. */
+  appState(state: string): void {
+    const { native, now, os } = this.deps;
+    // Without the native module Android's AppState calls a pause leaving. The time is
+    // that of JavaScript, because one that is busy hears of a link late as well.
+    this.process.presence.appState(state, now(), os === 'android' && !native.followsApp);
     // JavaScript may never run again, so nothing waits any longer. And nothing else
     // tells of a banner that was tapped while the app was in front.
     if (state === 'background') void this.look(true);

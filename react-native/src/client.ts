@@ -536,7 +536,7 @@ export class HogClient {
 
   /** The app was left or came back. Leaving sends what is waiting, because it may not come back. */
   private appMoved(state: string, at: number = this.now()): Promise<void> {
-    this.openings.appState(state, at);
+    this.openings.appState(state);
     const counted = this.sessions.appState(state, at);
     // JavaScript can be stopped at any moment in the background, so the
     // session is stored before anything is sent.

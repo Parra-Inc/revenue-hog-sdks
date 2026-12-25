@@ -489,6 +489,45 @@ describe('a link', () => {
     expect(await app.opens()).toEqual([[LINK, { cold: true, kind: 'app' }]]);
   });
 
+  it('counts for somebody who is back at once', async () => {
+    const app = phone();
+    await app.launch();
+    await app.wait(60);
+    app.say('background');
+    await app.wait(0.2);
+    await app.comeBack(() => app.linking.open('myapp://a'));
+    expect(await app.opens()).toEqual([[LINK, { cold: false, kind: 'app' }]]);
+  });
+
+  it('counts on Android as well, where the module of 0.11.0 says it when the app is off the screen', async () => {
+    const native = captureModule();
+    const app = phone({ os: 'android', native });
+    await app.launch();
+    await app.wait(60);
+    // The pause comes first, and does not count while the module is heard.
+    app.say('background');
+    await app.wait(1);
+    native.moved('background');
+    await app.wait(0.9);
+    native.moved('active');
+    await app.comeBack(() => app.linking.open('myapp://a'));
+    expect(await app.opens()).toEqual([[LINK, { cold: false, kind: 'app' }]]);
+  });
+
+  it('counts when JavaScript was busy, and hears late that the app is back', async () => {
+    const native = captureModule();
+    const app = phone({ os: 'android', native });
+    await app.launch();
+    await app.wait(60);
+    native.moved('background');
+    await app.wait(60);
+    const at = Date.now();
+    await app.wait(3);
+    native.moved('active', at);
+    await app.comeBack(() => app.linking.open('myapp://a'));
+    expect(await app.opens()).toEqual([[LINK, { cold: false, kind: 'app' }]]);
+  });
+
   it('counts when it arrives up to 2 seconds after the app came to the front', async () => {
     const app = phone();
     await app.launch();

@@ -1,7 +1,7 @@
 /** What arrives this soon after the app came to the front can be what brought it there. */
 const MOMENT_MS = 2000;
-/** Android pauses an app for an instant when it opens a link to itself. Nobody can leave and come back this fast. */
-const BREAK_MS = 1000;
+/** Android pauses an app for an instant when it opens a link to itself. */
+const PAUSE_MS = 1000;
 
 /**
  * How the app has been in front since its process began, to tell whether what
@@ -12,10 +12,15 @@ export class Presence {
   private frontSince: number | undefined;
   private inactiveSince: number | undefined;
   private leftAt: number | undefined;
+  private mayBePause = false;
   private wasLeft = false;
 
-  /** The app is `active`, `inactive` or in the `background` since `at`. */
-  appState(state: string, at: number): void {
+  /**
+   * JavaScript hears at `at` that the app is `active`, `inactive` or in the
+   * `background`. With `mayBePause` that last one can also mean that the app is
+   * only paused.
+   */
+  appState(state: string, at: number, mayBePause = false): void {
     if (state === 'active') {
       if (this.isAway(at)) {
         this.wasLeft = true;
@@ -28,6 +33,7 @@ export class Presence {
     } else if (state === 'background' && this.frontSince !== undefined) {
       // JavaScript may hear of it only when the app is opened again.
       this.leftAt ??= this.inactiveSince ?? at;
+      this.mayBePause = mayBePause;
     }
   }
 
@@ -43,7 +49,8 @@ export class Presence {
   }
 
   private isAway(at: number): boolean {
-    return this.leftAt !== undefined && at - this.leftAt >= BREAK_MS;
+    if (this.leftAt === undefined) return false;
+    return !this.mayBePause || Math.abs(at - this.leftAt) >= PAUSE_MS;
   }
 
   /** Either way around, because the clock may have been set back. */

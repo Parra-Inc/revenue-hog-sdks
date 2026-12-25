@@ -4,10 +4,10 @@ import { Presence } from '../src/presence';
 
 const at = (seconds: number) => 1_000_000 + seconds * 1000;
 
-/** What AppState said, as `[state, seconds]`. */
-function after(...said: [state: string, seconds: number][]): Presence {
+/** What was said about the app, as `[state, seconds]`. `mayBePause` belongs to Android's AppState. */
+function after(...said: [state: string, seconds: number, mayBePause?: boolean][]): Presence {
   const presence = new Presence();
-  for (const [state, seconds] of said) presence.appState(state, at(seconds));
+  for (const [state, seconds, mayBePause] of said) presence.appState(state, at(seconds), mayBePause);
   return presence;
 }
 
@@ -35,12 +35,22 @@ describe('Presence', () => {
     expect(again.isInUse(at(91))).toBe(true);
   });
 
-  it('a break of an instant is none: Android pauses an app that opens a link to itself', () => {
-    const paused = after(['active', 0], ['background', 60]);
+  it('a pause of an instant is no break: Android pauses an app that opens a link to itself', () => {
+    const paused = after(['active', 0], ['background', 60, true]);
     expect(paused.isInUse(at(60.1))).toBe(true);
-    const resumed = after(['active', 0], ['background', 60], ['active', 60.2]);
+    expect(paused.isInUse(at(61))).toBe(false);
+    const resumed = after(['active', 0], ['background', 60, true], ['active', 60.2]);
     expect(resumed.isInUse(at(60.3))).toBe(true);
-    expect(after(['active', 0], ['background', 0.5], ['active', 0.7]).isCold(at(1.5))).toBe(true);
+    expect(after(['active', 0], ['background', 0.5, true], ['active', 0.7]).isCold(at(1.5))).toBe(true);
+  });
+
+  it('somebody who left can be back at once', () => {
+    const away = after(['active', 0], ['background', 60]);
+    expect(away.isInUse(at(60.1))).toBe(false);
+    const back = after(['active', 0], ['background', 60], ['active', 60.2]);
+    expect([back.isInUse(at(60.3)), back.isCold(at(60.3))]).toEqual([false, false]);
+    const sure = after(['active', 0], ['background', 60, true], ['background', 60.1]);
+    expect(sure.isInUse(at(60.2))).toBe(false);
   });
 
   it('counts from when it turned inactive, because JavaScript can hear late that the app was left', () => {
@@ -58,10 +68,12 @@ describe('Presence', () => {
     expect(after(['active', 0], ['active', 60]).isInUse(at(61))).toBe(true);
   });
 
-  it('a clock that was set back opens nothing twice', () => {
+  it('a clock that was set back opens nothing twice, and hides nobody who was away', () => {
     const presence = after(['active', 0]);
     expect(presence.isInUse(at(-3600))).toBe(true);
     expect(presence.isCold(at(-3600))).toBe(false);
+    expect(after(['active', 0], ['background', 60]).isInUse(at(-3600))).toBe(false);
+    expect(after(['active', 0], ['background', 60, true]).isInUse(at(-3600))).toBe(false);
   });
 });
 

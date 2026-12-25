@@ -441,7 +441,8 @@ extension HogClient {
             guard gate.allows(AutomaticEvent.launchDuration) else { return }
             // The launch is over because the app is active, so there is a
             // session, whichever of the two is told first.
-            cameToForeground(at: at)
+            // One that is known already may be over by now.
+            if sessionProcess.value.running == nil { cameToForeground(at: at) }
             updateSessions { $0.noteLaunch(milliseconds: milliseconds) }
         case .screen(let name, let id):
             screenAppeared(name, id: id, isAutomatic: true, at: at)

@@ -15,16 +15,24 @@ struct EchoMemory<Source: Equatable> {
     /// Whether the other source has already told this. `about` is the product
     /// or the provider, and nil fits every one.
     mutating func isEcho(_ name: String, about: String?, from source: Source, at: Date) -> Bool {
+        echo(of: name, about: about, from: source, at: at) != nil
+    }
+
+    /// What the other source has already told, if it did.
+    mutating func echo(
+        of name: String, about: String?, from source: Source, at: Date
+    ) -> (about: String?, at: Date)? {
         news.removeAll { abs(at.timeIntervalSince($0.at)) > Self.sameNews }
-        let twin = news.firstIndex {
-            $0.name == name && $0.source != source && ($0.about == about || $0.about == nil || about == nil)
+        let told = news.indices.filter { news[$0].name == name && news[$0].source != source }
+        // The very same one first, and else one that may be the same.
+        let twin = told.first { news[$0].about == about }
+            ?? told.first { news[$0].about == nil || about == nil }
+        guard let twin else {
+            news.append((name, about, source, at))
+            return nil
         }
-        if let twin {
-            news.remove(at: twin)
-            return true
-        }
-        news.append((name, about, source, at))
-        return false
+        let one = news.remove(at: twin)
+        return (one.about, one.at)
     }
 }
 

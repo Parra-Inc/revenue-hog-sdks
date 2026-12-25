@@ -101,7 +101,7 @@ enum CaptureMemory {
         }
         set {
             settings?.set(newValue.count, forKey: "widgets")
-            settings?.set(newValue.isZeroNew, forKey: "no_widgets")
+            settings?.set(newValue.isZeroNew ? true : nil, forKey: "no_widgets")
         }
     }
 }

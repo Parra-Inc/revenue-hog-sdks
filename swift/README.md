@@ -292,7 +292,8 @@ It never reads content: not what is shared or copied, not what a notification
 says, and not what is on a screenshot. A purchase that went through is not in
 the list, because RevenueHog hears of it from the App Store. At most 50 events
 of one name are recorded per install and day. Nothing is recorded on a Mac,
-Apple TV, Apple Watch or Apple Vision Pro, or in app extensions.
+Apple TV, Apple Watch or Apple Vision Pro, or in app extensions. An iPad app on
+Apple Vision Pro is recognized from visionOS 26.1 on.
 
 The names start with `rh_`, and they do not count toward the 32 names your
 app has for `track`. The [contract](../docs/automatic-events.md) lists every
@@ -368,8 +369,12 @@ RevenueHog.openedFromLink(url)
 - **Sign-ins.** The SDK sees Sign in with Apple, passkeys and
   `ASWebAuthenticationSession`, which most sign-in SDKs use. For any other way
   add `RevenueHog.signInFinished(.google, .finished)`, or `.cancelled` or
-  `.failed`. One that both saw counts once. `finished` means that the provider
-  sent the person back, not that your app let them in.
+  `.failed`. One that both saw counts once. Behind a sign-in service like Auth0
+  the SDK only sees `other`, and then takes the provider from that line.
+  `finished` means that the provider sent the person back, not that your app
+  let them in. Signing out does not count when the address says so
+  (`/logout`, `/end_session`). A payment in the same sheet does, as Stripe's
+  SDK opens one for some banks.
 - **Ways out.** A link counts when someone really left the app for it. Its
   address is never sent. To tell pages of your own apart, name them:
   `Options(ownPages: ["example.com/terms", "help.example.com"])`. The entry
@@ -378,7 +383,8 @@ RevenueHog.openedFromLink(url)
   app counts as the App Store. Ad networks use it too, so in an app with ads
   those taps count as well.
 - **Reinstalls.** Deleting an app keeps its Keychain, and the SDK leaves a mark
-  there. Only someone who had 0.12.0 before is seen coming back.
+  there. Only someone who had 0.12.0 before is seen coming back, and nobody in
+  an app that clears its Keychain at the first start.
 
 ### Screens
 
@@ -580,6 +586,9 @@ next UTC day.
 
 ## Behavior notes
 
+- **One copy per app.** Two configured copies count everything twice, for
+  example this package beside the React Native SDK, or two frameworks that
+  each contain it.
 - **Never throws into your app.** Every runtime failure is caught and
   logged. A call made before `configure` logs a warning and does
   nothing: `paywall` returns your fallback, `sendFeedback` returns

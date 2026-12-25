@@ -1,4 +1,7 @@
 import Foundation
+#if os(iOS)
+import UIKit
+#endif
 
 /// Where a link that the app opens leads.
 enum WayOut: Equatable {
@@ -11,9 +14,15 @@ enum WayOut: Equatable {
     /// the entry of the app's own list that fits.
     case outside(kind: String, page: String?)
 
-    private static let calls: Set<String> = [
-        "tel", "telprompt", "sms", "facetime", "facetime-prompt", "facetime-audio", "facetime-audio-prompt",
-    ]
+    private static let calls: Set<String> = ["tel", "sms", "facetime", "facetime-audio"]
+    /// Of the address that Apple gives out for the app's page in Settings.
+    private static let settingsScheme: String? = {
+        #if os(iOS)
+        return URL(string: UIApplication.openSettingsURLString)?.scheme
+        #else
+        return "app-settings"
+        #endif
+    }()
 
     /// Nil for a link that stays in the app.
     init?(_ url: URL, ownSchemes: Set<String>, ownPages: OwnPages) {
@@ -27,7 +36,7 @@ enum WayOut: Equatable {
         }
         guard let scheme = url.scheme?.lowercased(), !ownSchemes.contains(scheme) else { return nil }
         switch scheme {
-        case "app-settings": self = .settings
+        case Self.settingsScheme: self = .settings
         case "https", "http": self = .outside(kind: "web", page: ownPages.fitting(url))
         case "mailto": self = .outside(kind: "mail", page: nil)
         case _ where Self.calls.contains(scheme): self = .outside(kind: "phone", page: nil)

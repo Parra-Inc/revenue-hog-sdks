@@ -59,6 +59,25 @@ final class ScreenStackTests: XCTestCase {
         XCTAssertNil(stack.front)
     }
 
+    /// An app names its home screen and puts a paywall or an introduction in
+    /// front of it at once.
+    func testAnotherOneRightAfterItIsAScreenOfItsOwn() {
+        _ = automatic("HomeViewController", "1", 0)
+        XCTAssertEqual(app("Home", 0.001), ["Home", "HomeViewController"])
+        XCTAssertEqual(automatic("IntroViewController", "2", 0.55), ["IntroViewController", nil])
+        XCTAssertEqual(stack.front, "IntroViewController")
+        stack.closed("2")
+        XCTAssertEqual(stack.front, "Home")
+        // Also when the name comes before the class.
+        XCTAssertEqual(app("Paywall", 10), ["Paywall", nil])
+        XCTAssertEqual(automatic("PaywallViewController", "3", 10.5), [nil, nil])
+        XCTAssertEqual(automatic("OfferViewController", "4", 10.9), ["OfferViewController", nil])
+        // The same one again is still the one that has its name.
+        _ = app("Settings", 20)
+        _ = automatic("SettingsViewController", "5", 20.1)
+        XCTAssertEqual(automatic("SettingsViewController", "5", 20.8), [nil, nil])
+    }
+
     func testLaterTheyAreTwoScreens() {
         _ = automatic("HomeViewController", "1", 0)
         XCTAssertEqual(app("Paywall", 0.6), ["Paywall", nil])

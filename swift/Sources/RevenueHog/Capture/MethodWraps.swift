@@ -318,14 +318,16 @@ final class ShareSheetWatch {
         let get = #selector(getter: UIActivityViewController.completionWithItemsHandler)
         let set = #selector(setter: UIActivityViewController.completionWithItemsHandler)
         let theirs = sheet.perform(get)?.takeUnretainedValue()
-        if let before = objc_getAssociatedObject(sheet, key) as? ShareSheetWatch {
+        let before = objc_getAssociatedObject(sheet, key) as? ShareSheetWatch
+        if let before {
             // A sheet appears again when it comes back from the mail or message
             // it had opened. Its answer is known then, or still awaited.
             if before.told ? (theirs == nil && !sheet.isBeingPresented) : (theirs.map(ObjectIdentifier.init) == before.ours) {
                 return
             }
         }
-        let watch = ShareSheetWatch()
+        // Somebody else put a handler around ours, which still runs.
+        let watch = before.flatMap { $0.told ? nil : $0 } ?? ShareSheetWatch()
         let handler: Handler = { type, completed, items, error in
             if let theirs { unsafeBitCast(theirs, to: Handler.self)(type, completed, items, error) }
             guard !watch.told else { return }

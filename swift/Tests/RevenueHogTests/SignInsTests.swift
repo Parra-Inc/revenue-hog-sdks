@@ -22,6 +22,19 @@ final class SignInRulesTests: XCTestCase {
         }
     }
 
+    /// Sign-in services open their page for it in the same sheet.
+    func testAPageThatSignsPeopleOut() {
+        for path in [
+            "/v2/logout", "/oauth2/v1/logout/", "/realms/a/protocol/openid-connect/Logout", "/sign-out", "/as/signoff",
+            "/connect/endsession", "/oidc/v1/end_session", "/oidc/session/end", "/logoff",
+        ] {
+            XCTAssertTrue(SignInRules.isSignOut(path: path), path)
+        }
+        for path in [nil, "", "/", "/authorize", "/oauth2/authorize", "/login", "/logout/callback", "/blog/logouts", "/end"] {
+            XCTAssertFalse(SignInRules.isSignOut(path: path), path ?? "none")
+        }
+    }
+
     func testOnlyTheSystemsOwnCancelIsACancel() {
         let web = "com.apple.AuthenticationServices.WebAuthenticationSession"
         let sheet = "com.apple.AuthenticationServices.AuthorizationError"
@@ -142,6 +155,36 @@ final class SignInEventsTests: XCTestCase {
         XCTAssertEqual(waiting.count, 6)
         await reported("google", "cancelled", 108, on: client)
         XCTAssertEqual(waiting.count, 7)
+    }
+
+    /// Auth0, Supabase and Cognito show a page of their own first. The SDK
+    /// knows nothing more about it, and the app does.
+    func testBehindASignInServiceTheAppKnowsWhoItWas() async {
+        let client = await makeClient()
+        await seen("other", "finished", 0, on: client)
+        await seen("apple", "finished", 10, on: client)
+        await reported("google", "finished", 11, on: client)
+        XCTAssertEqual(waiting.map { $0["provider"] }, [.string("google"), .string("apple")])
+        XCTAssertEqual(waiting[0]["seconds"], .double(3.5))
+        // It answers for one, and the one that fits best comes first.
+        await seen("other", "cancelled", 100, on: client)
+        await seen("apple", "cancelled", 101, on: client)
+        await reported("apple", "cancelled", 102, on: client)
+        XCTAssertEqual(waiting.map { $0["provider"] }.suffix(2), [.string("other"), .string("apple")])
+        // The other way around the app's word is there already.
+        await reported("github", "failed", 200, on: client)
+        await seen("other", "failed", 201, on: client)
+        XCTAssertEqual(waiting.map { $0["provider"] }.suffix(1), [.string("github")])
+        XCTAssertEqual(waiting.count, 5)
+    }
+
+    func testOneThatIsSentKeepsItsName() async {
+        let client = await makeClient()
+        await seen("other", "finished", 0, on: client)
+        await client.flushEvents()
+        XCTAssertEqual(waiting, [])
+        await reported("google", "finished", 1, on: client)
+        XCTAssertEqual(waiting, [])
     }
 
     func testNothingIsRecordedWhenTheGroupIsOff() async {

@@ -133,7 +133,9 @@ because it never reaches the payment queue.
 
 They are recorded on iPhone, iPad and Android only. Nothing is recorded on
 macOS, tvOS, watchOS or visionOS, in Mac Catalyst, in an iPhone app running on
-a Mac, in an app extension, or while the SDK is off (tests and previews).
+a Mac, in an app extension, or while the SDK is off (tests and previews). An
+iPhone or iPad app on visionOS can be told from visionOS 26.1 on, and records
+before that.
 
 ## Switches
 
@@ -223,7 +225,10 @@ it, so the call can stay in shared code. `notificationOpened()` does nothing for
 a tap the SDK has read from `expo-notifications` already.
 
 A sign-in the SDK saw by itself and the app reports too, or the other way round,
-with the same provider and result within 30 seconds, counts once.
+with the same provider and result within 30 seconds, counts once. `other` fits
+every provider: behind a sign-in service the SDK cannot tell who was asked. When
+the SDK had recorded `other` and the app names the provider, the event takes that
+name, as long as it was not sent yet.
 
 `purchase`, `purchaseCancelled` and `purchaseFailed` fill in the product of the
 last `purchaseStarted` in the past 30 minutes when none is given.
@@ -495,15 +500,18 @@ On iPhone and iPad two system sheets are watched:
   `login.microsoftonline.com`, `login.live.com`, `github.com`, `x.com`,
   `twitter.com` and `discord.com`, with what comes before a dot. Any other host is
   `other`, and is not sent: on some networks it would name the server a person is
-  on. Nothing says what such a sheet is for, so one that an app opens to sign
-  somebody out counts too.
+  on. An address signs people out, and does not count, when its path ends in
+  `logout`, `signout`, `logoff`, `signoff`, `endsession` or `session/end`, with or
+  without hyphens and underscores. Nothing else says what such a sheet is for, so
+  one for a payment counts too, like the one Stripe's SDK opens for some banks.
 - `ASAuthorizationController`: `performRequests()` and
   `performRequests(options:)`, then the two methods of its delegate, on the class
   that defines them. Only for Sign in with Apple and for passkeys, not for saved
   passwords and not for making a new passkey. A request that only appears when a
-  credential is at hand, and the one behind AutoFill, count when they succeed. A
-  cancel of those means that nothing was there. One from AutoFill has no `seconds`,
-  because nobody knows when the person began.
+  credential is at hand, one that asks for a saved password as well, and the one
+  behind AutoFill count when they succeed. A cancel of those can mean that nothing
+  was there. One from AutoFill has no `seconds`, because nobody knows when the
+  person began.
 
 `cancelled` is the system's own error for it. Every other error is `failed`. The
 class is looked up by name, and only when the framework is loaded, so an app

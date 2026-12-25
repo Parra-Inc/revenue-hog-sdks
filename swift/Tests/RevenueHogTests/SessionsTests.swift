@@ -425,6 +425,27 @@ final class SessionsTests: XCTestCase {
         XCTAssertEqual(totals["screens"] as? [String: [Int]], ["Home": [1, 1], "Paywall": [1, 0]])
     }
 
+    /// The app can be left before its launch time is told, and that must not
+    /// bring the session back.
+    func testALaunchThatIsToldAfterTheAppWasLeft() async {
+        let client = makeClient(MockTransport(), options: Options(
+            logLevel: .silent, automaticEvents: [.sessions, .launchTime]
+        ))
+        await client.startAutomaticEvents()
+        let start = clock.value
+        await client.cameToForeground(at: start)
+        clock.value = start + 1
+        await client.wentToBackground(at: clock.value)
+        await client.noteForTotals(.launch(milliseconds: 700), at: start)
+        clock.value = start + 3_600
+        await client.cameToForeground(at: clock.value)
+        clock.value = start + 3_660
+        await client.wentToBackground(at: clock.value)
+        XCTAssertEqual(kept.map(\.sessions), [2])
+        XCTAssertEqual(kept.map(\.seconds), [61])
+        XCTAssertEqual(kept.map(\.launches), [1])
+    }
+
     /// Each part has a name of its own in the server's list.
     func testTheServerSwitchesOnePartOff() async {
         let client = makeClient(MockTransport(), options: Options(

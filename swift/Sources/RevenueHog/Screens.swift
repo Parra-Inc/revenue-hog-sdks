@@ -20,6 +20,8 @@ struct ScreenStack: Equatable {
         var name: String
         /// Tells which one closed. Nil for a call that has no such moment.
         var id: String?
+        /// The view controller it was matched with, which can be only one.
+        var controller: String?
         var isAutomatic: Bool
         var at: Date
         /// The name before this one, and whether this one was a new view.
@@ -42,22 +44,26 @@ struct ScreenStack: Equatable {
     ) -> (viewed: String?, undone: String?) {
         var id = id
         var undone: String?
+        var controller = isAutomatic ? id : nil
         if let front = up.last, front.isAutomatic != isAutomatic,
+           !isAutomatic || front.controller == nil || front.controller == id,
            abs(at.timeIntervalSince(front.at)) <= (isAutomatic ? Self.classAfterName : Self.nameAfterClass) {
             if isAutomatic {
                 // It has its name already. Now its end is known too.
                 if front.id == nil { up[up.count - 1].id = id }
+                up[up.count - 1].controller = id
                 return (nil, nil)
             }
             up.removeLast()
             undone = front.isView ? front.name : nil
             last = front.before
             id = id ?? front.id
+            controller = front.controller
         }
         up.removeAll { $0.id == id }
         if up.count == Self.most { up.removeFirst() }
         let isView = name != last
-        up.append(Screen(name: name, id: id, isAutomatic: isAutomatic, at: at, before: last, isView: isView))
+        up.append(Screen(name: name, id: id, controller: controller, isAutomatic: isAutomatic, at: at, before: last, isView: isView))
         last = name
         return (isView ? name : nil, undone)
     }

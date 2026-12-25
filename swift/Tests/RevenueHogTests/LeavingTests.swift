@@ -22,7 +22,7 @@ final class WayOutTests: XCTestCase {
         for (kind, links) in [
             "web": ["https://example.com/a", "HTTP://example.com"],
             "mail": ["mailto:help@example.com?subject=Hi"],
-            "phone": ["tel:5551234", "telprompt:5551234", "sms:5551234", "facetime:ann@example.com", "facetime-audio:1"],
+            "phone": ["tel:5551234", "SMS:5551234", "facetime:ann@example.com", "facetime-audio:1"],
             "app": ["whatsapp://send?text=Hi", "maps://?q=x", "shortcuts://run"],
         ] {
             for link in links { XCTAssertEqual(way(link), .outside(kind: kind, page: nil), link) }

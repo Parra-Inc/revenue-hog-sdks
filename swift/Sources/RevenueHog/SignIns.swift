@@ -10,12 +10,29 @@ extension HogClient {
         guard gate.allows(AutomaticEvent.signInFinished),
               case .string(let provider) = properties["provider"], case .string(let result) = properties["result"]
         else { return }
-        guard !signIns.isEcho(result, about: provider, from: source, at: at) else {
-            log.debug("this sign-in is already recorded")
-            return
+        // The page of a sign-in service, for example, which then asks someone.
+        let who = provider == Self.unknownProvider ? nil : provider
+        guard let told = signIns.echo(of: result, about: who, from: source, at: at) else {
+            return recordAutomatic(AutomaticEvent.signInFinished, properties, at: at)
         }
-        recordAutomatic(AutomaticEvent.signInFinished, properties, at: at)
+        log.debug("this sign-in is already recorded")
+        // The app knows who that was.
+        if source == .app, told.about == nil, let who { nameSignIn(at: told.at, who) }
     }
+
+    /// Only one that is still waiting. Once it is sent, it stays as it is.
+    private func nameSignIn(at: Date, _ provider: String) {
+        let moment = Int64(at.timeIntervalSince1970 * 1000)
+        storage.inOneStep {
+            var waiting = storage.eventBuffer
+            guard let one = waiting.lastIndex(where: { $0.name == AutomaticEvent.signInFinished && $0.at == moment })
+            else { return }
+            waiting[one].properties?["provider"] = .string(provider)
+            storage.eventBuffer = waiting
+        }
+    }
+
+    private static let unknownProvider = RevenueHog.SignInProvider.other.rawValue
 }
 
 extension RevenueHog {
@@ -43,7 +60,8 @@ extension RevenueHog {
     /// app, in a web view or in `SFSafariViewController`. It sees Sign in with
     /// Apple, passkeys and `ASWebAuthenticationSession` by itself, and most
     /// sign-in SDKs use one of these. A sign-in it saw in the past 30 seconds
-    /// is not counted again.
+    /// is not counted again. When it could not tell with whom, it takes
+    /// `provider` from here.
     public static func signInFinished(_ provider: SignInProvider, _ result: SignInResult) {
         let at = Date()
         inOrder {

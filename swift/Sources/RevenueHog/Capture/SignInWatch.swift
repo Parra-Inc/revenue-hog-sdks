@@ -23,6 +23,13 @@ enum SignInRules {
         return providers.first { host == $0.host || host.hasSuffix("." + $0.host) }?.name ?? "other"
     }
 
+    /// Whether a page signs people out. Sign-in SDKs open it in the same sheet.
+    static func isSignOut(path: String?) -> Bool {
+        let path = (path ?? "").lowercased().split(separator: "/").map { $0.filter(\.isLetter) }
+        return ["logout", "signout", "logoff", "signoff", "endsession"].contains(path.last)
+            || path.suffix(2) == ["session", "end"]
+    }
+
     // What a sign-in sheet of the system was asked for, and what came of it, by
     // the public names of Apple's classes. A saved password and a new passkey
     // are not in here, because neither is a sign-in with someone.
@@ -108,7 +115,7 @@ extension AutomaticCapture {
     /// place of the app's, and the run to hang on the session. Nil when there
     /// is nothing to listen to.
     func webSignInIsMade(for url: NSURL?, answer: UnsafeRawPointer?) -> (block: AnyObject, run: SignInRun)? {
-        guard wants("rh_sign_in_finished"), let answer else { return nil }
+        guard wants("rh_sign_in_finished"), let answer, !SignInRules.isSignOut(path: url?.path) else { return nil }
         let given = Unmanaged<AnyObject>.fromOpaque(answer).takeUnretainedValue()
         // One initializer of the system can call the other with our block.
         guard objc_getAssociatedObject(given, associationKey) == nil else { return nil }
@@ -141,7 +148,10 @@ extension AutomaticCapture {
         guard wants("rh_sign_in_finished"), signIn(on: controller)?.isStarting != true else { return perform() }
         let requests = read("authorizationRequests", of: controller) as? [AnyObject] ?? []
         let provider = requests.lazy.compactMap { self.word(for: $0, in: SignInRules.requests) }.first
-        let run = SignInRun(provider: provider, isQuiet: isQuiet, startedAt: Date())
+        // Together with a saved password it is Apple's way to offer what there
+        // is, and it shows nothing when there is nothing.
+        let isOffer = requests.contains { word(for: $0, in: ["ASAuthorizationPasswordRequest": ""]) != nil }
+        let run = SignInRun(provider: provider, isQuiet: isQuiet || isOffer, startedAt: Date())
         objc_setAssociatedObject(controller, associationKey, run, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
         // Before the sheet, because an answer could come right away.
         if let delegate = read("delegate", of: controller) { MethodWraps.authorizationDelegate(delegate) }

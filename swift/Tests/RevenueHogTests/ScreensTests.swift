@@ -49,10 +49,11 @@ final class ScreenStackTests: XCTestCase {
         XCTAssertNil(stack.front)
     }
 
-    /// `viewWillAppear` calls the SDK, and the class follows.
+    /// `viewWillAppear` calls the SDK, and the class follows after the
+    /// animation. That was measured to take up to 0.55 seconds.
     func testItAlsoWinsWhenItComesFirst() {
         XCTAssertEqual(app("Paywall", 0), ["Paywall", nil])
-        XCTAssertEqual(automatic("PaywallViewController", "1", 0.5), [nil, nil])
+        XCTAssertEqual(automatic("PaywallViewController", "1", 0.9), [nil, nil])
         XCTAssertEqual(stack.front, "Paywall")
         stack.closed("1")
         XCTAssertNil(stack.front)
@@ -61,7 +62,7 @@ final class ScreenStackTests: XCTestCase {
     func testLaterTheyAreTwoScreens() {
         _ = automatic("HomeViewController", "1", 0)
         XCTAssertEqual(app("Paywall", 0.6), ["Paywall", nil])
-        XCTAssertEqual(automatic("DetailsViewController", "2", 1.2), ["DetailsViewController", nil])
+        XCTAssertEqual(automatic("DetailsViewController", "2", 1.7), ["DetailsViewController", nil])
     }
 
     /// The class came in between, and that is not another screen in between.

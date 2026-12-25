@@ -389,9 +389,10 @@ its class. SwiftUI views need a name:
 PaywallView().hogScreen("Paywall")
 ```
 
-`RevenueHog.screen("Paywall")` does the same from anywhere in the app, and beats
-the name of the class. Use fixed names of at most 60 characters, never a title
-someone typed, a name or an ID. A day has room for 30 of them.
+`RevenueHog.screen("Paywall")` does the same from anywhere in the app. In
+`viewDidAppear` or right before it, that name replaces the name of the class.
+Use fixed names of at most 60 characters, never a title someone typed, a name or
+an ID. A day has room for 30 of them.
 
 ### Purchases
 

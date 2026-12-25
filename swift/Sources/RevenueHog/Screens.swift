@@ -6,9 +6,12 @@ import SwiftUI
 /// The screens that are up, and which one is in front. Pure, like the ledger
 /// it belongs to: it says what to count and counts nothing itself.
 struct ScreenStack: Equatable {
-    /// The name an app gives a screen beats the name of its class, when both
-    /// come within this many seconds.
-    static let sameScreen: TimeInterval = 0.5
+    // The name an app gives a screen beats the name of its class, when both
+    // are told within this many seconds. The class is only known when the
+    // screen is all there. An app can name it when it begins to come, and the
+    // animation in between takes half a second.
+    static let classAfterName: TimeInterval = 1
+    static let nameAfterClass: TimeInterval = 0.5
     static let longestName = 60
     /// Far more than anybody opens on top of each other.
     private static let most = 50
@@ -40,7 +43,7 @@ struct ScreenStack: Equatable {
         var id = id
         var undone: String?
         if let front = up.last, front.isAutomatic != isAutomatic,
-           abs(at.timeIntervalSince(front.at)) <= Self.sameScreen {
+           abs(at.timeIntervalSince(front.at)) <= (isAutomatic ? Self.classAfterName : Self.nameAfterClass) {
             if isAutomatic {
                 // It has its name already. Now its end is known too.
                 if front.id == nil { up[up.count - 1].id = id }

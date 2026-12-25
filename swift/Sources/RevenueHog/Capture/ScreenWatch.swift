@@ -22,7 +22,7 @@ final class ScreenWatch {
     /// Nil when it is no screen of the app's own.
     func appeared(_ controller: UIViewController) -> DailyFact? {
         guard let name = name(of: controller), Self.isWholeScreen(controller) else { return nil }
-        let id = "\(UInt(bitPattern: ObjectIdentifier(controller).hashValue))"
+        let id = String(UInt(bitPattern: ObjectIdentifier(controller)))
         // Another one can have been in the same place of the memory.
         up.removeAll { $0.id == id }
         if up.count == Self.most { up.removeFirst() }
@@ -37,22 +37,27 @@ final class ScreenWatch {
         return gone.map { .screenClosed(id: $0.id) }
     }
 
-    /// On its own, or in nothing but the containers that show one screen at a
-    /// time.
+    /// On its own, or shown by one of the containers that are there for whole
+    /// screens. Many apps put such a container into a controller of their own,
+    /// for a menu at the side or a player at the bottom. That one is only a
+    /// frame, and no screen.
     private static func isWholeScreen(_ controller: UIViewController) -> Bool {
-        if isContainer(controller) { return false }
+        guard !isPager(controller), !showsScreens(controller), !controller.children.contains(where: showsScreens)
+        else { return false }
         var parent = controller.parent
-        while let container = parent {
-            guard isContainer(container) else { return false }
+        while let container = parent, !showsScreens(container) {
+            // Pages can also be a small part of a screen, like its pictures.
+            guard isPager(container) else { return false }
             parent = container.parent
         }
         return true
     }
 
-    private static func isContainer(_ controller: UIViewController) -> Bool {
-        controller is UINavigationController || controller is UITabBarController
-            || controller is UISplitViewController || controller is UIPageViewController
+    private static func showsScreens(_ controller: UIViewController) -> Bool {
+        controller is UINavigationController || controller is UITabBarController || controller is UISplitViewController
     }
+
+    private static func isPager(_ controller: UIViewController) -> Bool { controller is UIPageViewController }
 
     private func name(of controller: UIViewController) -> String? {
         let type: AnyClass = object_getClass(controller) ?? Swift.type(of: controller)

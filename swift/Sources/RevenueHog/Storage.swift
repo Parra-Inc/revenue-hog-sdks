@@ -117,6 +117,13 @@ struct Storage: Sendable {
         nonmutating set { store.set(newValue?.rawValue, forKey: "rh_guest") }
     }
 
+    /// What the app's server signed the current user's ID with, for identity
+    /// verification.
+    var userHash: String? {
+        get { store.get("rh_user_hash") }
+        nonmutating set { store.set(newValue, forKey: "rh_user_hash") }
+    }
+
     /// The IDs that the current user had on this device before. The app may go
     /// on reporting them.
     var earlierIds: [String] {
@@ -327,6 +334,7 @@ struct Storage: Sendable {
         if !keepsPurchases { store.set(nil, forKey: "rh_sent_txns") }
         paywallCache = [:]
         guest = nil
+        userHash = nil
         earlierIds = []
         // With the old one the server would take the next user for the same
         // person.

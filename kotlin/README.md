@@ -161,6 +161,25 @@ implementation("com.revenuehog:revenuehog-android:0.13.0") {
 }
 ```
 
+### Identity verification
+
+Without a device token, anyone who knows your package name can claim to be one
+of your users. With **Identity verification** switched on in the dashboard (the
+app's Settings tab), RevenueHog believes an install without a token only when
+your server signed the user ID. Pass the signature to `identify`:
+
+```kotlin
+RevenueHog.identify("user_42", userHash = hashFromYourServer)
+```
+
+It is the HMAC-SHA256 of the user ID in hex, made with the secret that the
+dashboard shows once. Keep that secret on your server. The SDK remembers the
+hash for this user and sends it with `identify`, `setAttributes` and
+`setUserProperties`. Without a hash these calls are ignored while the switch is
+on, except before the login, when the user is still anonymous. If your app gives
+guests an ID, sign that one too. Turn the switch on once most people have the
+version of your app that passes the hash.
+
 ### Attributing purchases
 
 Linking a Play purchase to the current user takes the purchase token, which
@@ -203,6 +222,7 @@ app.
 | `RevenueHog.configure(context, options = Options())` | Sets up the SDK. Call once in `Application.onCreate()`. Never throws. |
 | `RevenueHog.identify(userId)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. |
 | `RevenueHog.identify(userId, isGuest)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). |
+| `RevenueHog.identify(userId, userHash, isGuest?)` | The same, with your server's signature of the ID. See [Identity verification](#identity-verification). |
 | `RevenueHog.setAttributes(map)` | Attaches flat string key/values to the user's profile. |
 | `RevenueHog.setUserProperties(map)` | Sets typed user properties the dashboard can split by: strings, numbers, booleans or lists of strings (`listOf("app_store", "stripe")`); `null` clears a key. Max 20 per call, 32 keys per app. Retried and queued offline. Event properties also accept string lists, e.g. a multi-select onboarding `answer`. |
 | `RevenueHog.attributePurchase(purchaseToken, productId?)` | Links a Play purchase to the current user. |

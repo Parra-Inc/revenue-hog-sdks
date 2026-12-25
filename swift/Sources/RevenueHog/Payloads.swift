@@ -18,6 +18,8 @@ struct IdentifyPayload: Codable, Equatable, UserPayload {
     var deviceModel: String?
     var locale: String?
     var attributes: [String: String]?
+    /// What the app's server signed the ID with, for identity verification.
+    var userHash: String? = nil
     var anonymousAppUserId: String? = nil
     var previousAppUserId: String? = nil
     var previousReason: String? = nil

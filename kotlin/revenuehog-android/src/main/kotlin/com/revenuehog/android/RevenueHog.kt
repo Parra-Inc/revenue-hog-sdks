@@ -391,6 +391,20 @@ object RevenueHog {
         withClient("identify") { it.identify(userId, Guest.of(isGuest)) }
     }
 
+    /**
+     * Tells RevenueHog who this user is, in an app that has identity
+     * verification switched on in the dashboard. [userHash] is what your server
+     * signed: the HMAC-SHA256 of [userId] with the app's signing secret, in hex.
+     * RevenueHog ignores an ID or user properties that come without it, because
+     * it does not verify Android installs. The SDK remembers it for this user,
+     * so later calls can leave it out.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun identify(userId: String, userHash: String?, isGuest: Boolean? = null) {
+        withClient("identify") { it.identify(userId, isGuest?.let(Guest::of), userHash = userHash) }
+    }
+
     /** Attaches flat string key/values to the current user's profile. */
     @JvmStatic
     fun setAttributes(attributes: Map<String, String>) {

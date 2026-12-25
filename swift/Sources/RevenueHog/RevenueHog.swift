@@ -110,11 +110,17 @@ public enum RevenueHog {
     /// of RevenueCat and Superwall are recognized without this. When a guest
     /// account becomes a real one and keeps its ID, call `identify` with that
     /// ID again.
-    public static func identify(userId: String, isGuest: Bool) {
-        logIn(userId, isGuest: isGuest)
+    ///
+    /// `userHash` is for an app that has identity verification switched on in the
+    /// dashboard. It is what your server signed: the HMAC-SHA256 of `userId` with
+    /// the app's signing secret, in hex. Devices that App Attest verified do not
+    /// need it. A Mac or a simulator does. The SDK remembers it for this user, so
+    /// later calls can leave it out.
+    public static func identify(userId: String, isGuest: Bool? = nil, userHash: String? = nil) {
+        logIn(userId, isGuest: isGuest, userHash: userHash)
     }
 
-    private static func logIn(_ userId: String, isGuest: Bool?) {
+    private static func logIn(_ userId: String, isGuest: Bool?, userHash: String? = nil) {
         guard let client = clientOrWarning() else { return }
         let userId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
         // Both at once, because Firebase only knows who is signed in now, and
@@ -122,7 +128,7 @@ public enum RevenueHog {
         let guest = isGuest.map(Guest.init) ?? (client.guestAccount(userId) == true ? .found : nil)
         let at = client.now()
         client.mailbox.post {
-            guard let news = await client.logIn(userId, guest: guest, at: at) else { return }
+            guard let news = await client.logIn(userId, guest: guest, userHash: userHash, at: at) else { return }
             // Not in the mailbox, which must not wait for the network.
             Task { await client.report(news) }
         }

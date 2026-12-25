@@ -97,11 +97,14 @@ internal object Payloads {
         appUserId: String,
         device: DeviceInfo,
         attributes: Map<String, String>? = null,
+        userHash: String? = null,
     ): JSONObject {
         val json = JSONObject()
             .put("appUserId", appUserId)
             .put("bundleId", device.bundleId)
             .put("platform", device.platform)
+            // Leaves the key out when there is none.
+            .put("userHash", userHash)
         device.osVersion?.let { json.put("osVersion", it) }
         device.deviceModel?.let { json.put("deviceModel", it) }
         device.locale?.let { json.put("locale", it) }

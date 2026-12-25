@@ -17,7 +17,8 @@ POST /attest             iOS:     { keyId, attestation, challenge, bundleId }
                                     integrityToken, installId }
                          -> { deviceToken }
 
-POST /identify           { appUserId, bundleId, platform?, anonymousAppUserId?,
+POST /identify           { appUserId, bundleId, platform?, userHash?,
+                           anonymousAppUserId?,
                            previousAppUserId?, previousReason?,
                            osVersion?, deviceModel?, locale?, attributes? }
                          -> { ok, id }
@@ -57,7 +58,7 @@ POST /events             { bundleId, platform?, environment?, installSource?,
                                          launchMs?, screens? }] }
                          -> { ok, stored, sessionsStored?, dropped?,
                               rejectedNames?, automaticOff? }
-POST /properties         { appUserId, bundleId, platform?,
+POST /properties         { appUserId, bundleId, platform?, userHash?,
                            properties: { key: string | number | boolean
                                               | string[] | null } }
                          -> { ok, stored, dropped?, rejectedKeys?, readOnly? }
@@ -133,6 +134,14 @@ is unattested in an `X-RevenueHog-Unattested` header (`pending`,
 `unsupported`, `simulator` or `enroll-failed`). The server reads `simulator`
 like an `environment` of `Sandbox`: a test user, who stays out of user counts,
 experiment results and survey charts.
+
+**Identity verification.** An app can have it switched on. An unattested
+`/identify` or `/properties` then needs `userHash`: the HMAC-SHA256 of `appUserId`
+with the app's signing secret, in hex. The app's own server makes it. Without the
+right one the server answers `200 { ok: true }` and stores nothing. An
+`appUserId` that is an anonymous ID needs none, because no server can sign it. The
+SDKs take the hash in `identify` (0.13.0 and later), remember it for that user and
+send it with both requests.
 
 **SDK header.** Every request from 0.8.0 on, attestation included, carries
 `X-RevenueHog-SDK: <name>/<version>`, where the name is `swift`, `android`

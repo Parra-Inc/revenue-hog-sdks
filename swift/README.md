@@ -146,13 +146,31 @@ assertion with instructions, and a release build logs once and runs
 unattested. Dev-signed builds attest against
 Apple's sandbox automatically, so `production` is always the right value.
 
+### Identity verification
+
+Without a device token, anyone who knows your bundle ID can claim to be one of
+your users. With **Identity verification** switched on in the dashboard (the
+app's Settings tab), RevenueHog believes an install without a token only when
+your server signed the user ID. iPhones and iPads that App Attest verified do not
+need it. If your app also runs where App Attest does not, such as on a Mac, pass
+the signature to `identify`:
+
+```swift
+RevenueHog.identify(userId: "user_42", userHash: hashFromYourServer)
+```
+
+It is the HMAC-SHA256 of the user ID in hex, made with the secret that the
+dashboard shows once. Keep that secret on your server. The SDK remembers the hash
+for this user and sends it with `identify`, `setAttributes` and
+`setUserProperties`.
+
 ## API reference
 
 | Call | What it does |
 |---|---|
 | `RevenueHog.configure(options:)` | Sets up the SDK and enrolls the device. Call at launch. Calling it again reconfigures. Starts the StoreKit 2 listener unless `options.enableAutoAttribution` is `false`. |
 | `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. |
-| `RevenueHog.identify(userId:isGuest:)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). |
+| `RevenueHog.identify(userId:isGuest:userHash:)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). `userHash` is your server's signature of the ID. See [Identity verification](#identity-verification). You can leave either one out. |
 | `RevenueHog.setAttributes(_:)` | Attaches a flat `[String: String]` map to the user's profile (plan, cohort, …). |
 | `RevenueHog.attributePurchase(originalTransactionId:productId:jws:)` | Manual attribution. Only needed when auto-attribution is off. `jws` is the StoreKit 2 signed transaction, verified server-side. |
 | `RevenueHog.setUserProperties(_:)` | Sets typed user properties (`[String: PropertyValue?]`: string, number, bool or `.strings([...])` list; `nil` clears a key) the dashboard can split by. Max 20 per call, 32 keys per app. Retried and queued offline like events. |

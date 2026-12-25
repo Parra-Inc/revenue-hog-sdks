@@ -65,6 +65,11 @@ internal object LoginRules {
 
     /** The IDs that RevenueCat and Superwall make up for people without one. */
     fun isMadeUp(id: String): Boolean = id.startsWith("\$RCAnonymousID:") || id.startsWith("\$SuperwallAlias:")
+
+    /** Whether the app's server can have signed an ID with this: an HMAC-SHA256 in hex. */
+    fun isHash(text: String): Boolean = hash.matches(text)
+
+    private val hash = Regex("[0-9a-fA-F]{64}")
 }
 
 /** Whether the current user is a guest of the app: somebody with an ID who has not signed in. */

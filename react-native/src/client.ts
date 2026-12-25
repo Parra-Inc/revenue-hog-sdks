@@ -33,6 +33,7 @@ import { SessionTracker, type SessionProcess, type SessionTotals } from './sessi
 import { byteLength, detectAsyncStorage, IdentityStorage, memoryStorage, readJson } from './storage';
 import { detectDevice, type DeviceContext } from './device';
 import {
+  isHash,
   isMadeUp,
   isNobody,
   personBehind,
@@ -115,6 +116,7 @@ const PAYWALL_CACHE_KEY = 'rh_paywall_cache';
 const USER_KEY = 'rh_user_id';
 const ANON_KEY = 'rh_anon_id';
 const GUEST_KEY = 'rh_guest';
+const HASH_KEY = 'rh_user_hash';
 const EARLIER_IDS_KEY = 'rh_earlier_ids';
 const LOGINS_KEY = 'rh_logins';
 const PURCHASES_KEY = 'rh_purchases';
@@ -400,6 +402,11 @@ export class HogClient {
   identify(userId: string, attributes?: Record<string, string>, options?: IdentifyOptions): Promise<void> {
     const id = String(userId ?? '').trim();
     const isGuest = options?.isGuest;
+    const hash = String(options?.userHash ?? '').trim();
+    const userHash = isHash(hash) ? hash : undefined;
+    if (!userHash && options?.userHash != null) {
+      this.log.warn('identify: userHash ignored, it has to be an HMAC-SHA256 in hex (64 characters)');
+    }
     // Now, not when its turn comes: Firebase only knows who is signed in at the
     // moment, and two IDs in one go are one person.
     const at = this.now();
@@ -408,13 +415,13 @@ export class HogClient {
       let guest: Guest | undefined;
       if (typeof isGuest === 'boolean') guest = isGuest ? 'yes' : 'no';
       else if ((await found) || isMadeUp(id)) guest = 'found';
-      await this.logIn(id, guest, at, attributes);
+      await this.logIn(id, guest, userHash, at, attributes);
     });
   }
 
   setAttributes(attributes: Record<string, string>): Promise<void> {
     return this.run(async () => {
-      await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes));
+      await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes, await this.userHash()));
     });
   }
 
@@ -443,6 +450,7 @@ export class HogClient {
         appUserId: await this.appUserId(),
         bundleId: this.device.bundleId,
         platform: this.device.platform,
+        userHash: await this.userHash(),
         properties: clean,
       });
     });
@@ -931,6 +939,7 @@ export class HogClient {
   private async logIn(
     id: string,
     guest: Guest | undefined,
+    userHash: string | undefined,
     at: number,
     attributes?: Record<string, string>
   ): Promise<void> {
@@ -945,8 +954,11 @@ export class HogClient {
       case 'known':
         // The app speaks about this ID now. A guest who made it an account is
         // none any more.
-        if (id === current?.id) await this.keepGuest(guest);
-        await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes));
+        if (id === current?.id) {
+          await this.keep(GUEST_KEY, guest);
+          if (userHash) await this.keep(HASH_KEY, userHash);
+        }
+        await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes, await this.userHash()));
         await this.reattributeSentTransactions();
         return;
       case 'first':
@@ -972,7 +984,7 @@ export class HogClient {
         await this.startOver({ keepsPurchases: true });
     }
     const request: IdentifyPayload = {
-      ...this.identifyPayload(id, attributes),
+      ...this.identifyPayload(id, attributes, userHash),
       // The server merges the user it knows under this ID (opens, purchases)
       // into the new one. It is also the proof that a previous user is ours.
       anonymousAppUserId: await this.anonymousId(),
@@ -1005,7 +1017,8 @@ export class HogClient {
     const idSoFar = (await this.identity.getItem(USER_KEY)) || (await this.anonymousId());
     await this.sessions.userChanged(request.appUserId, idSoFar);
     // Nobody may be taken for a guest because of the one who was here until now.
-    await this.keepGuest(guest);
+    await this.keep(GUEST_KEY, guest);
+    await this.keep(HASH_KEY, request.userHash);
     await this.identity.setItem(USER_KEY, request.appUserId);
   }
 
@@ -1085,6 +1098,7 @@ export class HogClient {
     }
     await this.identity.removeItem(PAYWALL_CACHE_KEY);
     await this.identity.removeItem(GUEST_KEY);
+    await this.identity.removeItem(HASH_KEY);
     await this.identity.removeItem(EARLIER_IDS_KEY);
     // With the old one the server would take the next user for the same person.
     await this.identity.removeItem(ANON_KEY);
@@ -1117,9 +1131,14 @@ export class HogClient {
     return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : [];
   }
 
-  private async keepGuest(guest: Guest | undefined): Promise<void> {
-    if (guest) await this.identity.setItem(GUEST_KEY, guest);
-    else await this.identity.removeItem(GUEST_KEY);
+  private async keep(key: string, value: string | undefined): Promise<void> {
+    if (value) await this.identity.setItem(key, value);
+    else await this.identity.removeItem(key);
+  }
+
+  /** What the app's server signed the current user's ID with. */
+  private async userHash(): Promise<string | undefined> {
+    return (await this.identity.getItem(HASH_KEY)) ?? undefined;
   }
 
   /** Whether this is the ID of an anonymous Firebase account. Undefined when Firebase does not know it. */
@@ -1673,7 +1692,11 @@ export class HogClient {
     return fresh;
   }
 
-  private identifyPayload(appUserId: string, attributes?: Record<string, string>): IdentifyPayload {
+  private identifyPayload(
+    appUserId: string,
+    attributes: Record<string, string> | undefined,
+    userHash: string | undefined
+  ): IdentifyPayload {
     return {
       appUserId,
       bundleId: this.device.bundleId ?? 'unknown',
@@ -1682,6 +1705,7 @@ export class HogClient {
       ...(this.device.deviceModel ? { deviceModel: this.device.deviceModel } : {}),
       ...(this.device.locale ? { locale: this.device.locale } : {}),
       ...(attributes ? { attributes } : {}),
+      ...(userHash ? { userHash } : {}),
     };
   }
 

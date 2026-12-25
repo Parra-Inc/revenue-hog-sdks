@@ -102,15 +102,17 @@ struct UserPropertiesPayload: UserPayload {
     var appUserId: String
     var bundleId: String
     var platform: String
+    var userHash: String? = nil
     var properties: [String: PropertyValue?]
 
-    enum CodingKeys: String, CodingKey { case appUserId, bundleId, platform, properties }
+    enum CodingKeys: String, CodingKey { case appUserId, bundleId, platform, userHash, properties }
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(appUserId, forKey: .appUserId)
         try c.encode(bundleId, forKey: .bundleId)
         try c.encode(platform, forKey: .platform)
+        try c.encodeIfPresent(userHash, forKey: .userHash)
         var props = c.nestedContainer(keyedBy: AnyKey.self, forKey: .properties)
         for (key, value) in properties {
             let k = AnyKey(stringValue: key)
@@ -392,6 +394,7 @@ extension HogClient {
             appUserId: appUserId,
             bundleId: device.bundleId,
             platform: device.platform,
+            userHash: storage.userHash,
             properties: clean
         )
     }

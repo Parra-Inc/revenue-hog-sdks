@@ -84,6 +84,11 @@ export function isMadeUp(id: string): boolean {
   return id.startsWith('$RCAnonymousID:') || id.startsWith('$SuperwallAlias:');
 }
 
+/** Whether the app's server can have signed an ID with this: an HMAC-SHA256 in hex. */
+export function isHash(text: string): boolean {
+  return /^[0-9a-f]{64}$/i.test(text);
+}
+
 /**
  * What is known about the current user: `yes` and `no` are the app's words, and
  * `found` is a guest that the SDK knows from the ID or from Firebase.

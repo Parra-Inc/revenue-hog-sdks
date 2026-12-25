@@ -59,6 +59,12 @@ enum LoginRules {
     static func isMadeUp(_ id: String) -> Bool {
         id.hasPrefix("$RCAnonymousID:") || id.hasPrefix("$SuperwallAlias:")
     }
+
+    /// Whether the app's server can have signed an ID with this: an HMAC-SHA256
+    /// in hex.
+    static func isHash(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0 | 32) }
+    }
 }
 
 /// Whether the current user is a guest of the app: somebody with an ID who has
@@ -98,21 +104,31 @@ extension HogClient {
         case login
     }
 
-    func identify(userId: String, guest: Guest? = nil, attributes: [String: String]? = nil) async {
-        guard let news = logIn(userId, guest: guest, attributes: attributes, at: now()) else { return }
+    func identify(
+        userId: String, guest: Guest? = nil, userHash: String? = nil, attributes: [String: String]? = nil
+    ) async {
+        guard let news = logIn(userId, guest: guest, userHash: userHash, attributes: attributes, at: now())
+        else { return }
         await report(news)
     }
 
     /// The first half of `identify`: from here on everything is about the new
     /// user. It waits for nothing, so calls take effect in their order. Nil when
     /// the ID is none.
-    func logIn(_ userId: String, guest: Guest?, attributes: [String: String]? = nil, at: Date) -> LoginNews? {
+    func logIn(
+        _ userId: String, guest: Guest?, userHash: String? = nil, attributes: [String: String]? = nil, at: Date
+    ) -> LoginNews? {
         let id = userId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !LoginRules.isNobody(id) else {
             log.warn("identify: \"\(id)\" is no user ID, ignored. If somebody signed out, call reset()")
             return nil
         }
         let guest = guest ?? (LoginRules.isMadeUp(id) ? .found : nil)
+        let hash = userHash?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userHash = hash.flatMap { LoginRules.isHash($0) ? $0 : nil }
+        if hash != nil, userHash == nil {
+            log.warn("identify: userHash ignored, it has to be an HMAC-SHA256 in hex (64 characters)")
+        }
         let current = storage.userId.map {
             LoginRules.Current(
                 id: $0,
@@ -127,8 +143,11 @@ extension HogClient {
         case .known:
             // The app speaks about this ID now. A guest who made it an account
             // is none any more.
-            if id == current?.id { storage.guest = guest }
-            return .known(identifyPayload(for: appUserId, attributes))
+            if id == current?.id {
+                storage.guest = guest
+                if let userHash { storage.userHash = userHash }
+            }
+            return .known(identifyPayload(for: appUserId, attributes, userHash: storage.userHash))
         case .first:
             break
         case .guest:
@@ -148,7 +167,7 @@ extension HogClient {
             )
             startOver(keepsPurchases: true)
         }
-        var request = identifyPayload(for: id, attributes)
+        var request = identifyPayload(for: id, attributes, userHash: userHash)
         // The server merges the user it knows under this ID (opens, purchases)
         // into the new one. It is also the proof that a previous user is ours.
         request.anonymousAppUserId = storage.anonymousId
@@ -178,6 +197,7 @@ extension HogClient {
         // Nobody may be taken for a guest because of the one who was here until
         // now.
         storage.guest = login.guest
+        storage.userHash = login.request.userHash
         storage.userId = login.userId
     }
 

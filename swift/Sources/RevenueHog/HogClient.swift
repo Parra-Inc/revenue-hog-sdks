@@ -360,7 +360,7 @@ actor HogClient {
     }
 
     func attributesPayload(_ attributes: [String: String]) -> IdentifyPayload {
-        identifyPayload(for: appUserId, attributes)
+        identifyPayload(for: appUserId, attributes, userHash: storage.userHash)
     }
 
     func attribute(originalTransactionId: String, productId: String?, jws: String? = nil) async {
@@ -591,7 +591,9 @@ actor HogClient {
 
     // MARK: - Internals
 
-    func identifyPayload(for userId: String, _ attributes: [String: String]?) -> IdentifyPayload {
+    func identifyPayload(
+        for userId: String, _ attributes: [String: String]?, userHash: String?
+    ) -> IdentifyPayload {
         IdentifyPayload(
             appUserId: userId,
             bundleId: device.bundleId,
@@ -599,7 +601,8 @@ actor HogClient {
             osVersion: device.osVersion,
             deviceModel: device.deviceModel,
             locale: device.locale,
-            attributes: attributes
+            attributes: attributes,
+            userHash: userHash
         )
     }
 

@@ -222,6 +222,8 @@ export interface IdentifyPayload {
   deviceModel?: string;
   locale?: string;
   attributes?: Record<string, string>;
+  /** What the app's server signed the ID with, for identity verification. */
+  userHash?: string;
   /** Pre-login `$anon_` id, sent with every login so the server merges it. */
   anonymousAppUserId?: string;
   /** The ID this person had until now: they were a guest, or it came a moment ago. */
@@ -235,6 +237,14 @@ export interface IdentifyOptions {
    * gives such people an ID as well.
    */
   isGuest?: boolean;
+  /**
+   * For an app that has identity verification switched on in the dashboard. It is
+   * what your server signed: the HMAC-SHA256 of the user ID with the app's
+   * signing secret, in hex. RevenueHog ignores an ID or user properties that come
+   * without it from an install it did not verify, and it verifies none on
+   * Android. The SDK remembers it for this user, so later calls can leave it out.
+   */
+  userHash?: string | null;
 }
 
 export interface AttributePayload {

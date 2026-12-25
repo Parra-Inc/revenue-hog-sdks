@@ -158,17 +158,26 @@ internal class HogClient(
     }
 
     /** [guest] is what the app says about the ID. Without it the SDK finds out what it can. */
-    fun identify(userId: String, guest: Guest? = null, attributes: Map<String, String>? = null) {
+    fun identify(
+        userId: String,
+        guest: Guest? = null,
+        attributes: Map<String, String>? = null,
+        userHash: String? = null,
+    ) {
         val id = userId.trim()
         // Now, not when a busy SDK thread gets to it: Firebase only knows who is
         // signed in at the moment, and two IDs in one go are one person.
         val at = elapsed()
         val known = guest ?: Guest.FOUND.takeIf { guestAccount(id) == true }
-        run { identifyNow(id, known, attributes, at) }
+        val hash = userHash?.trim()?.takeIf(LoginRules::isHash)
+        if (hash == null && userHash != null) {
+            log.warn("identify: userHash ignored, it has to be an HMAC-SHA256 in hex (64 characters)")
+        }
+        run { identifyNow(id, known, hash, attributes, at) }
     }
 
     fun setAttributes(attributes: Map<String, String>) = run {
-        send(Payloads.IDENTIFY_PATH, Payloads.identify(appUserId(), device, attributes))
+        send(Payloads.IDENTIFY_PATH, Payloads.identify(appUserId(), device, attributes, store.get(KEY_USER_HASH)))
     }
 
     fun setUserProperties(properties: Map<String, Any?>) = run {
@@ -189,6 +198,7 @@ internal class HogClient(
             .put("appUserId", appUserId())
             .put("bundleId", device.bundleId)
             .put("platform", device.platform)
+            .put("userHash", store.get(KEY_USER_HASH))
             .put("properties", props)
         send(Payloads.PROPERTIES_PATH, payload)
     }
@@ -656,7 +666,13 @@ internal class HogClient(
 
     // ── logins (executor thread only) ───────────────────────────────────────
 
-    private fun identifyNow(id: String, said: Guest?, attributes: Map<String, String>?, at: Long) {
+    private fun identifyNow(
+        id: String,
+        said: Guest?,
+        userHash: String?,
+        attributes: Map<String, String>?,
+        at: Long,
+    ) {
         if (LoginRules.isNobody(id)) {
             log.warn("identify: \"$id\" is no user ID, ignored. If somebody signed out, call reset()")
             return
@@ -672,8 +688,12 @@ internal class HogClient(
             LoginRules.Person.KNOWN -> {
                 // The app speaks about this ID now. A guest who made it an
                 // account is none any more.
-                if (id == current?.id) store.put(KEY_GUEST, guest?.wire)
-                send(Payloads.IDENTIFY_PATH, Payloads.identify(appUserId(), device, attributes))
+                if (id == current?.id) {
+                    store.put(KEY_GUEST, guest?.wire)
+                    if (userHash != null) store.put(KEY_USER_HASH, userHash)
+                }
+                val payload = Payloads.identify(appUserId(), device, attributes, store.get(KEY_USER_HASH))
+                send(Payloads.IDENTIFY_PATH, payload)
                 reattributeSentTransactions()
                 return
             }
@@ -697,7 +717,7 @@ internal class HogClient(
         // The server merges the user it knows under the anonymous ID (opens,
         // purchases) into the new one. It is also the proof that a previous
         // user is ours.
-        val request = Payloads.identify(id, device, attributes).put("anonymousAppUserId", anonymousId())
+        val request = Payloads.identify(id, device, attributes, userHash).put("anonymousAppUserId", anonymousId())
         if (person == LoginRules.Person.GUEST || person == LoginRules.Person.SOON) {
             val previous = appUserId()
             request.put("previousAppUserId", previous).put("previousReason", person.wire)
@@ -727,6 +747,7 @@ internal class HogClient(
             // Nobody may be taken for a guest because of the one who was here
             // until now.
             store.put(KEY_GUEST, login.guest?.wire)
+            store.put(KEY_USER_HASH, login.request.optString("userHash").ifEmpty { null })
             store.put(KEY_USER_ID, login.userId)
         }
     }
@@ -799,6 +820,7 @@ internal class HogClient(
         }
         store.put(KEY_PAYWALL_CACHE, null)
         store.put(KEY_GUEST, null)
+        store.put(KEY_USER_HASH, null)
         store.put(KEY_EARLIER_IDS, null)
         loggedInAt = null
         // rh_install_id survives on purpose: it keys paywall experiment
@@ -1486,6 +1508,7 @@ internal class HogClient(
         const val KEY_USER_ID = "rh_user_id"
         const val KEY_ANON_ID = "rh_anon_id"
         const val KEY_GUEST = "rh_guest"
+        const val KEY_USER_HASH = "rh_user_hash"
         const val KEY_EARLIER_IDS = "rh_earlier_ids"
         const val KEY_LOGINS = "rh_logins"
 

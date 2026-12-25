@@ -17,6 +17,10 @@ them twice. What makes two IDs one person is under "Logins" in
 - All SDKs: guests are recognized without it when they have an anonymous account
   of Firebase Authentication (React Native: with `@react-native-firebase/auth`) or
   an ID that RevenueCat or Superwall made up.
+- All SDKs: `userHash` in `identify`, for apps that have identity verification
+  switched on. It is what your server signed the user ID with. Without it such an
+  app could not report who its Android users are, because RevenueHog does not
+  verify Android installs.
 
 ### Changed
 - All SDKs: a second user ID within ten seconds of the first is taken for the same

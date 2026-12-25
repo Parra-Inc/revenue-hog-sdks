@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## 0.12.0 (not released yet)
+## 0.12.0 (2026-12-25)
 
 ### Added
 - All SDKs: more automatic events, on by default: opens from a notification and
@@ -59,6 +59,8 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   It is now, as soon as storage does.
 
 ## 0.11.0 (2026-12-24)
+
+Never tagged by itself: 0.12.0 is the first release that contains these changes.
 
 ### Added
 - All SDKs: automatic events. The SDK records a short list of things by itself:

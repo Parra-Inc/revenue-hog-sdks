@@ -37,8 +37,7 @@ Select the `RevenueHog` product. Or in `Package.swift`:
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
-[changelog](../CHANGELOG.md) is not in the latest tag yet. If no version 0.12.0
-is found, it has not been tagged yet: use `branch: "main"` until it is.
+[changelog](../CHANGELOG.md) is not in the latest tag yet.
 
 Then add the **App Attest capability** to your app target
 (Signing & Capabilities → + Capability → App Attest). That's the only

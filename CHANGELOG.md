@@ -28,6 +28,14 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 - React Native: the native module has new methods. Without a new native build,
   notifications, links, screens and what the app reports itself are recorded, and
   the rest of the new events is not.
+- Swift and Android: `AutomaticEvent.allCases` and `AutomaticEvent.values()` now
+  include the four groups that stay off by default. An app that passes all of them
+  switches those on with this update. To keep to the ones that are on by default,
+  pass `.standard` or `AutomaticEvent.STANDARD`.
+
+### Fixed
+- Android: when only the home screen needed the app's process, for a widget that
+  shows a list, the SDK reported an open of the app.
 
 ## 0.11.0 (2026-12-24)
 

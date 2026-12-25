@@ -99,6 +99,25 @@ describe('where the app was installed from', () => {
     expect(await storage.getItem('rh_install_source')).toBe('app_store');
   });
 
+  it('is known until the app is closed when storage does not take it', async () => {
+    const refuses = memoryStorage();
+    const { getItem, setItem } = refuses;
+    const locked = (key: string) => {
+      if (key === 'rh_install_source') throw new Error('locked');
+    };
+    refuses.getItem = async (key) => (locked(key), getItem(key));
+    refuses.setItem = async (key, value) => (locked(key), setItem(key, value));
+    const transport = mockFetch();
+    const { client } = makeClient(transport, { storage: refuses }, undefined, undefined, {
+      attestModule: installedFrom('testflight'),
+    });
+    await client.sendDailyOpen();
+    await client.track('first');
+    await client.flush();
+    expect(transport.requests.map((r) => r.url.split('/v1/')[1])).toContain('open');
+    expect(eventBody(transport.requests)).toMatchObject({ installSource: 'testflight', events: [{ name: 'first' }] });
+  });
+
   it('is left out where nobody knows it, and the events still go out', async () => {
     const forgetful = memoryStorage();
     const read = forgetful.getItem;

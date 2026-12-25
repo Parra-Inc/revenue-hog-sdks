@@ -469,8 +469,10 @@ What does not count:
 What is sent is the kind, the domain of a `web` link and the two campaign tags.
 On Android the domain is left out below Android 12 and when it is not one the app
 declares as its own. For `*.acme.com` it is `acme.com`, because what stands before
-it can name a customer. An app that opens every web address, such as a browser,
-sends only `cold` and `kind` of a `web` link: the rest would tell where people go.
+it can name a customer. iOS does not tell an app which domains are its own, so
+there the domain is sent as it stands in the link, also `customer.acme.com`. An
+app that opens every web address, such as a browser, sends only `cold` and `kind`
+of a `web` link: the rest would tell where people go.
 Nothing else of a link ever leaves the device.
 
 ## Sign-ins
@@ -484,13 +486,15 @@ On iPhone and iPad two system sheets are watched:
   `login.microsoftonline.com`, `login.live.com`, `github.com`, `x.com`,
   `twitter.com` and `discord.com`, with what comes before a dot. Any other host is
   `other`, and is not sent: on some networks it would name the server a person is
-  on.
+  on. Nothing says what such a sheet is for, so one that an app opens to sign
+  somebody out counts too.
 - `ASAuthorizationController`: `performRequests()` and
   `performRequests(options:)`, then the two methods of its delegate, on the class
   that defines them. Only for Sign in with Apple and for passkeys, not for saved
   passwords and not for making a new passkey. A request that only appears when a
   credential is at hand, and the one behind AutoFill, count when they succeed. A
-  cancel of those means that nothing was there.
+  cancel of those means that nothing was there. One from AutoFill has no `seconds`,
+  because nobody knows when the person began.
 
 `cancelled` is the system's own error for it. Every other error is `failed`. The
 class is looked up by name, and only when the framework is loaded, so an app
@@ -516,8 +520,11 @@ opened, and of several in that time only the last one: many apps try another app
 first and the website when that fails. The two events of the first version, the
 review page and the subscriptions page, count as before.
 
-A page inside the app is not a way out: `SFSafariViewController` and web views
-are not seen.
+The question "Open in …?" that iOS asks for another app's scheme takes the app out
+of the front too, so it counts, whatever the answer. A page inside the app is not a
+way out: `SFSafariViewController` and web views are not seen. Neither is a link
+that is opened with the method of a scene, `UIScene.open(_:options:completionHandler:)`.
+SwiftUI's `Link` and `openURL` are.
 
 ## Widgets
 
@@ -526,6 +533,8 @@ are not seen.
 - Asked at the start of a session, and after a minute in one, off the main
   thread. A failed answer changes nothing.
 - The first drop to 0 is not believed. It counts when the next look says 0 too.
+- iOS does not say what an extension offers, so an app whose extension has only
+  Live Activities reports 0.
 
 ## Reinstalls
 
@@ -541,6 +550,7 @@ and is back.
   someone who had this version before is seen coming back.
 - Nothing is read that another app could have written, also when apps of one team
   share a Keychain group.
+- Not in an App Clip, which the system deletes by itself.
 - `setAutomaticEventsEnabled(false)` leaves the marks alone. They hold no data
   about the person.
 
@@ -552,11 +562,18 @@ Off until the app asks for them.
   view, unless a new session began in between.
 - UIKit does it by itself, by wrapping `viewDidAppear(_:)`: only for classes from
   the app's own bundle, only for whole screens (not for a view controller inside
-  another one, except in a navigation, tab, split or page controller), and never
-  for those containers. The name is the class name. When the app also calls
-  `screen(name)` within half a second, that name wins.
-- Android does the same with activities. An app with a single activity uses
-  `screen(name)`.
+  another one, except in a navigation, tab or split controller, or in a page
+  controller that is a whole screen itself), and never for those containers. A
+  controller of the app's own that only holds a navigation, tab or split
+  controller is a frame and does not count either. The name is the class name.
+  When the app also calls `screen(name)`, up to a second before or half a second
+  after, that name wins: the class is only known when the screen is all there.
+- "The app's own bundle" is taken literally. A library that is linked statically
+  looks like the app, and a framework does not, also when it is the app's own.
+  Screens in such a framework use `screen(name)`.
+- Android does the same with activities. A name the app gives an activity, up to
+  half a second after its first frame, stays with it, also when the person comes
+  back to it. An app with a single activity uses `screen(name)`.
 - A new session begins with a view of the screen that is showing. When the app
   goes to the background, that screen gets an exit. Coming back within 30 seconds
   takes the exit back, because the session goes on.
@@ -589,15 +606,18 @@ version, not where in the code: it does not replace a crash reporter.
   is `rh_app_out_of_memory`. The first look only remembers where it is. One end
   counts per process, and none that is older than 7 days. A crash or a hang in the
   background counts too. Android does not say how long a hang took.
-- The event has the time it happened, when the system tells it. The user is the
-  one who is known now.
+- The event has the time it happened, when the system tells it. Apple only tells
+  the period of a report, so there it is the end of that. The user is the one who
+  is known now, and `version` is left out when a report covers more than one.
 - No stack trace, no message and no device log is read.
 
 ## Copies
 
 Off until the app asks for them. That something was copied inside the app, from
 the notification the system posts to the app itself. The clipboard is never read,
-so iOS shows no paste banner. Two notices within a second are one copy.
+so iOS shows no paste banner. Two notices within a second are one copy. The first
+second after the app became active does not count, because iOS then also reports
+what was copied elsewhere.
 
 ## Rules for the code
 
@@ -635,9 +655,11 @@ so iOS shows no paste banner. Two notices within a second are one copy.
    parts named under "Links" are kept.
 6. The name of another company's extension is never sent: it would show which
    apps are installed.
-7. Our own work happens afterwards and off the main thread. Two looks are too
-   short to move: at a window that just appeared, and at the payment queue. The
-   first takes a third of a millisecond, each later one a few microseconds.
+7. Our own work happens afterwards and off the main thread. What stays on it is
+   too short to move: the preparation inside `configure()` (a fifth of a
+   millisecond), a look at a window that just appeared and at the payment queue
+   (a third of a millisecond the first time, then a few microseconds), one at the
+   app's delegates, and with `screens` a few microseconds per view controller.
 8. Nothing throws, and nothing changes what the app sees.
 9. Limits: at most 50 of one name per install and UTC day. The same
    `rh_manage_subscription_opened`, `rh_review_page_opened`,

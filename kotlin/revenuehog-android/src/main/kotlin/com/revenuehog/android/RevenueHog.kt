@@ -16,8 +16,8 @@ import android.view.View
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import com.revenuehog.android.capture.AutomaticCapture
+import com.revenuehog.android.capture.Memory
 import com.revenuehog.android.capture.StartedActivities
-import com.revenuehog.android.capture.Statuses
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
@@ -74,7 +74,10 @@ object RevenueHog {
     private var sessions: Sessions? = null
 
     @Volatile
-    private var capture: AutomaticCapture? = null
+    private var watchers: Watchers? = null
+
+    @Volatile
+    private var launch: Launch? = null
 
     /** Main thread only. */
     private var activities = StartedActivities()
@@ -97,6 +100,7 @@ object RevenueHog {
      */
     private val foreground = object : Application.ActivityLifecycleCallbacks {
         override fun onActivityResumed(activity: Activity) {
+            quietly { launch?.resumed(SystemClock.elapsedRealtime()) }
             quietly { moved(activities.shown(activity)) }
             quietly { client?.sendDailyOpen() }
         }
@@ -108,7 +112,10 @@ object RevenueHog {
         override fun onActivityDestroyed(activity: Activity) =
             quietly { moved(activities.destroyed(activity.isChangingConfigurations)) }
 
-        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
+            launch?.sawCreation = true
+        }
+
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
     }
 
@@ -117,6 +124,47 @@ object RevenueHog {
             StartedActivities.Change.FOREGROUND -> client?.enteredForeground()
             StartedActivities.Change.BACKGROUND -> client?.enteredBackground()
             StartedActivities.Change.NONE -> {}
+        }
+    }
+
+    /** What sees automatic events for one client, without the app's help. Any thread may call it. */
+    private class Watchers(val capture: AutomaticCapture) {
+        private var isClosed = false
+
+        @Synchronized
+        fun start() {
+            if (!isClosed) capture.start()
+        }
+
+        @Synchronized
+        fun stop(forget: Boolean = true) = capture.stop(forget)
+
+        /**
+         * Another client takes over. What this one knew stays, for the next to
+         * compare with, and a start that is still on its way comes too late.
+         */
+        @Synchronized
+        fun close() {
+            if (!isClosed) stop(forget = false)
+            isClosed = true
+        }
+    }
+
+    /** The launch of this process, up to the moment its first activity is active. */
+    private class Launch(
+        /** Nothing of the app had been on screen when the SDK was set up, so it sees the first activity there is. */
+        private val fromTheStart: Boolean,
+        /** The app was the one in front at that time already, before it had an activity. */
+        private val inFront: Boolean,
+    ) {
+        /** Main thread only, like the rest. */
+        var sawCreation = false
+        private var isOver = false
+
+        fun resumed(tick: Long) {
+            if (isOver) return
+            isOver = true
+            if (fromTheStart) watchers?.capture?.launched(tick, startedInFront = inFront && sawCreation)
         }
     }
 
@@ -196,8 +244,8 @@ object RevenueHog {
         try {
             val app = context.applicationContext
             val off = AutomatedRun.detect(AutomatedRun.liveSignals(app), options.enableInTests)
-            capture?.stop()
-            capture = null
+            watchers?.close()
+            watchers = null
             if (off != null) {
                 client = null
                 offReason = off
@@ -209,7 +257,9 @@ object RevenueHog {
             }
             offReason = null
             val store = SharedPreferencesStore(app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE))
-            val watching = (app as? Application)?.let { automaticCapture(it, options, store) }
+            val inFront = isInForeground()
+            if (launch == null) launch = Launch(fromTheStart = !hasWindows(), inFront = inFront && context !is Activity)
+            val watching = (app as? Application)?.let { watchers(it, options, store) }
             val created = HogClient(
                 options = options,
                 device = DeviceInfo(
@@ -238,7 +288,7 @@ object RevenueHog {
                 sessions = sessions ?: Sessions(store, { System.currentTimeMillis() }).also { sessions = it },
                 onAutomaticEvents = { enabled -> if (enabled) watching?.start() else watching?.stop() },
             )
-            capture = watching
+            watchers = watching
             client = created
             autoTrigger = options.enableChurnSurveyAutoTrigger
             earlySwitch?.let { created.setAutomaticEventsEnabled(it) }
@@ -249,7 +299,7 @@ object RevenueHog {
             // app that configures late (after a consent prompt, say) already
             // has its activity resumed and would wait for the next one, so a
             // process that is on screen right now sends it here.
-            if (isInForeground()) created.sendDailyOpen()
+            if (inFront) created.sendDailyOpen()
             scheduleRollover()
             (app as? Application)?.let {
                 // Unregistering first keeps a second configure() from
@@ -263,22 +313,24 @@ object RevenueHog {
         }
     }
 
-    /** What the system tells without the app's help, reported to whichever client is current. */
-    private fun automaticCapture(app: Application, options: Options, store: KeyValueStore) = AutomaticCapture(
-        app,
-        groups = if (!options.enableAutomaticEvents) emptySet() else options.automaticEvents.mapNotNullTo(HashSet()) {
-            when (it) {
-                AutomaticEvent.REVIEW_PROMPT -> AutomaticCapture.Group.REVIEW_PROMPT
-                AutomaticEvent.PERMISSIONS -> AutomaticCapture.Group.PERMISSIONS
-                else -> null
-            }
-        },
-        statuses = object : Statuses {
-            override fun read(): String? = store.get("rh_permission_statuses")
-            override fun write(value: String?) = store.put("rh_permission_statuses", value)
-        },
-        report = { name, properties, at -> client?.recordAutomatic(name, properties, at) },
-    )
+    /** They report to whichever client is current. */
+    private fun watchers(app: Application, options: Options, store: KeyValueStore): Watchers {
+        val groups = if (options.enableAutomaticEvents) options.automaticEvents else emptySet()
+        val capture = AutomaticCapture(
+            app,
+            groups = AutomaticCapture.Group.of(groups.flatMap { it.names.asList() }),
+            memory = object : Memory {
+                override fun read(key: String): String? = store.get(key)
+                override fun write(key: String, value: String?) = store.put(key, value)
+            },
+            report = { name, properties, at -> client?.recordCaptured(name, properties, at) },
+        )
+        return Watchers(capture)
+    }
+
+    /** Whether something of the app has been on screen in this process. Before Android 10 nobody can ask. */
+    private fun hasWindows(): Boolean =
+        Build.VERSION.SDK_INT >= 29 && WindowInspector.getGlobalWindowViews().isNotEmpty()
 
     /**
      * Tells RevenueHog who this user is. Anything reported before this call
@@ -388,7 +440,7 @@ object RevenueHog {
      */
     @JvmStatic
     fun reviewPromptRequested() {
-        withClient("reviewPromptRequested") { capture?.reviewPromptRequested() }
+        withClient("reviewPromptRequested") { watchers?.capture?.reviewPromptRequested() }
     }
 
     /**

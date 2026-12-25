@@ -10,15 +10,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PermissionsTest {
-    private class MemoryStatuses(var text: String? = null) : Statuses {
-        var writes = 0
-        override fun read(): String? = text
-        override fun write(value: String?) {
-            text = value
-            writes++
-        }
-    }
-
     private fun names(sdk: Int, vararg declared: String) =
         PermissionKind.of(sdk, declared.map { "android.permission.$it" }.toSet())
             .associate { kind -> kind.name to kind.permissions.map { it.removePrefix("android.permission.") } }
@@ -68,7 +59,7 @@ class PermissionsTest {
 
     @Test
     fun `the first look only remembers`() {
-        val statuses = MemoryStatuses()
+        val statuses = FakeMemory()
         val memory = PermissionMemory(statuses, "36/1000")
         val now = mapOf("push" to ALLOWED, "camera" to EXPLAIN)
         assertTrue(memory.update(now, inSettings = true).isEmpty())
@@ -79,7 +70,7 @@ class PermissionsTest {
 
     @Test
     fun `answers are told once, also by the next process`() {
-        val statuses = MemoryStatuses()
+        val statuses = FakeMemory()
         PermissionMemory(statuses, "36/1000").update(mapOf("push" to NOT_GRANTED, "camera" to NOT_GRANTED), false)
         assertEquals(
             listOf(PermissionAnswer("push", "allowed", "prompt")),
@@ -94,7 +85,7 @@ class PermissionsTest {
 
     @Test
     fun `two refusals and a change of mind`() {
-        val memory = PermissionMemory(MemoryStatuses(), "36/1000")
+        val memory = PermissionMemory(FakeMemory(), "36/1000")
         fun look(status: PermissionStatus, inSettings: Boolean = false) =
             memory.update(mapOf("camera" to status), inSettings).map { "${it.answer} ${it.where}" }
         assertEquals(emptyList<String>(), look(NOT_GRANTED, inSettings = true))
@@ -109,7 +100,7 @@ class PermissionsTest {
 
     @Test
     fun `a new device or a new Android version starts over`() {
-        val statuses = MemoryStatuses("35/1000 push=n,camera=n")
+        val statuses = FakeMemory("35/1000 push=n,camera=n")
         assertTrue(PermissionMemory(statuses, "36/1000").update(mapOf("push" to ALLOWED), true).isEmpty())
         assertEquals("36/1000 push=a", statuses.text)
         assertTrue(PermissionMemory(statuses, "36/2000").update(mapOf("push" to EXPLAIN), true).isEmpty())
@@ -118,7 +109,7 @@ class PermissionsTest {
 
     @Test
     fun `a permission that is new in the manifest is only remembered`() {
-        val statuses = MemoryStatuses("36/1000 push=n")
+        val statuses = FakeMemory("36/1000 push=n")
         assertEquals(
             listOf(PermissionAnswer("push", "denied", "prompt")),
             PermissionMemory(statuses, "36/1000").update(mapOf("push" to EXPLAIN, "camera" to ALLOWED), false),
@@ -129,7 +120,7 @@ class PermissionsTest {
     @Test
     fun `a text nobody can read counts as nothing`() {
         for (text in listOf("", " ", "36/1000", "36/1000 ", "36/1000 camera", "36/1000 camera=", "36/1000 camera=x", "36/1000 camera=aa", "{}")) {
-            val statuses = MemoryStatuses(text)
+            val statuses = FakeMemory(text)
             assertTrue(text, PermissionMemory(statuses, "36/1000").update(mapOf("camera" to ALLOWED), false).isEmpty())
             assertEquals("36/1000 camera=a", statuses.text)
         }

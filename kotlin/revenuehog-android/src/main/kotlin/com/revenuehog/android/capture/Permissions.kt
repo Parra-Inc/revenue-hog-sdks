@@ -104,10 +104,10 @@ internal data class PermissionAnswer(val permission: String, val answer: String,
  * one's backup may have been restored) and with an Android update, because
  * both move permissions without asking anybody.
  */
-internal class PermissionMemory(private val statuses: Statuses, private val install: String) {
+internal class PermissionMemory(private val memory: Memory, private val install: String) {
     fun update(now: Map<String, PermissionStatus>, inSettings: Boolean): List<PermissionAnswer> {
         val before = read()
-        if (now != before) statuses.write(text(now))
+        if (now != before) memory.write(KEY, text(now))
         return now.mapNotNull { (permission, status) ->
             val known = before[permission] ?: return@mapNotNull null
             val answer = status.answerSince(known, inSettings) ?: return@mapNotNull null
@@ -116,7 +116,7 @@ internal class PermissionMemory(private val statuses: Statuses, private val inst
     }
 
     private fun read(): Map<String, PermissionStatus> {
-        val stored = statuses.read() ?: return emptyMap()
+        val stored = memory.read(KEY) ?: return emptyMap()
         if (stored.substringBefore(' ') != install) return emptyMap()
         val known = LinkedHashMap<String, PermissionStatus>()
         for (entry in stored.substringAfter(' ', "").split(',')) {
@@ -128,4 +128,8 @@ internal class PermissionMemory(private val statuses: Statuses, private val inst
 
     private fun text(now: Map<String, PermissionStatus>): String =
         now.entries.joinToString(",", prefix = "$install ") { (permission, status) -> "$permission=${status.code}" }
+
+    companion object {
+        const val KEY = "rh_permission_statuses"
+    }
 }

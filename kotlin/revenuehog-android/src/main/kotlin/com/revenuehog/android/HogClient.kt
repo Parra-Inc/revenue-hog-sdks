@@ -281,6 +281,15 @@ internal class HogClient(
     fun recordAutomatic(name: String, properties: Map<String, Any?> = emptyMap(), at: Long = now()) =
         automaticTask { tick -> record(name, properties, at, tick) }
 
+    /** Records what the capture saw. Two of its names are parts of the daily totals, the others are events. */
+    fun recordCaptured(name: String, properties: Map<String, Any>, at: Long) {
+        when (name) {
+            AutomaticGate.WIDGETS -> runState { sessions.widgets(properties["count"] as Int) }
+            AutomaticGate.LAUNCH_TIME -> runState { sessions.launched(properties["ms"] as Long) }
+            else -> recordAutomatic(name, properties, at)
+        }
+    }
+
     /** The app opens Google's purchase sheet. */
     fun purchaseStarted(productId: String?) {
         val at = now()
@@ -318,7 +327,7 @@ internal class HogClient(
     }
 
     private fun record(name: String, properties: Map<String, Any?>, at: Long, tick: Long) {
-        if (!automatic.admit(name, at, tick)) return
+        if (!automatic.admit(name, now(), tick)) return
         bufferEvent(name, EventRules.properties(properties.filterValues { it != null }), at)
     }
 
@@ -341,7 +350,10 @@ internal class HogClient(
         }
     }
 
-    private fun refreshSessions() = synchronized(sessions) { sessions.refresh(sessionUser(), now(), elapsed()) }
+    private fun refreshSessions() = synchronized(sessions) {
+        sessions.allow(AutomaticGate.EXTRAS.filterTo(HashSet(), automatic::allows))
+        sessions.refresh(sessionUser(), now(), elapsed())
+    }
 
     /** Who sessions are recorded for, or null while they are switched off. */
     private fun sessionUser(): String? = if (automatic.allows(AutomaticGate.SESSION)) appUserId() else null

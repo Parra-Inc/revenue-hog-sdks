@@ -635,6 +635,56 @@ class AutomaticEventsTest {
         assertEquals(50, transport.events().size)
     }
 
+    // ── what the capture saw ────────────────────────────────────────────────
+
+    private val everything = AutomaticEvent.values().toSet()
+
+    @Test
+    fun `widgets and launches go into the totals, all else is an event`() {
+        val transport = FakeTransport()
+        client(transport, groups = everything).apply {
+            start()
+            enteredForeground()
+            recordCaptured("rh_widgets", mapOf("count" to 2), clock)
+            recordCaptured("rh_launch_time", mapOf("ms" to 840L), clock)
+            recordCaptured("rh_content_copied", emptyMap(), clock)
+            clock += 5_000
+            enteredBackground()
+        }
+        assertEquals(listOf("rh_content_copied"), transport.events().short())
+        val session = transport.sessions().single()
+        assertEquals(listOf(5, 2, 1, 840), listOf("seconds", "widgets", "launches", "launchMs").map { session.getInt(it) })
+    }
+
+    @Test
+    fun `a crash keeps the time it happened, and counts for the day it is told`() {
+        val transport = FakeTransport()
+        val yesterday = clock - 86_400_000L
+        client(transport, groups = everything).apply {
+            repeat(49) { recordAutomatic("rh_content_copied") }
+            recordCaptured("rh_app_crashed", mapOf("version" to "2.1.0"), yesterday)
+            repeat(5) { recordAutomatic("rh_content_copied") }
+            flush()
+        }
+        assertEquals(50, transport.events().count { it.getString("name") == "rh_content_copied" })
+        val crash = transport.events().single { it.getString("name") == "rh_app_crashed" }
+        assertEquals(yesterday, crash.getLong("at"))
+        assertEquals("""{"version":"2.1.0"}""", crash.getJSONObject("properties").toString())
+    }
+
+    @Test
+    fun `without sessions there is nothing to carry the rest`() {
+        val transport = FakeTransport()
+        client(transport, groups = everything - AutomaticEvent.SESSIONS).apply {
+            start()
+            enteredForeground()
+            recordCaptured("rh_widgets", mapOf("count" to 1), clock)
+            enteredBackground()
+        }
+        assertTrue(transport.requests.isEmpty())
+        assertNull(store.get("rh_sessions"))
+    }
+
     // ── purchases ───────────────────────────────────────────────────────────
 
     @Test

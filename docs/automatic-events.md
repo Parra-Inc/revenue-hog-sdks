@@ -164,7 +164,10 @@ RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembere
 - `setAutomaticEventsEnabled(false)` is kept across launches until it is called
   with `true`. It also throws away what was recorded and not sent yet: this is
   what an app calls when a person withdraws their consent. It works before
-  `configure()` too, and then nothing is recorded in between.
+  `configure()` too, and then nothing is recorded in between. What stays on the
+  device is never sent: today's counts for the limits below, and in React Native
+  the short numbers of the last 20 opens, which keep an old one from counting
+  after a yes.
 - `enableAutomaticEvents: false` means never. The switch at run time cannot
   bring back what the options leave out.
 - The server can switch events off too, for one SDK version or for one app. It
@@ -415,7 +418,8 @@ to the front. Swiping one away is not an open.
   the last 20 opens are kept for that. One without an ID is ignored. A button
   counts only when a category the app registered says that it opens the app. Other
   libraries need `notificationOpened()` in the app's own handler. Firebase's
-  `getInitialNotification` is never called, because it answers only once.
+  `getInitialNotification` is never called, because it answers only once. A
+  library that has not answered after 2 seconds is asked again the next time.
 - **Android.** A push that Firebase shows by itself opens the app with
   `google.message_id` in the intent. That key is not part of Android: it is from
   Firebase's open source code. One ID counts once per process, because an app may
@@ -442,7 +446,17 @@ scheme, for example from a mail, a website, a QR code or another app.
   `url` event. On Android the native module, with the code of the Kotlin SDK: the
   intent of the activity that is there, once per process, on Android 15 and later
   the link the system remembers for this start, and the later intents. Without the
-  native module `Linking` does it there too.
+  native module `Linking` does it there too, but only while the app is in front:
+  up to React Native 0.76 one call can wait for an activity, and the app's own
+  would be refused.
+- **React Native on Android** starts after the activity, so two things escape it.
+  When the system had ended the app and kept it among the recent ones, what opens
+  it goes to `onNewIntent` before anybody listens, and `getIntent()` still has the
+  old one. A link up to Android 14 and a push that Firebase shows by itself are
+  missed there, unless the activity calls `setIntent(intent)` or
+  `expo-notifications` knows the push. And after an update from a version that
+  kept no short numbers, the intent of the activity can be from before: in that
+  first launch neither a link nor a push from it counts as a cold open.
 - **Android.** The `VIEW` intent an activity is created with, unless it comes
   from the list of recent apps or a saved state, and the later ones through
   AndroidX's `addOnNewIntentListener`, where the activity has it. `configure()`

@@ -37,6 +37,11 @@ export class Presence {
     }
   }
 
+  /** The app is in front, as far as JavaScript has heard. */
+  get isInFront(): boolean {
+    return this.frontSince !== undefined && this.leftAt === undefined;
+  }
+
   /** The app was in front already, and for more than a moment. What arrives now does not bring it there. */
   isInUse(at: number): boolean {
     return this.frontSince !== undefined && !this.isAway(at) && !this.isMoment(at, this.frontSince);

@@ -315,8 +315,9 @@ test that way.
 
 The SDK keeps the anonymous ID, the install ID, the device token, the
 offline queue, unsent events, session totals with the screens in them, the
-switches of automatic events, how each permission stood last, where the app
-was installed from and its once-only markers in storage.
+switches of automatic events, how each permission stood last, short numbers
+in place of the last 20 notifications and links that opened the app, where the
+app was installed from and its once-only markers in storage.
 `StorageAdapter` is `{ getItem, setItem, removeItem }` returning promises,
 the AsyncStorage shape, so an MMKV wrapper works. `memoryStorage()` is
 exported for tests.
@@ -335,9 +336,10 @@ reinstall.
 Without async-storage or your own adapter the SDK uses memory. Every launch
 then starts over: a new anonymous ID and install ID, so paywall experiment
 assignment changes, the install enrolls again, the open ping and Apple Ads
-token are sent again, the offline queue is lost, and
-`setAutomaticEventsEnabled(false)` holds for that launch only. That is fine
-in Expo Go during development. Install async-storage for production.
+token are sent again, the offline queue is lost,
+`setAutomaticEventsEnabled(false)` holds for that launch only, and on Android
+a notification or link from days ago can count again. That is fine in Expo Go
+during development. Install async-storage for production.
 
 ## Paywall products from the dashboard
 
@@ -554,6 +556,9 @@ Good to know:
   from before 0.12.0 it is left out there, and a link that starts the app twice
   in a row counts once, because React Native cannot tell a new start from a
   reload.
+- **The first start after an update** from a version before 0.12.0: Android may
+  still hold a notification or link from before the update. What could be such a
+  one is left out that first time.
 - **Links in your own widgets** look like any other on iOS. With
   `utm_source=widget` in them you can tell those apart.
 - **Sign-ins.** On iOS the SDK sees what goes through the system's own sheets,
@@ -691,6 +696,10 @@ run time switch cannot turn anything on.
 The switch covers automatic events and nothing else. The daily open ping and
 the calls you make yourself, such as `track`, go on. If nothing at all may be
 sent before someone agrees, call `configure()` after that.
+
+After a no the SDK keeps today's counts and the short numbers of the last
+notifications and links on the device. They are never sent. They keep the
+limits, and an old open from counting after a yes.
 
 ### Privacy answers in the stores
 
@@ -843,7 +852,8 @@ next UTC day.
 
 - **One copy per app.** Two configured copies count everything twice, for
   example this package beside the Swift package or the Android SDK in the same
-  app.
+  app. An app that runs several React Native instances calls `configure()` in one
+  of them.
 - **Never throws into your app.** Every method catches its errors, logs
   them and resolves normally. A call made before `configure` logs a warning
   and does nothing: `paywall` resolves your fallback, `sendFeedback`

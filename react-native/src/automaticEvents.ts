@@ -141,6 +141,8 @@ export function trySupportedPlatform(): boolean {
 }
 
 const GATE_KEY = 'rh_auto_events';
+/** The day of the last open ping, which the client writes. Every version did. */
+export const LAST_OPEN_KEY = 'rh_last_open_day';
 /** At most this many of one name per install and UTC day. */
 const MAX_PER_DAY = 50;
 /** The same link opened twice, or seen by the SDK and reported by the app too. */
@@ -165,7 +167,10 @@ interface GateState {
   /** The UTC day `counts` belongs to. */
   day?: string;
   counts?: Record<string, number>;
-  /** The notifications and links that opened the app last, as `markOf` writes them. */
+  /**
+   * The notifications and links that opened the app last, as `markOf` writes
+   * them. Missing until a version has run that keeps them, the first is 0.12.0.
+   */
   seen?: string[];
 }
 
@@ -206,6 +211,9 @@ export class AutomaticEventGate {
   private state: GateState | undefined;
   private supported = false;
   private stopped = false;
+  /** Storage has the list of opens, an empty one at least. */
+  private keepsOpens = false;
+  private lacksOpens = false;
   private loading: Promise<void> | undefined;
   /** Set by a call in this process, which counts more than what storage still says. */
   private switched: boolean | undefined;
@@ -268,6 +276,21 @@ export class AutomaticEventGate {
     const counts = this.count(state, name, at);
     const stored = (counts || sighting !== undefined) && (await this.save());
     return counts && (stored || sighting === undefined);
+  }
+
+  /**
+   * Whether opens may be missing from the list, because a version of the SDK
+   * that does not keep them ran here until now. Holds for the whole launch.
+   */
+  get mayLackOpens(): boolean {
+    return this.lacksOpens;
+  }
+
+  /** What opened the app until now is known. From the next launch on the list lacks nothing. */
+  async keepOpens(): Promise<void> {
+    if (!this.state || this.stopped || this.keepsOpens) return;
+    this.state.seen ??= [];
+    this.keepsOpens = await this.save();
   }
 
   /** Whether the notification or link behind `mark` is known, from this launch or an earlier one. */
@@ -345,11 +368,18 @@ export class AutomaticEventGate {
   }
 
   private async read(): Promise<void> {
+    const { storage } = this.deps;
     const [raw, supported] = await Promise.all([
-      this.deps.storage.getItem(GATE_KEY),
+      storage.getItem(GATE_KEY),
       this.deps.supported(),
     ]);
-    this.state = decode(raw);
+    const state = decode(raw);
+    this.keepsOpens = state.seen !== undefined;
+    if (!state.seen && (this.configures('notifications') || this.configures('links'))) {
+      this.lacksOpens = raw !== null || (await storage.getItem(LAST_OPEN_KEY)) !== null;
+      if (!this.lacksOpens) state.seen = []; // a new install
+    }
+    this.state = state;
     this.supported = supported;
   }
 
@@ -358,14 +388,14 @@ export class AutomaticEventGate {
     if (this.stopped) return false;
     try {
       await inTurn(() => {
-        const { off, server = [], day, counts = {}, seen = [] } = this.state ?? {};
+        const { off, server = [], day, counts = {}, seen } = this.state ?? {};
         return this.deps.storage.setItem(
           GATE_KEY,
           JSON.stringify({
             ...((this.switched === undefined ? off : !this.switched) ? { off: true } : {}),
             ...(server.length > 0 ? { server } : {}),
             ...(Object.keys(counts).length > 0 ? { day, counts } : {}),
-            ...(seen.length > 0 ? { seen } : {}),
+            ...(seen ? { seen } : {}),
           })
         );
       });
@@ -409,7 +439,7 @@ function decode(raw: string | null): GateState {
       off: off === true,
       server: texts(server),
       ...(typeof day === 'string' && counts && typeof counts === 'object' ? { day, counts } : {}),
-      seen: texts(seen),
+      ...(Array.isArray(seen) ? { seen: texts(seen) } : {}),
     };
   } catch {
     return {};

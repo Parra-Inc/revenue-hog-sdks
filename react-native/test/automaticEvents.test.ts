@@ -166,7 +166,7 @@ describe('AutomaticEventGate: the switch at run time', () => {
     expect(allowed(only)).toEqual([]);
     expect(await storage.getItem(KEY)).toBeNull();
     await stored;
-    expect(await storage.getItem(KEY)).toBe('{"off":true}');
+    expect(await storage.getItem(KEY)).toBe('{"off":true,"seen":[]}');
   });
 
   it('is remembered by the next launch, until it is switched on again', async () => {
@@ -180,7 +180,7 @@ describe('AutomaticEventGate: the switch at run time', () => {
     const third = gate();
     await third.load();
     expect(allowed(third)).toEqual(STANDARD_NAMES);
-    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({});
+    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ seen: [] });
   });
 
   it('is seen by a second configure() that follows at once', async () => {
@@ -261,7 +261,7 @@ describe('AutomaticEventGate: the switches of the server', () => {
     expect(await only.serverSaid(['rh_shared', 'rh_session'])).toBe(true);
     expect(await only.serverSaid(['rh_session', 'rh_shared', 'rh_of_a_later_version'])).toBe(false);
     expect(writes).toBe(1);
-    expect(await base.getItem(KEY)).toBe('{"server":["rh_session","rh_shared"]}');
+    expect(await base.getItem(KEY)).toBe('{"server":["rh_session","rh_shared"],"seen":[]}');
   });
 
   it('cannot switch on what the person switched off', async () => {
@@ -321,7 +321,7 @@ describe('AutomaticEventGate: limits', () => {
     const only = gate();
     await only.setEnabled(false);
     await only.admit('rh_shared', NOON);
-    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ off: true });
+    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ off: true, seen: [] });
   });
 });
 
@@ -447,6 +447,105 @@ describe('AutomaticEventGate: what opened the app before', () => {
     await only.note(LINK);
     await only.startedWith(LINK);
     expect(writes).toBe(1);
+  });
+
+  describe('after an update from a version that kept no opens', () => {
+    const DAY = 'rh_last_open_day';
+    const counts = '{"day":"2026-12-23","counts":{"rh_shared":1}}';
+
+    it.each<[string, Record<string, string>, boolean]>([
+      ['a new install', {}, false],
+      ['an update from 0.10.0, which wrote only the day', { [DAY]: '2026-12-23' }, true],
+      ['an update from 0.11.0', { [DAY]: '2026-12-23', [KEY]: counts }, true],
+      ['an update while the open of the day never got through', { [KEY]: counts }, true],
+      ['what 0.12.0 stored', { [DAY]: '2026-12-24', [KEY]: `{"seen":["${TAP}"]}` }, false],
+      ['the same without any open', { [DAY]: '2026-12-24', [KEY]: '{"off":true,"seen":[]}' }, false],
+      ['damaged', { [KEY]: '{"off":' }, true],
+    ])('knows that some may be missing: %s', async (_what, stored, isMissing) => {
+      const { gate, storage } = setup();
+      for (const [key, value] of Object.entries(stored)) await storage.setItem(key, value);
+      const only = gate();
+      await only.load();
+      expect(only.mayLackOpens).toBe(isMissing);
+      // Once it has looked, the next launch lacks none.
+      await only.keepOpens();
+      expect(only.mayLackOpens).toBe(isMissing);
+      await storage.setItem(DAY, '2026-12-25');
+      const next = gate();
+      await next.load();
+      expect(next.mayLackOpens).toBe(false);
+    });
+
+    it('a launch that never looked leaves that to the next one', async () => {
+      const { gate, storage } = setup();
+      await storage.setItem(KEY, counts);
+      const background = gate();
+      await background.admit('rh_shared', NOON);
+      expect(await storage.getItem(KEY)).toBe('{"day":"2026-12-24","counts":{"rh_shared":1}}');
+      const next = gate();
+      await next.load();
+      expect(next.mayLackOpens).toBe(true);
+    });
+
+    it('a new install stays one, whatever is stored before anybody looks', async () => {
+      const { gate } = setup();
+      await gate().admit('rh_shared', NOON);
+      const next = gate();
+      await next.load();
+      expect(next.mayLackOpens).toBe(false);
+    });
+
+    it('0.11.0 drops the list when it runs again, and then some may be missing once more', async () => {
+      const { gate, storage } = setup();
+      await gate().admit(opened, NOON, maybeOld(TAP));
+      const { seen: _, ...rest } = JSON.parse((await storage.getItem(KEY))!) as Record<string, unknown>;
+      await storage.setItem(KEY, JSON.stringify(rest));
+      const again = gate();
+      await again.load();
+      expect(again.mayLackOpens).toBe(true);
+      expect(again.knows(TAP)).toBe(false);
+    });
+
+    it('looks for the day only when there is no list, and somebody wants one', async () => {
+      const base = memoryStorage();
+      const read: string[] = [];
+      const { gate } = setup({
+        storage: { ...base, getItem: async (key) => (read.push(key), base.getItem(key)) },
+      });
+      await gate({ events: ['sessions', 'purchases'] }).load();
+      expect(read.splice(0)).toEqual([KEY]);
+      const only = gate({ events: ['links'] });
+      await only.load();
+      await only.keepOpens();
+      expect(read.splice(0)).toEqual([KEY, DAY]);
+      await gate().load();
+      expect(read).toEqual([KEY]);
+    });
+
+    it('stores that it has looked once, and tries again when that failed', async () => {
+      const base = memoryStorage();
+      let writes = 0;
+      let isFull = true;
+      const { gate } = setup({
+        storage: {
+          ...base,
+          setItem: async (key, value) => {
+            writes++;
+            if (isFull) throw new Error('disk full');
+            await base.setItem(key, value);
+          },
+        },
+      });
+      const only = gate();
+      await only.keepOpens(); // nobody has read yet
+      expect(writes).toBe(0);
+      await only.load();
+      await only.keepOpens();
+      isFull = false;
+      for (let i = 0; i < 3; i++) await only.keepOpens();
+      expect(writes).toBe(2);
+      expect(await base.getItem(KEY)).toBe('{"seen":[]}');
+    });
   });
 
   it('keeps neither the link nor the ID, and 0.11.0 can still read the rest', async () => {

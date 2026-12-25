@@ -43,9 +43,6 @@ internal class AutomaticEvents(
   /** Which of [LINK] and [NOTIFICATION] JavaScript asked for. */
   @Volatile private var opens = emptySet<String>()
 
-  /** What opened the app is this JavaScript's to know, because it is the first and asked in time. */
-  private var looksBack = false
-
   private val ownApp by lazy { OwnApp.of(app) }
 
   /** Stands for this object in the companion, which must not keep the activity and the JavaScript behind it. */
@@ -199,6 +196,12 @@ internal class AutomaticEvents(
 
     /** The [token] of the first JavaScript that was [configured]. */
     private val first = AtomicReference<Any?>()
+
+    /**
+     * That one asked in time what opened the app. The look at it waits for the
+     * main thread, so a reload can come first, and then the next one looks.
+     */
+    @Volatile private var looksBack = false
 
     /** Nothing of it is stored. */
     @Volatile private var last: Open? = null

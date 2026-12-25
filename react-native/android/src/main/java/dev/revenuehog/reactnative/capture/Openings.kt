@@ -37,9 +37,6 @@ internal class Openings(
     /** Then there is no use in asking again. Main thread only, like the one above. */
     private var withoutAndroidX = false
 
-    /** The last intent, because the same one can come in two ways. */
-    private var last: WeakReference<Intent>? = null
-
     /** The activity that is being created with a saved state. */
     private var restored: WeakReference<Activity>? = null
 
@@ -200,6 +197,9 @@ internal class Openings(
 
         /** The first activity of a process has one intent, however often JavaScript starts anew. */
         val firstIsRead = AtomicBoolean()
+
+        /** The last intent. The same one can come in two ways, and to two React instances. Main thread only. */
+        var last: WeakReference<Intent>? = null
     }
 }
 

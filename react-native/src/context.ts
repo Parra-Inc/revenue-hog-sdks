@@ -64,13 +64,18 @@ export async function withDeadline<T>(
   read: () => Promise<T>,
   timeoutMs: number
 ): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await Promise.race([
       read(),
-      new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), timeoutMs)),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), timeoutMs);
+      }),
     ]);
   } catch {
     return undefined;
+  } finally {
+    clearTimeout(timer);
   }
 }
 

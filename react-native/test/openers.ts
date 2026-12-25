@@ -7,17 +7,29 @@ const never = (what: string) => () => {
 /** React Native's `Linking`, with the link that started the app. */
 export function fakeLinking(start: string | null = null) {
   const listeners = new Set<(event: { url: unknown }) => void>();
+  let waiting: ((url: string | null) => void) | undefined;
   const fake = {
     start,
     /** How often somebody asked for the link that started the app. */
     asked: 0,
+    /** Android: there is none as long as the app only works in the background. */
+    hasActivity: true,
+    /** Android: somebody opens the app, and whoever waits gets the answer. */
+    makeActivity: () => {
+      fake.hasActivity = true;
+      waiting?.(fake.start);
+      waiting = undefined;
+    },
     listeners,
     /** A link arrives while the app runs. */
     open: (url: unknown) => listeners.forEach((listener) => listener({ url })),
     module: {
       getInitialURL: async (): Promise<string | null> => {
         fake.asked++;
-        return fake.start;
+        if (fake.hasActivity) return fake.start;
+        // Up to React Native 0.76 one call can wait for the activity.
+        if (waiting) throw new Error('Cannot await activity from more than one call to getInitialURL');
+        return new Promise((resolve) => (waiting = resolve));
       },
       addEventListener: (type: string, listener: (event: { url: unknown }) => void) => {
         if (type !== 'url') throw new Error(type);

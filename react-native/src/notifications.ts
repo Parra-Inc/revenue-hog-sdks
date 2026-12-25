@@ -5,6 +5,7 @@
  * the tap that started the app, and nothing is cleared, because the answer is
  * the app's.
  */
+import { withDeadline } from './context';
 import { platformOS } from './reactNative';
 import { isExpoGo } from './storeLibraries';
 
@@ -28,13 +29,17 @@ interface ExpoNotifications {
 }
 
 const NO_BUTTON = 'expo.modules.notifications.actions.DEFAULT';
+/** Longer than this nobody waits for the library: what the app wants to send waits as well. */
+const ANSWER_MS = 2000;
 
 /** The last tap, which the library keeps until somebody clears it. Never rejects. */
 export async function lastTap(): Promise<NotificationTap | undefined> {
   try {
     const library = expoNotifications();
-    const ask = library?.getLastNotificationResponse ?? library?.getLastNotificationResponseAsync;
-    return readTap(await ask?.());
+    const askNow = library?.getLastNotificationResponse;
+    if (askNow) return readTap(askNow());
+    const ask = library?.getLastNotificationResponseAsync;
+    return ask && readTap(await withDeadline(ask, ANSWER_MS));
   } catch {
     return undefined;
   }
@@ -48,7 +53,8 @@ export async function lastTap(): Promise<NotificationTap | undefined> {
  */
 export async function opensApp(button: string): Promise<boolean> {
   try {
-    const categories = (await expoNotifications()?.getNotificationCategoriesAsync?.()) as {
+    const ask = async () => expoNotifications()?.getNotificationCategoriesAsync?.();
+    const categories = (await withDeadline(ask, ANSWER_MS)) as {
       actions: { identifier: string; options?: { opensAppToForeground?: boolean } }[];
     }[];
     const found = categories

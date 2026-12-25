@@ -101,6 +101,11 @@ function phone({ os = 'ios', storage = memoryStorage(), config, native, older }:
       app.say('active');
       await app.wait(1);
     },
+    /** The name of every event that was sent. */
+    sent: () =>
+      transport.requests
+        .filter(({ url }) => url.endsWith('/events'))
+        .flatMap(({ body }) => (body.events as { name: string }[]).map(({ name }) => name)),
     /** Every notification and link that was counted, oldest first. */
     async opens() {
       await app.client.flush(); // after everything before it
@@ -344,6 +349,38 @@ describe('a notification', () => {
       await app.launch();
       await app.leave();
       expect(app.loaded).toEqual([]);
+    });
+  });
+
+  describe('from a library that never answers', () => {
+    const never = () => new Promise(() => {});
+
+    it('holds up neither a link nor what the app sends', async () => {
+      const app = phone({ older: true });
+      app.notifications.module.getLastNotificationResponseAsync = never;
+      app.linking.start = 'myapp://a';
+      await app.launch();
+      // Off and on, so that this looks for a tap as well.
+      void app.client.setAutomaticEventsEnabled(false);
+      void app.client.setAutomaticEventsEnabled(true);
+      void app.client.track('mine');
+      await app.leave();
+      await app.comeBack(() => app.linking.open('myapp://b'));
+      await app.wait(10);
+      expect(app.sent()).toContain('mine');
+      expect(await app.opens()).toEqual([[LINK, { cold: false, kind: 'app' }]]);
+    });
+
+    it('does not count when it says nothing about the button', async () => {
+      const app = phone();
+      app.notifications.module.getNotificationCategoriesAsync = never;
+      app.notifications.last = tap({ button: 'open' });
+      await app.launch();
+      void app.client.track('mine');
+      await app.wait(10);
+      await app.leave();
+      expect(app.sent()).toContain('mine');
+      expect(await app.opens()).toEqual([]);
     });
   });
 
@@ -758,6 +795,42 @@ describe('a link', () => {
     expect((await app.opens()).map(([name]) => name)).toEqual([NOTIFICATION, LINK]);
   });
 
+  // Up to React Native 0.76 only one call can wait for an activity. With the SDK's, the app's own would fail.
+  describe('is left to the app while Android has no activity', () => {
+    it.each([
+      ['without the native module', undefined],
+      ['with the one of 0.11.0', captureModule],
+    ])('%s', async (_what, module) => {
+      const native = module?.();
+      if (native) native.app.state = 'background';
+      const app = phone({ os: 'android', native });
+      app.linking.hasActivity = false;
+      app.load(); // for a push that the app handles in the background
+      await app.wait(5);
+      app.say('background');
+      await app.wait(5);
+      const own = app.linking.module.getInitialURL();
+      app.linking.start = 'myapp://a';
+      app.linking.makeActivity();
+      native?.moved('active');
+      await app.comeBack();
+      expect(await own).toBe('myapp://a');
+      expect(app.linking.asked).toBe(2);
+      expect(await app.opens()).toEqual([[LINK, { cold: true, kind: 'app' }]]);
+    });
+
+    it('also when the switches change there', async () => {
+      const app = phone({ os: 'android' });
+      app.linking.hasActivity = false;
+      app.load();
+      app.say('background');
+      await app.client.setAutomaticEventsEnabled(false);
+      await app.client.setAutomaticEventsEnabled(true);
+      await app.wait(5);
+      expect(app.linking.asked).toBe(0);
+    });
+  });
+
   it('an answer that fails says nothing about how the app was started', async () => {
     const app = phone();
     app.linking.start = 'myapp://a';
@@ -1037,6 +1110,121 @@ describe('a push that Firebase shows by itself on Android', () => {
   });
 });
 
+it('what an activity was made with stays known, however many others follow', async () => {
+  const native = newCaptureModule();
+  const app = phone({ os: 'android', native });
+  const push = (id: string, cold: boolean) =>
+    native.see(NOTIFICATION, { cold, button: false, remote: true }, Date.now(), { id, mayBeOld: cold });
+  for (let day = 0; day < 4; day++) {
+    // The system had ended the app, and somebody opens it from the list of recent apps.
+    await app.launch();
+    push('first', true);
+    for (let i = 0; i < 12; i++) {
+      await app.leave();
+      await app.comeBack(() => push(`${day} ${i}`, false));
+    }
+    await app.leave();
+  }
+  expect(await app.opens()).toHaveLength(1 + 4 * 12);
+});
+
+describe('an update from a version that kept no marks', () => {
+  /** What 0.11.0 left behind. */
+  const older = async () => {
+    const storage = memoryStorage();
+    await storage.setItem('rh_last_open_day', '2026-12-23');
+    await storage.setItem('rh_auto_events', '{"day":"2026-12-23","counts":{"rh_shared":1}}');
+    return storage;
+  };
+  type App = ReturnType<typeof phone>;
+  type Native = ReturnType<typeof newCaptureModule>;
+  /** The activity on Android still has what it was made with, whenever that was. */
+  const ways: [string, string, () => Native | ReturnType<typeof captureModule> | undefined, (app: App, id: string, native?: Native) => void][] = [
+    ['a notification, from the library', NOTIFICATION, () => undefined, (app, id) => (app.notifications.last = tap({ id }))],
+    ['a link, from React Native', LINK, captureModule, (app, id) => (app.linking.start = `myapp://${id}`)],
+    [
+      'a link, from the native module',
+      LINK,
+      newCaptureModule,
+      (_app, id, native) => native!.see(LINK, { cold: true, kind: 'app' }, Date.now(), { id, mayBeOld: true }),
+    ],
+    [
+      'a push, from the native module',
+      NOTIFICATION,
+      newCaptureModule,
+      (_app, id, native) =>
+        native!.see(NOTIFICATION, { cold: true, button: false, remote: true }, Date.now(), { id, mayBeOld: true }),
+    ],
+  ];
+
+  it.each(ways)('%s: an old one never counts, and new ones do from the next start on', async (_what, name, module, has) => {
+    const native = module() as Native | undefined;
+    const app = phone({ os: 'android', native, storage: await older() });
+    const start = async (id: string) => {
+      app.load();
+      has(app, id, native); // the module says it once it was asked, which comes to the same
+      app.say('active');
+      await app.wait(0);
+      has(app, id, native);
+      await app.wait(5);
+      await app.leave();
+    };
+    await start('old');
+    await start('old');
+    expect(await app.opens()).toEqual([]);
+    await start('new');
+    expect((await app.opens()).map(([what]) => what)).toEqual([name]);
+    await start('new');
+    expect(await app.opens()).toHaveLength(1);
+  });
+
+  it('counts what brings the app back in that first launch', async () => {
+    const native = newCaptureModule();
+    const app = phone({ os: 'android', native, storage: await older() });
+    app.notifications.last = tap({ id: 'old' });
+    await app.launch();
+    await app.leave();
+    await app.comeBack(() => (app.notifications.last = tap({ id: 'new' })));
+    await app.leave();
+    await app.comeBack(() => native.see(LINK, { cold: false, kind: 'app' }, Date.now(), { id: '7 myapp://a' }));
+    await app.leave();
+    expect((await app.opens()).map(([name]) => name)).toEqual([NOTIFICATION, LINK]);
+  });
+
+  it('counts a link that Android 15 says started the app', async () => {
+    const native = newCaptureModule();
+    const app = phone({ os: 'android', native, storage: await older() });
+    app.load();
+    app.say('active');
+    await app.wait(0);
+    native.see(LINK, { cold: true, kind: 'app' }, Date.now(), { id: '7 myapp://a', mayBeOld: false });
+    await app.wait(5);
+    expect(await app.opens()).toHaveLength(1);
+  });
+
+  it('counts on iOS, which keeps none from before', async () => {
+    const app = phone({ storage: await older() });
+    app.linking.start = 'myapp://a';
+    await app.launch();
+    app.linking.start = null;
+    app.notifications.last = tap();
+    await app.launch();
+    expect((await app.opens()).map(([name]) => name)).toEqual([LINK, NOTIFICATION]);
+  });
+
+  it('the same after 0.11.0 was back for a while, which drops the marks', async () => {
+    const app = phone({ os: 'android' });
+    app.notifications.last = tap({ id: 'one' });
+    await app.launch();
+    await app.storage.setItem('rh_auto_events', '{"day":"2026-12-24","counts":{"rh_shared":2}}');
+    await app.launch();
+    expect(await app.opens()).toHaveLength(1);
+    app.notifications.last = tap({ id: 'two' });
+    await app.launch();
+    expect(await app.opens()).toHaveLength(2);
+  });
+});
+
 describe('what the native module knows about this JavaScript and this app', () => {
   function iPhone() {
     const native = newCaptureModule();
@@ -1198,6 +1386,51 @@ describe('the switches', () => {
     app.say('active');
     await app.wait(1);
     expect(await app.opens()).toEqual([[LINK, { cold: true, kind: 'app' }]]);
+  });
+
+  /** The module sees what brings the app back a moment before the app says yes, and tells of it from a thread of its own. */
+  describe.each(['before', 'after'])('saying yes at every return costs nothing, the module tells %s that', (when) => {
+    /** The app comes back, and says yes again. */
+    async function comeBack(app: ReturnType<typeof phone>, native: ReturnType<typeof newCaptureModule>, see: (at: number) => void) {
+      const at = Date.now();
+      if (when === 'before') see(at);
+      await app.wait(0.003);
+      native.moved('active');
+      app.say('active');
+      void app.client.setAutomaticEventsEnabled(true);
+      await app.wait(0.008);
+      if (when === 'after') see(at);
+      await app.wait(60);
+    }
+
+    it.each<[string, Partial<RevenueHogConfig>, object | undefined, string]>([
+      ['everything on', {}, undefined, LINK],
+      ['no notifications', { automaticEvents: ['sessions', 'links'] }, undefined, LINK],
+      ['no links', { automaticEvents: ['sessions', 'notifications'] }, undefined, NOTIFICATION],
+      ['no notifications, says the server', {}, { server: [NOTIFICATION] }, LINK],
+    ])('%s', async (_what, config, stored, name) => {
+      const native = newCaptureModule();
+      const app = phone({ os: 'android', native, config });
+      if (stored) await app.storage.setItem('rh_auto_events', JSON.stringify(stored));
+      await app.launch();
+      for (let i = 0; i < 3; i++) {
+        native.moved('background');
+        await app.leave();
+        await comeBack(app, native, (at) => native.see(name, { cold: false }, at, { id: `${i}` }));
+      }
+      expect(await app.opens()).toHaveLength(3);
+    });
+
+    it('also after a no', async () => {
+      const native = newCaptureModule();
+      const app = phone({ os: 'android', native });
+      await app.launch();
+      await app.client.setAutomaticEventsEnabled(false);
+      await app.client.setAutomaticEventsEnabled(true);
+      await app.leave();
+      await comeBack(app, native, (at) => native.see(LINK, { cold: false }, at, { id: '7 myapp://a' }));
+      expect(await app.opens()).toHaveLength(1);
+    });
   });
 
   it('the list of the server holds for the next launch too, and nothing is asked then', async () => {

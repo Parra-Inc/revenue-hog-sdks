@@ -28,6 +28,16 @@ describe('Presence', () => {
     expect([back.isCold(at(93)), back.isInUse(at(93))]).toEqual([false, true]);
   });
 
+  it('knows whether the app is in front', () => {
+    expect(after().isInFront).toBe(false);
+    expect(after(['background', 0]).isInFront).toBe(false);
+    expect(after(['active', 0]).isInFront).toBe(true);
+    expect(after(['active', 0], ['inactive', 5]).isInFront).toBe(true);
+    expect(after(['active', 0], ['background', 5]).isInFront).toBe(false);
+    expect(after(['active', 0], ['background', 5, true]).isInFront).toBe(false);
+    expect(after(['active', 0], ['background', 5], ['active', 9]).isInFront).toBe(true);
+  });
+
   it('an app that is only inactive is still in front', () => {
     const inactive = after(['active', 0], ['inactive', 60]);
     expect(inactive.isInUse(at(90))).toBe(true);

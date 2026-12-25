@@ -2,6 +2,7 @@ import { SDK_VERSION } from './version';
 import {
   AutomaticEventGate,
   isAutomatic,
+  LAST_OPEN_KEY,
   LAUNCH_TIME,
   trySupportedPlatform,
   WIDGETS,
@@ -764,7 +765,7 @@ export class HogClient {
   sendDailyOpen(): Promise<void> {
     return this.run(async () => {
       const today = openKey(utcDay(this.now()), this.device);
-      if ((await this.storage.getItem('rh_last_open_day')) === today) {
+      if ((await this.storage.getItem(LAST_OPEN_KEY)) === today) {
         this.log.debug('open already sent today, skipped');
         return;
       }
@@ -781,7 +782,7 @@ export class HogClient {
         ...context,
       });
       if (await this.deliver(OPEN_PATH, body, 2)) {
-        await this.storage.setItem('rh_last_open_day', today);
+        await this.storage.setItem(LAST_OPEN_KEY, today);
       }
       await this.keepInstallSource(context.installSource);
     });

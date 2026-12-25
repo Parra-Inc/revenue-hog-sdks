@@ -277,6 +277,244 @@ class SessionsTest {
         assertEquals(listOf("u 12-11 key1 1/1/10"), pending())
     }
 
+    // ── widgets, launches and screens ───────────────────────────────────────
+
+    private val everything = AutomaticGate.EXTRAS.toSet()
+
+    /** The parts beside the sessions, one text per waiting record. */
+    private fun extras() = sessions.pending().map { it.extras.toString() }
+
+    private fun show(name: String) = sessions.screens.named(name)
+
+    @Test
+    fun `the widgets of the last look go into every record that begins`() {
+        sessions.allow(everything)
+        sessions.widgets(2)
+        assertTrue("no record yet", pending().isEmpty())
+        appear()
+        assertEquals(listOf("widgets=2"), extras())
+        sessions.widgets(3)
+        assertEquals("the newest, not the highest", listOf("widgets=3"), extras())
+        sessions.widgets(0)
+        assertEquals("none is not unknown", listOf("widgets=0"), extras())
+        leave()
+        pass(86_400_000L)
+        appear()
+        assertEquals("the next day", listOf("widgets=0", "widgets=0"), extras())
+        sessions.switchedUser("b", wall, tick)
+        assertEquals("another user", listOf("widgets=0", "widgets=0", "widgets=0"), extras())
+    }
+
+    @Test
+    fun `an app without widgets says nothing about them`() {
+        sessions.allow(everything)
+        visit(1_000)
+        assertEquals(listOf("u 12-11 key1 1/1/1"), pending())
+    }
+
+    @Test
+    fun `launches add up and stay with the user who launched`() {
+        sessions.allow(everything)
+        appear()
+        sessions.launched(840)
+        leave()
+        sessions = process()
+        sessions.allow(everything)
+        pass(60_000)
+        appear()
+        sessions.launched(1_160)
+        assertEquals(listOf("launches=2/2000"), extras())
+        sessions.switchedUser("b", wall, tick)
+        assertEquals(listOf("launches=2/2000", ""), extras())
+        repeat(1_100) { sessions.launched(1) }
+        assertEquals("the server takes a thousand", "launches=1000/1000", extras().last())
+    }
+
+    @Test
+    fun `screens count when they are shown and when the app is left from them`() {
+        sessions.allow(everything)
+        appear()
+        show("Home")
+        show("Home")
+        assertEquals("the same one twice is one view", listOf("screens={Home=1/0}"), extras())
+        show("Paywall")
+        show("Home")
+        leave()
+        assertEquals(listOf("screens={Home=2/1, Paywall=1/0}"), extras())
+        pass(60_000)
+        appear()
+        show("Home")
+        assertEquals("a new session begins with a view", listOf("screens={Home=3/1, Paywall=1/0}"), extras())
+    }
+
+    @Test
+    fun `coming back within 30 seconds takes the exit back`() {
+        sessions.allow(everything)
+        appear()
+        show("Home")
+        leave()
+        assertEquals(listOf("screens={Home=1/1}"), extras())
+        pass(30_000)
+        appear()
+        assertEquals(listOf("screens={Home=1/0}"), extras())
+        show("Home")
+        assertEquals("nobody left it, so it is no new view", listOf("screens={Home=1/0}"), extras())
+        leave()
+        assertEquals(listOf("screens={Home=1/1}"), extras())
+        pass(30_001)
+        appear()
+        assertEquals("the exit stays", listOf("screens={Home=1/1}"), extras())
+    }
+
+    @Test
+    fun `a screen that opened a moment before the app is left counts with it`() {
+        sessions.allow(everything)
+        appear()
+        sessions.screens.resumed(1, "MainActivity")
+        leave()
+        assertEquals(listOf("screens={MainActivity=1/1}"), extras())
+    }
+
+    @Test
+    fun `a screen named before the app is on screen gets its view with the session`() {
+        sessions.allow(everything)
+        show("Home")
+        assertTrue(pending().isEmpty())
+        appear()
+        assertEquals("the activity that resumes says what it begins with", listOf(""), extras())
+        sessions.screens.resumed(1, "MainActivity")
+        assertEquals(listOf("screens={Home=1/0}"), extras())
+    }
+
+    @Test
+    fun `another user starts on the screen that is showing`() {
+        sessions.allow(everything)
+        appear("a")
+        show("Login")
+        show("Home")
+        sessions.switchedUser("b", wall, tick)
+        assertEquals(listOf("screens={Home=1/0, Login=1/0}", "screens={Home=1/0}"), extras())
+        leave()
+        assertEquals("only the new one leaves", listOf("screens={Home=1/0, Login=1/0}", "screens={Home=1/1}"), extras())
+        sessions.switchedUser("c", wall, tick)
+        pass(5_000)
+        appear("c")
+        assertEquals(
+            "the exit of the user before stays theirs",
+            listOf("screens={Home=1/0, Login=1/0}", "screens={Home=1/1}", "screens={Home=1/0}"),
+            extras(),
+        )
+    }
+
+    @Test
+    fun `a login keeps the screens and the widgets of the day`() {
+        sessions.allow(everything)
+        sessions.widgets(1)
+        appear("anon")
+        show("Home")
+        sessions.loggedIn("anon", "u")
+        show("Paywall")
+        assertEquals(listOf("u 12-11 key1 1/1/0 widgets=1 screens={Home=1/0, Paywall=1/0}"), pending())
+    }
+
+    @Test
+    fun `thirty names a day, and those keep counting`() {
+        sessions.allow(everything)
+        appear()
+        repeat(40) { show("Screen $it") }
+        show("Screen 3")
+        val screens = sessions.pending().single().extras.screens
+        assertEquals((0..29).map { "Screen $it" }.toSet(), screens.keys)
+        assertEquals(Visits(2, 0), screens["Screen 3"])
+        show("Screen 35")
+        leave()
+        assertEquals("a name without a view gets no exit", 0, sessions.pending().single().extras.screens.values.sumOf { it.exits })
+    }
+
+    @Test
+    fun `what may not be recorded is not, and what waits of it goes`() {
+        appear()
+        sessions.widgets(2)
+        show("Home")
+        sessions.launched(500)
+        assertEquals("nobody said yet that it may", listOf(""), extras())
+        sessions.allow(everything)
+        sessions.refresh("u", wall, tick)
+        assertEquals("what is known counts from then on", listOf("widgets=2 screens={Home=1/0}"), extras())
+        sessions.launched(500)
+        leave()
+        pass(86_400_000L)
+        appear()
+        show("Home")
+
+        sessions.allow(setOf(AutomaticGate.LAUNCH_TIME))
+        assertEquals("also from the day before", listOf("launches=1/500", ""), extras())
+        show("Paywall")
+        sessions.widgets(3)
+        leave()
+        assertEquals(listOf("launches=1/500", ""), extras())
+
+        sessions.allow(emptySet())
+        assertEquals(listOf("", ""), extras())
+        assertEquals("the sessions stay", listOf("u 12-11 key1 1/1/0", "u 12-12 key2 1/0/0"), pending())
+    }
+
+    @Test
+    fun `a record goes out again when any part of it changed`() {
+        sessions.allow(everything)
+        appear()
+        sessions.accepted(sessions.pending())
+        assertTrue(pending().isEmpty())
+        for (change in listOf<() -> Unit>({ sessions.widgets(1) }, { sessions.launched(900) }, { show("Home") }, ::leave)) {
+            change()
+            assertEquals(1, pending().size)
+            sessions.accepted(sessions.pending())
+            assertTrue(pending().isEmpty())
+        }
+        sessions.widgets(1)
+        assertTrue("the same number again", pending().isEmpty())
+    }
+
+    @Test
+    fun `the next process reads all of it, and forgetting leaves none`() {
+        sessions.allow(everything)
+        sessions.widgets(2)
+        appear()
+        sessions.launched(700)
+        show("Home")
+        val before = pending()
+        sessions = process()
+        assertEquals(before, pending())
+        sessions.allow(everything)
+        appear()
+        sessions.forget()
+        assertNull(store.get("rh_sessions"))
+        sessions.refresh("u", wall, tick)
+        assertEquals("a new start knows nothing", listOf("u 12-11 key2 1/1/0"), pending())
+    }
+
+    // ── the update from 0.11.0 ──────────────────────────────────────────────
+
+    @Test
+    fun `a record stored by the version before goes on with its key and is not sent twice`() {
+        val key = "9f2c61ab04d7e35b"
+        store.put(
+            "rh_sessions",
+            """{"records":[{"appUserId":"u","day":"2026-12-10","key":"0123456789abcdef","sessions":1,"cold":1,"ms":5000},""" +
+                """{"appUserId":"u","day":"2026-12-11","key":"$key","sessions":3,"cold":1,"ms":812400,"accepted":"3\/1\/812"}],""" +
+                """"open":"$key"}""",
+        )
+        assertEquals("only what the server does not have", listOf("u 12-10 0123456789abcdef 1/1/5"), pending())
+        sessions.allow(everything)
+        assertEquals("also when nothing was added", 1, pending().size)
+        sessions.widgets(2)
+        appear()
+        show("Home")
+        pass(600)
+        leave()
+        assertEquals("u 12-11 $key 4/2/813 widgets=2 screens={Home=1/1}", pending().last())
+    }
+
     // ── sending ─────────────────────────────────────────────────────────────
 
     @Test
@@ -345,5 +583,20 @@ class SessionsTest {
         assertEquals("2026-12-24", json.getString("day"))
         assertEquals("9f2c61ab04d7e35b", json.getString("key"))
         assertEquals(listOf(3, 1, 812), listOf("sessions", "cold", "seconds").map { json.getInt(it) })
+    }
+
+    @Test
+    fun `the wire format with everything in it`() {
+        val extras = SessionExtras(widgets = 2, launches = 1, launchMs = 840, screens = mapOf("Paywall" to Visits(2, 1), "Home" to Visits(5)))
+        val json = SessionTotals("user_42", "2026-12-24", "9f2c61ab04d7e35b", 3, 1, 812, extras).toJson()
+        assertEquals(
+            setOf("appUserId", "day", "key", "sessions", "cold", "seconds", "widgets", "launches", "launchMs", "screens"),
+            json.keySet(),
+        )
+        assertEquals(listOf(2, 1, 840), listOf("widgets", "launches", "launchMs").map { json.getInt(it) })
+        val screens = json.getJSONObject("screens")
+        assertEquals(setOf("Paywall", "Home"), screens.keySet())
+        assertEquals("[2,1]", screens.getJSONArray("Paywall").toString())
+        assertEquals("[5,0]", screens.getJSONArray("Home").toString())
     }
 }

@@ -12,9 +12,13 @@ internal data class SessionTotals(
     val sessions: Int,
     val cold: Int,
     val seconds: Long,
+    val extras: SessionExtras = SessionExtras(),
 ) {
-    /** What the server has to know. A record that changed in none of these is not sent again. */
-    val numbers: String get() = "$sessions/$cold/$seconds"
+    /**
+     * What the server has to know. A record that changed in none of these is
+     * not sent again. Without extras it is the text 0.11.0 stored.
+     */
+    val numbers: String get() = "$sessions/$cold/$seconds $extras".trimEnd()
 
     fun toJson(): JSONObject = JSONObject()
         .put("appUserId", appUserId)
@@ -23,6 +27,7 @@ internal data class SessionTotals(
         .put("sessions", sessions)
         .put("cold", cold)
         .put("seconds", seconds)
+        .also(extras::putInto)
 }
 
 /**
@@ -30,7 +35,8 @@ internal data class SessionTotals(
  * they are added up per user and UTC day, and only the totals are sent, as
  * often as it takes. The server keeps the highest numbers of each key, so a
  * total that arrives twice counts once, and a lost one is made up for by the
- * next.
+ * next. The same records hold the widgets in use, the time launches took and
+ * the screens people saw.
  *
  * One instance lives as long as the process, because the session under way
  * does. The totals live in [store]. Two threads use it, so every function
@@ -53,6 +59,25 @@ internal class Sessions(
     /** The moment up to which its time is added up. Null while no time is recorded. */
     private var addedUntil: Long? = null
 
+    /** Sessions are recorded for somebody, whether or not the app is on screen. */
+    private var recording = false
+
+    /** The extras that may be recorded, by the names of their switches. Null until [allow] says it. */
+    private var allowed: Set<String>? = null
+
+    /** How many widgets there were at the last look. */
+    private var widgets: Int? = null
+
+    /** Works out which screen is showing. Use it only under the lock of this instance. */
+    val screens = Screens(::show)
+
+    /** The screen that is showing, and whether the open record has its view. */
+    private var screen: String? = null
+    private var viewed = false
+
+    /** The screen that got the last exit, for as long as coming back takes it away again. */
+    private var exited: String? = null
+
     /**
      * The app came to the foreground: a new session, or the last one after a
      * short break. [user] is null while sessions are switched off. [at] is the
@@ -66,7 +91,13 @@ internal class Sessions(
             if (left == null || tick - left > BREAK_MS) {
                 cold = left == null
                 counted = false
+                // The activity that is about to resume says what this session begins with.
+                screen = null
+                viewed = false
+            } else {
+                exited?.let { name -> edit { update(AutomaticGate.SCREENS) { it.returnedTo(name) } } }
             }
+            exited = null
         }
         refresh(user, at, tick)
     }
@@ -74,7 +105,11 @@ internal class Sessions(
     @Synchronized
     fun left(tick: Long) {
         if (!onScreen) return
-        edit { addTime(tick) }
+        screens.settle()
+        edit {
+            addTime(tick)
+            exited = screen?.takeIf { name -> viewed && update(AutomaticGate.SCREENS) { it.leftFrom(name) } }
+        }
         onScreen = false
         leftAt = tick
     }
@@ -88,11 +123,17 @@ internal class Sessions(
     @Synchronized
     fun refresh(user: String?, at: Long, tick: Long) = edit {
         addTime(tick)
+        recording = user != null
         if (user == null || !onScreen) return@edit
         addedUntil = tick
-        if (counted) return@edit
+        if (!counted) count(user, ChurnSurveyRules.utcDay(at))
+        // A new record knows as much as the one before it.
+        widgets?.let { count -> update(AutomaticGate.WIDGETS) { it.copy(widgets = count) } }
+        view()
+    }
+
+    private fun Book.count(user: String, day: String) {
         counted = true
-        val day = ChurnSurveyRules.utcDay(at)
         val record = openRecord()?.takeIf { it.appUserId == user && it.day == day }
             ?: Record(user, day, newKey()).also {
                 records.add(it)
@@ -104,6 +145,52 @@ internal class Sessions(
         }
     }
 
+    /**
+     * Says which extras may be recorded, by the names of their switches. The
+     * others are thrown away, also where they wait to be sent.
+     */
+    @Synchronized
+    fun allow(switches: Set<String>) {
+        if (switches == allowed) return
+        allowed = switches
+        if (AutomaticGate.SCREENS !in switches) viewed = false
+        edit { for (record in records) record.extras = record.extras.only(switches) }
+    }
+
+    /** So many of the app's widgets are in use. */
+    @Synchronized
+    fun widgets(count: Int) {
+        widgets = count
+        edit { update(AutomaticGate.WIDGETS) { it.copy(widgets = count) } }
+    }
+
+    /** The app took so long to start. */
+    @Synchronized
+    fun launched(ms: Long) = edit { update(AutomaticGate.LAUNCH_TIME) { it.launched(ms) } }
+
+    /** From [screens]: this one is showing. The same one again is no new view, unless a session began. */
+    private fun show(name: String) {
+        if (name == screen && viewed) return
+        screen = name
+        viewed = false
+        // Named before the app is on screen, it gets its view with the session.
+        if (onScreen && recording) edit { view() }
+    }
+
+    private fun Book.view() {
+        val name = screen ?: return
+        if (!viewed) viewed = update(AutomaticGate.SCREENS) { it.viewed(name) }
+    }
+
+    /** Changes one of the extras of the open record, if it may be recorded. Returns whether it did. */
+    private fun Book.update(switch: String, change: (SessionExtras) -> SessionExtras): Boolean {
+        val record = openRecord()
+        if (record == null || !recording || !counted || switch !in allowed.orEmpty()) return false
+        val before = record.extras
+        record.extras = change(before)
+        return record.extras != before
+    }
+
     /** An anonymous user logged in: the same person, so the records move and keep their keys. */
     @Synchronized
     fun loggedIn(anonymousId: String, userId: String) = edit {
@@ -113,11 +200,14 @@ internal class Sessions(
     /** Someone else uses the app now. A new record begins, and the session under way is its first. */
     @Synchronized
     fun switchedUser(user: String?, at: Long, tick: Long) {
+        screens.settle()
         edit {
             addTime(tick)
             open = null
         }
         counted = false
+        viewed = false
+        exited = null
         refresh(user, at, tick)
     }
 
@@ -127,6 +217,11 @@ internal class Sessions(
         store.put(KEY, null)
         counted = false
         addedUntil = null
+        widgets = null
+        screens.forget()
+        screen = null
+        viewed = false
+        exited = null
     }
 
     /** The totals the server does not have yet. */
@@ -152,8 +247,10 @@ internal class Sessions(
         var ms: Long = 0,
         /** [SessionTotals.numbers] as the server last took them. */
         var accepted: String? = null,
+        var extras: SessionExtras = SessionExtras(),
     ) {
-        fun totals() = SessionTotals(appUserId, day, key, sessions, cold, (ms / 1_000).coerceAtMost(MAX_SECONDS))
+        fun totals() =
+            SessionTotals(appUserId, day, key, sessions, cold, (ms / 1_000).coerceAtMost(MAX_SECONDS), extras)
     }
 
     /** [open] is the key of the record that goes on growing. The others only wait to be sent. */
@@ -186,6 +283,7 @@ internal class Sessions(
                 cold = item.getInt("cold"),
                 ms = item.getLong("ms"),
                 accepted = item.optString("accepted").ifEmpty { null },
+                extras = SessionExtras.from(item),
             )
         }
         Book(json.optString("open").ifEmpty { null }, records).also { tidy(it) }
@@ -205,6 +303,7 @@ internal class Sessions(
                 .put("sessions", record.sessions)
                 .put("cold", record.cold)
                 .put("ms", record.ms)
+            record.extras.putInto(item)
             record.accepted?.let { item.put("accepted", it) }
             items.put(item)
         }

@@ -131,6 +131,7 @@ describe('sendFeedback', () => {
       bundleId: 'com.example.app',
       platform: 'ios',
       appUserId: 'user_42',
+      anonymousAppUserId: expect.stringMatching(/^\$anon_/),
       kind: 'bug',
       message: 'It crashed',
       rating: 2,

@@ -72,6 +72,8 @@ internal class HogClient(
     private val onAutomaticEvents: (Boolean) -> Unit = { },
     /** Which classes and domains are the app's own. */
     val app: OwnApp = OwnApp(),
+    /** Whether an ID belongs to a guest account of Firebase. */
+    private val guestAccount: (String) -> Boolean? = { null },
 ) {
     /** Every request, attestation included, carries the SDK header. */
     private val transport: Transport = SdkHeaderTransport(transport)
@@ -126,6 +128,12 @@ internal class HogClient(
     /** SDK thread only. */
     private val purchaseEnds = PurchaseEnds()
 
+    /** When the current user ID came, if it came in this process. SDK thread only. */
+    private var loggedInAt: Long? = null
+
+    /** Logins the server has not heard of. Storage has them too, in case the process ends. SDK thread only. */
+    private var logins = emptyList<Login>()
+
     // ── public surface (all fire-and-forget, all crash-proof) ──────────────
 
     /**
@@ -141,46 +149,19 @@ internal class HogClient(
             // Events had no id before 0.11.0.
             val buffer = eventBuffer()
             if (buffer.any { !it.has("id") }) saveEventBuffer(buffer.onEach { if (!it.has("id")) it.put("id", newId()) })
-            if (flushEvents()) flushQueue()
+            recallLogins()
+            flushNow()
         }
     }
 
-    fun identify(userId: String, attributes: Map<String, String>? = null) = run {
-        val trimmed = userId.trim()
-        if (trimmed.isEmpty()) {
-            log.warn("identify called with empty userId — ignored")
-            return@run
-        }
-        val before = store.get(KEY_USER_ID)
-        if (before != trimmed) {
-            // The appUserId sent on paywall fetches is how purchases join
-            // experiment results; a cached answer from the old identity
-            // would leave the new one unlinked.
-            store.put(KEY_PAYWALL_CACHE, null)
-        }
-        // The first identify after anonymous use carries the anonymous id so
-        // the server merges that customer (opens, purchases) into this one.
-        val anonymousId = synchronized(sessions) {
-            val anonymous = if (before == null) appUserId() else null
-            store.put(KEY_USER_ID, trimmed)
-            when {
-                anonymous != null -> sessions.loggedIn(anonymous, trimmed)
-                before != trimmed -> sessions.switchedUser(sessionUser(), now(), elapsed())
-            }
-            anonymous
-        }
-        val payload = Payloads.identify(trimmed, device, attributes)
-        anonymousId?.let { payload.put("anonymousAppUserId", it) }
-        // Events tracked before login, and anything still queued, must reach
-        // the server before this identify does: the merge moves what the
-        // anonymous user has at that moment, and anything later would land on
-        // a new anonymous user nothing merges. Session totals already name the
-        // new user, so they wait: they would create that user, and the server
-        // would have two to merge instead of one to rename.
-        flushEvents(withTotals = false)
-        sendBehindQueue(Payloads.IDENTIFY_PATH, payload)
-        reattributeSentTransactions(trimmed)
-        flushQueue()
+    /** [guest] is what the app says about the ID. Without it the SDK finds out what it can. */
+    fun identify(userId: String, guest: Guest? = null, attributes: Map<String, String>? = null) {
+        val id = userId.trim()
+        // Now, not when a busy SDK thread gets to it: Firebase only knows who is
+        // signed in at the moment, and two IDs in one go are one person.
+        val at = elapsed()
+        val known = guest ?: Guest.FOUND.takeIf { guestAccount(id) == true }
+        run { identifyNow(id, known, attributes, at) }
     }
 
     fun setAttributes(attributes: Map<String, String>) = run {
@@ -214,22 +195,15 @@ internal class HogClient(
     }
 
     fun reset() = run {
-        store.put(KEY_SENT_TXNS, null)
-        store.put(KEY_PAYWALL_CACHE, null)
-        // rh_install_id survives on purpose: it keys paywall experiment
-        // assignment to the DEVICE, not to a user. So does the device token
-        // from enrollment, which identifies the install. Queued requests and
-        // buffered events keep the appUserId they were created with.
-        synchronized(sessions) {
-            store.put(KEY_USER_ID, null)
-            store.put(KEY_ANON_ID, freshAnonId())
-            sessions.switchedUser(sessionUser(), now(), elapsed())
-        }
+        startOver()
         log.info("reset, new anonymous id issued")
     }
 
     /** Sends buffered events, then replays the offline queue. */
-    fun flush() = run {
+    fun flush() = run { flushNow() }
+
+    private fun flushNow() {
+        sendLogins()
         if (flushEvents()) flushQueue()
     }
 
@@ -383,6 +357,7 @@ internal class HogClient(
         val at = now()
         val tick = elapsed()
         runState { synchronized(sessions) { sessions.appeared(sessionUser(), at, tick) } }
+        run { lookAgainAtGuest() }
     }
 
     /** The app went to the background, which may be the last anyone hears of this process. */
@@ -526,8 +501,8 @@ internal class HogClient(
             return@run
         }
         val context = runCatching(openContext).getOrDefault(OpenContext())
-        val body = Payloads.open(appUserId(), device, context).toString()
-        if (deliver(Payloads.OPEN_PATH, body, attempts = 2)) store.put(KEY_LAST_OPEN_DAY, today)
+        val payload = withProof(Payloads.open(appUserId(), device, context))
+        if (deliver(Payloads.OPEN_PATH, payload.toString(), attempts = 2)) store.put(KEY_LAST_OPEN_DAY, today)
     }
 
     /**
@@ -653,6 +628,186 @@ internal class HogClient(
         return f.format(java.util.Date(ms))
     }
 
+    // ── logins (executor thread only) ───────────────────────────────────────
+
+    private fun identifyNow(id: String, said: Guest?, attributes: Map<String, String>?, at: Long) {
+        if (LoginRules.isNobody(id)) {
+            log.warn("identify: \"$id\" is no user ID, ignored. If somebody signed out, call reset()")
+            return
+        }
+        val guest = said ?: Guest.FOUND.takeIf { LoginRules.isMadeUp(id) }
+        val current = store.get(KEY_USER_ID)?.let {
+            // A version before 0.13.0 did not write down that it is a guest.
+            val isGuest = storedGuest()?.isGuest ?: true.takeIf { _ -> LoginRules.isMadeUp(it) }
+            LoginRules.Current(it, isGuest, earlierIds(), loggedInAt?.let { then -> at - then })
+        }
+        val person = LoginRules.person(id, guest?.isGuest, current)
+        when (person) {
+            LoginRules.Person.KNOWN -> {
+                // The app speaks about this ID now. A guest who made it an
+                // account is none any more.
+                if (id == current?.id) store.put(KEY_GUEST, guest?.wire)
+                send(Payloads.IDENTIFY_PATH, Payloads.identify(appUserId(), device, attributes))
+                reattributeSentTransactions()
+                return
+            }
+            LoginRules.Person.FIRST -> Unit
+            LoginRules.Person.GUEST -> log.info("identify: the guest signed in, both IDs are one user")
+            LoginRules.Person.SOON ->
+                log.info("identify: a second ID within ${LoginRules.MILLIS_FOR_SOON / 1000} seconds, taken for the same user")
+            LoginRules.Person.SIGNED_OUT -> {
+                log.info("identify: a guest after a user with an account, so somebody new")
+                startOver()
+            }
+            LoginRules.Person.ANOTHER -> {
+                log.warn(
+                    "identify: another user ID without reset(), so this device now counts as another user. If " +
+                        "somebody signed out, call reset() at that moment. If it is the same person, pass isGuest = " +
+                        "true with the ID they have before they sign in, or call identify only after that.",
+                )
+                startOver(keepsPurchases = true)
+            }
+        }
+        // The server merges the user it knows under the anonymous ID (opens,
+        // purchases) into the new one. It is also the proof that a previous
+        // user is ours.
+        val request = Payloads.identify(id, device, attributes).put("anonymousAppUserId", anonymousId())
+        if (person == LoginRules.Person.GUEST || person == LoginRules.Person.SOON) {
+            val previous = appUserId()
+            request.put("previousAppUserId", previous).put("previousReason", person.wire)
+            store.put(KEY_EARLIER_IDS, org.json.JSONArray((earlierIds() + previous).takeLast(MAX_REMEMBERED)).toString())
+        }
+        // Written down first, because the process can end at any moment, and a
+        // person whose login gets lost counts twice.
+        val login = Login(request, guest)
+        saveLogins(logins + login)
+        become(login)
+        loggedInAt = at
+        sendLogins()
+    }
+
+    /**
+     * Makes the one who logged in the current user. The ID comes last: as long
+     * as it is not there, the next launch sees that something is missing, and
+     * does all of this again.
+     */
+    private fun become(login: Login) {
+        // The appUserId sent on paywall fetches is how purchases join
+        // experiment results; a cached answer from the old identity would leave
+        // the new one unlinked.
+        store.put(KEY_PAYWALL_CACHE, null)
+        synchronized(sessions) {
+            sessions.loggedIn(appUserId(), login.userId)
+            // Nobody may be taken for a guest because of the one who was here
+            // until now.
+            store.put(KEY_GUEST, login.guest?.wire)
+            store.put(KEY_USER_ID, login.userId)
+        }
+    }
+
+    /** Sends the logins that were written down, or puts them in the request queue. */
+    private fun sendLogins() {
+        if (logins.isEmpty()) return
+        while (true) {
+            val login = logins.firstOrNull() ?: break
+            // Events tracked before login, and anything still queued, must
+            // reach the server before this identify does: the merge moves what
+            // the anonymous user has at that moment. Session totals already
+            // name the new user, so they wait: they would create that user, and
+            // the server would have two to merge instead of one to rename.
+            flushEvents(withTotals = false)
+            if (!sendBehindQueue(Payloads.IDENTIFY_PATH, login.request)) return
+            renameEvents(login)
+            saveLogins(logins.drop(1))
+        }
+        reattributeSentTransactions()
+    }
+
+    /**
+     * Events that a full queue did not take are still in the buffer. They come
+     * after the login now, when the user they name is gone.
+     */
+    private fun renameEvents(login: Login) {
+        val old = setOfNotNull(login.request.opt("anonymousAppUserId"), login.request.opt("previousAppUserId"))
+        val buffer = eventBuffer()
+        val renamed = buffer.filter { it.opt("appUserId") in old }
+        if (renamed.isEmpty()) return
+        renamed.forEach { it.put("appUserId", login.userId) }
+        saveEventBuffer(buffer)
+    }
+
+    /** Reads what an earlier launch wrote down, and brings to an end what it did not get to. */
+    private fun recallLogins() {
+        logins = storedLogins()
+        val user = store.get(KEY_USER_ID)
+        // Up to 0.12.0 everybody without an ID could become the user "null".
+        if (user != null && LoginRules.isNobody(user)) {
+            log.info("\"$user\" is no user ID, so this device starts over")
+            startOver(keepsPurchases = true)
+        }
+        val last = logins.lastOrNull() ?: return
+        if (last.userId != user && last.request.opt("anonymousAppUserId") == anonymousId()) become(last)
+    }
+
+    private fun storedLogins(): List<Login> = try {
+        val arr = org.json.JSONArray(store.get(KEY_LOGINS) ?: "[]")
+        (0 until arr.length()).mapNotNull { i -> arr.optJSONObject(i)?.let(Login::of) }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
+    private fun saveLogins(left: List<Login>) {
+        logins = left.takeLast(MAX_REMEMBERED)
+        store.put(KEY_LOGINS, if (logins.isEmpty()) null else org.json.JSONArray(logins.map { it.toJson() }).toString())
+    }
+
+    /**
+     * Whoever comes next is not the one who was here. The process can end
+     * between any two of these, and nothing of the old user may be left once
+     * their ID is gone, so that one goes last.
+     */
+    private fun startOver(keepsPurchases: Boolean = false) {
+        if (!keepsPurchases) store.put(KEY_SENT_TXNS, null)
+        store.put(KEY_PAYWALL_CACHE, null)
+        store.put(KEY_GUEST, null)
+        store.put(KEY_EARLIER_IDS, null)
+        loggedInAt = null
+        // rh_install_id survives on purpose: it keys paywall experiment
+        // assignment to the DEVICE, not to a user. So does the device token
+        // from enrollment, which identifies the install. Queued requests and
+        // buffered events keep the appUserId they were created with.
+        synchronized(sessions) {
+            // With the old one the server would take the next user for the same person.
+            store.put(KEY_ANON_ID, freshAnonId())
+            store.put(KEY_USER_ID, null)
+            sessions.switchedUser(sessionUser(), now(), elapsed())
+        }
+    }
+
+    /**
+     * Someone can turn a guest account of Firebase into a real one and keep the
+     * ID, and the app has no reason to tell. The next person must not be taken
+     * for them then.
+     */
+    private fun lookAgainAtGuest() {
+        if (storedGuest() != Guest.FOUND) return
+        val id = store.get(KEY_USER_ID) ?: return
+        if (guestAccount(id) != false) return
+        store.put(KEY_GUEST, null)
+        log.debug("the guest has an account now")
+    }
+
+    /** Whether the current user is a guest. Null when nobody said it. */
+    private fun storedGuest(): Guest? = Guest.of(store.get(KEY_GUEST))
+
+    /** The IDs that the current user had on this device before. The app may go on reporting them. */
+    private fun earlierIds(): List<String> = try {
+        val arr = org.json.JSONArray(store.get(KEY_EARLIER_IDS) ?: "[]")
+        (0 until arr.length()).map { arr.getString(it) }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+
     // ── internals (executor thread only) ────────────────────────────────────
 
     private fun sendFeedbackNow(
@@ -686,10 +841,9 @@ internal class HogClient(
         if (EventRules.bytes(metaJson) > EventRules.MAX_FEEDBACK_JSON_BYTES) {
             return reject("metadata is too large (max ${EventRules.MAX_FEEDBACK_JSON_BYTES} bytes)")
         }
-        val json = JSONObject()
+        val json = withProof(JSONObject().put("appUserId", appUserId()))
             .put("bundleId", device.bundleId)
             .put("platform", device.platform)
-            .put("appUserId", appUserId())
             .put("kind", kind.wire)
             .put("message", text)
         rating?.let { json.put("rating", it) }
@@ -746,22 +900,27 @@ internal class HogClient(
      *
      * A batch leaves the buffer only after it was delivered or queued. This
      * runs when the app goes to the background, and the process can end at any
-     * moment then. The ids make a second copy harmless.
+     * moment then. The ids make a second copy harmless. So do the events of
+     * somebody whose login is still to be sent.
      *
      * Returns false when a login still waits in the queue, which has just been
      * tried then.
      */
     private fun flushEvents(withTotals: Boolean = true): Boolean {
+        lookAgainAtGuest()
         val loggedIn = sendQueuedLogin()
-        var hasTotals = withTotals && loggedIn
+        val loggingIn = logins.map { it.userId }
+        var hasTotals = withTotals && loggedIn && loggingIn.isEmpty()
         while (true) {
             dropSwitchedOff()
             val since = refusals.handled
             val buffer = eventBuffer()
-            val batch = buffer.take(EventRules.MAX_BATCH)
+            val batch = buffer.filter { it.opt("appUserId") !in loggingIn }.take(EventRules.MAX_BATCH)
             var totals = if (hasTotals) pendingTotals(since) else emptyList()
             if (batch.isEmpty() && totals.isEmpty()) return loggedIn
-            val delivered = deliver(Payloads.EVENTS_PATH, if (batch.isEmpty()) 1 else MAX_ATTEMPTS) {
+            // The network is gone when a login is still in the queue, and
+            // nothing may get there before it.
+            val delivered = loggedIn && deliver(Payloads.EVENTS_PATH, if (batch.isEmpty()) 1 else MAX_ATTEMPTS) {
                 val left = batch.filter { maySend(it, since) }
                 if (hasTotals) totals = pendingTotals(since)
                 if (left.isEmpty() && totals.isEmpty()) null else Payloads.events(device, left, totals).toString()
@@ -775,7 +934,7 @@ internal class HogClient(
                 }
             }
             hasTotals = false
-            if (!saveEventBuffer(buffer.drop(batch.size))) {
+            if (!saveEventBuffer(buffer - batch.toSet())) {
                 // Still in the buffer, the batch would be sent over and over.
                 log.error("could not rewrite the event buffer in storage; the rest waits for later")
                 return loggedIn
@@ -793,11 +952,12 @@ internal class HogClient(
      * left.
      */
     private fun sendQueuedLogin(): Boolean {
-        fun isWaiting() = queue.load().any { it.path == Payloads.IDENTIFY_PATH }
-        if (!isWaiting()) return true
+        if (!loginIsQueued()) return true
         flushQueue()
-        return !isWaiting()
+        return !loginIsQueued()
     }
+
+    private fun loginIsQueued(): Boolean = queue.load().any { it.isLogin }
 
     private fun scheduleEventFlush() {
         if (eventFlushScheduled || eventFlushDelayMs < 0) return
@@ -816,11 +976,18 @@ internal class HogClient(
     }
 
     /** The id events are reported under: the identified user, else the anon id. */
-    fun appUserId(): String = synchronized(sessions) {
-        store.get(KEY_USER_ID)
-            ?: store.get(KEY_ANON_ID)
-            ?: freshAnonId().also { store.put(KEY_ANON_ID, it) }
+    fun appUserId(): String = synchronized(sessions) { store.get(KEY_USER_ID) ?: anonymousId() }
+
+    private fun anonymousId(): String = synchronized(sessions) {
+        store.get(KEY_ANON_ID) ?: freshAnonId().also { store.put(KEY_ANON_ID, it) }
     }
+
+    /**
+     * For a request that does not wait for a login. The server keeps the
+     * anonymous ID with a user it creates, as on identify.
+     */
+    private fun withProof(payload: JSONObject): JSONObject =
+        if (store.get(KEY_USER_ID) == null) payload else payload.put("anonymousAppUserId", anonymousId())
 
     private fun attributeNow(originalTransactionId: String, productId: String?) {
         if (originalTransactionId.isEmpty()) {
@@ -941,33 +1108,39 @@ internal class HogClient(
         null
     }
 
-    private fun reattributeSentTransactions(userId: String) {
+    private fun reattributeSentTransactions() {
+        val user = appUserId()
         val sent = sentTransactions()
         for (txn in sent.keys().asSequence().toList()) {
-            if (sent.optString(txn) != userId) attributeNow(txn, null)
-        }
-    }
-
-    private fun send(path: String, payload: JSONObject) {
-        val body = payload.toString()
-        if (deliver(path, body, MAX_ATTEMPTS)) {
-            flushQueue()
-        } else {
-            enqueue(path, body)
+            if (sent.optString(txn) != user) attributeNow(txn, null)
         }
     }
 
     /**
-     * Like [send], but never ahead of the queue: with a backlog that will not
-     * drain right now, the request joins the end of it.
+     * Never ahead of a login: the server would hear of the new user from this
+     * request, and only then that it is the one it knows.
      */
-    private fun sendBehindQueue(path: String, payload: JSONObject) {
+    private fun send(path: String, payload: JSONObject) {
+        sendLogins()
+        val body = payload.toString()
+        if (logins.isEmpty() && sendQueuedLogin()) deliverOrQueue(path, body) else enqueue(path, body)
+    }
+
+    /**
+     * Like [send], but never ahead of the queue: with a backlog that will not
+     * drain right now, the request joins the end of it. Returns false when
+     * neither the server nor the queue took it.
+     */
+    private fun sendBehindQueue(path: String, payload: JSONObject): Boolean {
         flushQueue()
-        if (queue.load().isNotEmpty()) {
-            enqueue(path, payload.toString())
-            return
-        }
-        send(path, payload)
+        val body = payload.toString()
+        return if (queue.load().isEmpty()) deliverOrQueue(path, body) else enqueue(path, body)
+    }
+
+    private fun deliverOrQueue(path: String, body: String): Boolean {
+        if (!deliver(path, body, MAX_ATTEMPTS)) return enqueue(path, body)
+        flushQueue()
+        return true
     }
 
     /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
@@ -1005,11 +1178,14 @@ internal class HogClient(
      * its transaction was last reported for: identify re-sends each one for
      * the new user straight away, and the server keeps whichever link lands
      * last, so an older one replayed after that would hand the purchase back
-     * to a user the server has merged away. An event batch goes out without
-     * what was switched off meanwhile, and not at all when that was all.
+     * to a user the server has merged away. Not while a login waits behind it:
+     * the server would hear of the new user from this request, and only then
+     * that it is the one it knows. An event batch goes out without what was
+     * switched off meanwhile, and not at all when that was all.
      */
     private fun currentBody(item: PendingRequest, since: Int): String? {
         if (item.path != Payloads.ATTRIBUTE_PATH) return item.keepEvents { maySend(it, since) }?.body
+        if (loginIsQueued()) return item.body
         return try {
             val payload = JSONObject(item.body)
             val owner = sentTransactions().optString(payload.optString("originalTransactionId"))
@@ -1240,6 +1416,12 @@ internal class HogClient(
     private companion object {
         const val KEY_USER_ID = "rh_user_id"
         const val KEY_ANON_ID = "rh_anon_id"
+        const val KEY_GUEST = "rh_guest"
+        const val KEY_EARLIER_IDS = "rh_earlier_ids"
+        const val KEY_LOGINS = "rh_logins"
+
+        /** Earlier IDs and logins that are kept at most. */
+        const val MAX_REMEMBERED = 20
         const val KEY_SENT_TXNS = "rh_sent_txns"
         const val KEY_INSTALL_ID = "rh_install_id"
         const val KEY_PAYWALL_CACHE = "rh_paywall_cache"

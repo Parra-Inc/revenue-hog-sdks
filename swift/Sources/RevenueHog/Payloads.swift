@@ -1,9 +1,16 @@
 import Foundation
 
+/// A request body about one user.
+protocol UserPayload: Encodable, Sendable {
+    var appUserId: String { get set }
+}
+
 /// Body for `POST /api/sdk/v1/identify`. `anonymousAppUserId` is the
 /// pre-login `$anon_` id, sent on the first identify so the server folds that
-/// customer (and its opens) into the real user id.
-struct IdentifyPayload: Codable, Equatable {
+/// customer (and its opens) into the real user id. `previousAppUserId` is the
+/// ID that the same person had before, and the server folds that one in too;
+/// `previousReason` says how the SDK knows (`LoginRules.Person`).
+struct IdentifyPayload: Codable, Equatable, UserPayload {
     var appUserId: String
     var bundleId: String
     var platform: String
@@ -12,6 +19,8 @@ struct IdentifyPayload: Codable, Equatable {
     var locale: String?
     var attributes: [String: String]?
     var anonymousAppUserId: String? = nil
+    var previousAppUserId: String? = nil
+    var previousReason: String? = nil
 }
 
 /// Body for `POST /api/sdk/v1/open`, the once-a-day open ping that makes
@@ -44,6 +53,9 @@ struct OpenPayload: Codable, Equatable {
     var deviceClass: String? = nil
     /// `app_store` | `testflight` | `xcode`, from the StoreKit environment.
     var installSource: String? = nil
+    /// The pre-login id, once there is a user id. The server keeps it with a
+    /// user this ping creates, as it does on identify.
+    var anonymousAppUserId: String? = nil
 }
 
 /// Response from `GET /api/sdk/v1/churn-survey`. Everything is optional so a
@@ -84,7 +96,7 @@ struct ChurnSurveyResponsePayload: Decodable {
 /// Body for `POST /api/sdk/v1/churn-survey/response`. Exactly one of
 /// `optionKey`, `otherText` or `skipped`. `shownOrder` is the order the
 /// options were really rendered in, "other" last.
-struct ChurnAnswerPayload: Codable, Equatable {
+struct ChurnAnswerPayload: Codable, Equatable, UserPayload {
     var bundleId: String
     var platform: String
     var appUserId: String
@@ -105,7 +117,7 @@ struct ChurnAnswerPayload: Codable, Equatable {
 /// Body for `POST /api/sdk/v1/attribute`. `jws` is the StoreKit 2 signed
 /// transaction (`VerificationResult.jwsRepresentation`); the server
 /// verifies it independently of device auth.
-struct AttributePayload: Codable, Equatable {
+struct AttributePayload: Codable, Equatable, UserPayload {
     var appUserId: String
     var bundleId: String
     var originalTransactionId: String
@@ -183,6 +195,13 @@ struct PendingRequest: Codable, Equatable {
 
     /// Event batches are what a full queue gives up first (see `DiskQueue.append`).
     var isEventBatch: Bool { path == HogClient.eventsPath }
+
+    /// A login makes one user of two. The current user reported again, or their
+    /// attributes, are none.
+    var isLogin: Bool {
+        path == HogClient.identifyPath
+            && (try? JSONDecoder().decode(IdentifyPayload.self, from: body))?.anonymousAppUserId != nil
+    }
 }
 
 enum Payloads {

@@ -143,6 +143,13 @@ RCT_EXPORT_SYNCHRONOUS_TYPED_METHOD(NSNumber *, isBrowser)
   return @([RevenueHogAutomaticEvents isBrowser]);
 }
 
+RCT_EXPORT_METHOD(isGuestAccount:(NSString *)userId
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+{
+  resolve([RevenueHogContextImpl isGuestAccount:userId]);
+}
+
 // JavaScript is reloaded, or React Native goes away.
 - (void)invalidate
 {

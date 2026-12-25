@@ -231,7 +231,7 @@ describe('daily open ping', () => {
     await client.sendDailyOpen();
     const anon = transport.requests[0].body.appUserId;
     await client.identify('user_1');
-    await client.identify('user_2');
+    await client.identify('user_1');
     const ids = transport.requests.filter((r) => r.url.endsWith('/identify'));
     expect(ids[0].body.anonymousAppUserId).toBe(anon);
     expect(ids[1].body.anonymousAppUserId).toBeUndefined();

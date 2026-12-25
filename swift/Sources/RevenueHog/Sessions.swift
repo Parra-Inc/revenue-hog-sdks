@@ -387,6 +387,7 @@ extension HogClient {
     /// The app came to the foreground, or was found there.
     func cameToForeground(at: Date) {
         isOnScreen = true
+        lookAgainAtGuest()
         guard gate.allows(AutomaticEvent.session) else { return }
         let user = appUserId
         updateSessions { $0.came(at: at, user: user) }
@@ -394,6 +395,7 @@ extension HogClient {
 
     func wentToBackground(at: Date) {
         isOnScreen = false
+        lookAgainAtGuest()
         updateSessions { $0.left(at: at) }
     }
 
@@ -452,14 +454,14 @@ extension HogClient {
     }
 
     /// The user ID is about to change, or has just changed.
-    func moveSessions(from old: String, to new: String, isSamePerson: Bool) {
+    nonisolated func moveSessions(from old: String, to new: String, isSamePerson: Bool) {
         guard old != new else { return }
         let at = now()
         updateSessions { isSamePerson ? $0.rename(old, to: new) : $0.changeUser(to: new, at: at) }
     }
 
     @discardableResult
-    func updateSessions<Result>(_ change: (inout SessionLedger) -> Result) -> Result {
+    nonisolated func updateSessions<Result>(_ change: (inout SessionLedger) -> Result) -> Result {
         storage.inOneStep {
             let before = storage.sessionRecords
             let process = sessionProcess.value

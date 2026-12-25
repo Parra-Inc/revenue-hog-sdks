@@ -13,6 +13,19 @@
 }
 -dontwarn com.android.billingclient.api.**
 
+# It asks Firebase Authentication by name as well, whether an ID is the one of
+# an anonymous account.
+-keepnames class com.google.firebase.auth.FirebaseAuth
+-keepclassmembers class com.google.firebase.auth.FirebaseAuth {
+    public static com.google.firebase.auth.FirebaseAuth getInstance();
+    public com.google.firebase.auth.FirebaseUser getCurrentUser();
+}
+-keepnames class com.google.firebase.auth.FirebaseUser
+-keepclassmembers class com.google.firebase.auth.FirebaseUser {
+    public java.lang.String getUid();
+    public boolean isAnonymous();
+}
+
 # Play Integrity is the SDK's one dependency, and a host app may exclude it.
 # The SDK then never loads the class that uses it, but R8 still sees the
 # references and would fail the build on the missing classes.

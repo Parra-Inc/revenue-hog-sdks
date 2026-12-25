@@ -320,6 +320,24 @@ class AutomaticEventsTest {
     }
 
     @Test
+    fun `a guest who signs in keeps the record`() {
+        val transport = FakeTransport()
+        val client = client(transport)
+        client.identify("guest_1", Guest.YES)
+        client.enteredForeground()
+        clock += 60_000
+        client.enteredBackground()
+        clock += 1_000
+        client.enteredForeground()
+        client.identify("user_42")
+        clock += 2_000
+        client.enteredBackground()
+        val sent = transport.sessions()
+        assertEquals(listOf("guest_1" to 60, "user_42" to 62), sent.map { it.getString("appUserId") to it.getInt("seconds") })
+        assertEquals(1, sent.map { it.getString("key") }.toSet().size)
+    }
+
+    @Test
     fun `at a login the events go before the identify and the totals after it`() {
         val transport = FakeTransport()
         val client = client(transport)
@@ -335,7 +353,7 @@ class AutomaticEventsTest {
 
     @Test
     fun `a login that waited offline goes out before what came after it`() {
-        val transport = FakeTransport(net, net, net, net)
+        val transport = FakeTransport(net, net, net)
         val client = client(transport)
         client.enteredForeground()
         client.identify("user_42")
@@ -355,8 +373,11 @@ class AutomaticEventsTest {
         client.identify("user_42")
         client.track("tap")
         client.enteredBackground()
-        assertTrue(transport.events().isNotEmpty())
-        assertTrue(transport.sessions().isEmpty())
+        // The events join the queue behind it, without the totals.
+        assertTrue(transport.batches().isEmpty())
+        val queued = RequestQueue(store).load()
+        assertEquals(listOf(Payloads.IDENTIFY_PATH, Payloads.EVENTS_PATH), queued.map { it.path })
+        assertFalse(JSONObject(queued.last().body).has("sessions"))
         assertEquals(1, Sessions(store, { clock }).pending().size)
     }
 
@@ -366,12 +387,12 @@ class AutomaticEventsTest {
         client.identify("a")
         client.enteredForeground()
         client.identify("a")
-        clock += 4_000
+        clock += 14_000
         client.identify("b")
         clock += 2_000
         client.enteredBackground()
         val totals = Sessions(store, { clock }).pending()
-        assertEquals(listOf("a 1/1/4", "b 1/1/2"), totals.map { "${it.appUserId} ${it.numbers}" })
+        assertEquals(listOf("a 1/1/14", "b 1/1/2"), totals.map { "${it.appUserId} ${it.numbers}" })
         assertEquals(2, totals.map { it.key }.toSet().size)
     }
 

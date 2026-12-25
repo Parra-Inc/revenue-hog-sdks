@@ -207,8 +207,8 @@ extension AutomaticCapture: AutomaticCapturing {}
 /// over. What happens to the app has to reach the client in the order it
 /// happened, and a `Task` for each does not promise that.
 ///
-/// Nothing in here may wait for the network, because everything behind it
-/// waits too.
+/// Nothing in here may wait for the network or for the main thread, because
+/// everything behind it waits too.
 final class Mailbox: Sendable {
     private let work: AsyncStream<@Sendable () async -> Void>.Continuation
 
@@ -245,7 +245,12 @@ extension HogClient {
     /// what may not be sent any more, starts to watch the system, and counts
     /// the session if the app is already on screen. `previous` is the client
     /// this one replaces, which has to let go of the system first.
-    func startAutomaticEvents(replacing previous: HogClient? = nil) async {
+    ///
+    /// Only the main thread knows whether the app is on screen, and the app may
+    /// keep it busy for a while. That is what the result waits for, and nothing
+    /// in the mailbox may.
+    @discardableResult
+    func startAutomaticEvents(replacing previous: HogClient? = nil) async -> Task<Void, Never> {
         if let previous {
             await previous.mailbox.settle()
             // This client starts the capture again in a moment. Stopping it in
@@ -257,7 +262,11 @@ extension HogClient {
         }
         prepareAutomaticEvents()
         watchTheSystem()
-        if await isForeground() { cameToForeground(at: now()) }
+        return Task {
+            let isInFront = await isForeground()
+            // What the system has said meanwhile is newer.
+            if isInFront, isOnScreen == nil { cameToForeground(at: now()) }
+        }
     }
 
     /// Runs before this launch records or sends anything, whichever of the two
@@ -307,7 +316,7 @@ extension HogClient {
         dropWhatIsNotAllowed()
         watchTheSystem()
         // Sessions that were just switched on count from now.
-        if isOnScreen { cameToForeground(at: now()) }
+        if isOnScreen == true { cameToForeground(at: now()) }
     }
 
     /// Watches what is allowed and nothing else.

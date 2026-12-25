@@ -15,6 +15,29 @@ final class MemoryStore: KeyValueStore, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         values[key] = value
     }
+
+    /// What the next launch finds when the app ends now.
+    func copy() -> MemoryStore {
+        lock.lock(); defer { lock.unlock() }
+        let copy = MemoryStore()
+        copy.values = values
+        return copy
+    }
+}
+
+/// Remembers what the store held after each write.
+final class WatchedStore: KeyValueStore, @unchecked Sendable {
+    private let store: MemoryStore
+    var moments: [MemoryStore] = []
+
+    init(_ store: MemoryStore) { self.store = store }
+
+    func get(_ key: String) -> String? { store.get(key) }
+
+    func set(_ value: String?, forKey key: String) {
+        store.set(value, forKey: key)
+        moments.append(store.copy())
+    }
 }
 
 /// Storage that has stopped taking anything in: every write is lost, and reads
@@ -359,7 +382,9 @@ enum TestSupport {
         isForeground: @escaping @Sendable () async -> Bool = { true },
         capture: AutomaticCapturing = FakeCapture(),
         recordsAutomaticEvents: Bool = false,
-        sessionProcess: SessionProcess = SessionProcess()
+        sessionProcess: SessionProcess = SessionProcess(),
+        guestAccount: @escaping @Sendable (String) -> Bool? = { _ in nil },
+        log: Logger? = nil
     ) -> HogClient {
         HogClient(
             options: options,
@@ -381,9 +406,11 @@ enum TestSupport {
             storeEnvironmentSource: storeEnvironmentSource,
             openContext: openContext,
             isForeground: isForeground,
+            guestAccount: guestAccount,
             capture: capture,
             recordsAutomaticEvents: recordsAutomaticEvents,
-            sessionProcess: sessionProcess
+            sessionProcess: sessionProcess,
+            log: log
         )
     }
 }

@@ -371,7 +371,7 @@ final class SessionsTests: XCTestCase {
         await client.flushAll()
         XCTAssertEqual(batches(transport).count, 0)
 
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.noteForTotals(.widgets(2), at: clock.value)
         await client.screenAppeared("Home", id: nil, isAutomatic: false, at: clock.value)
         clock.value += 10
@@ -399,7 +399,7 @@ final class SessionsTests: XCTestCase {
             ),
             isForeground: { false }, capture: capture, recordsAutomaticEvents: true, sessionProcess: process
         )
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         XCTAssertEqual(capture.names, ["rh_widgets", "rh_launch_time", "rh_screens"])
         capture.notes(.screen("Home", id: "1"), at: clock.value)
         // The launch is told before anybody counted the session it belongs to.
@@ -431,7 +431,7 @@ final class SessionsTests: XCTestCase {
         let client = makeClient(MockTransport(), options: Options(
             logLevel: .silent, automaticEvents: [.sessions, .launchTime]
         ))
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         let start = clock.value
         await client.cameToForeground(at: start)
         clock.value = start + 1
@@ -451,7 +451,7 @@ final class SessionsTests: XCTestCase {
         let client = makeClient(MockTransport(), options: Options(
             logLevel: .silent, automaticEvents: [.sessions, .widgets, .launchTime, .screens]
         ))
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         func fill() async {
             await client.noteForTotals(.widgets(2), at: clock.value)
             await client.noteForTotals(.launch(milliseconds: 840), at: clock.value)
@@ -478,13 +478,13 @@ final class SessionsTests: XCTestCase {
     func testPartsThatAnUpdateLeavesOutAreForgotten() async {
         let every = Options(logLevel: .silent, automaticEvents: [.sessions, .widgets, .launchTime, .screens])
         let first = makeClient(MockTransport(), options: every)
-        await first.startAutomaticEvents()
+        await first.startAutomaticEvents().value
         await first.noteForTotals(.widgets(2), at: clock.value)
         await first.screenAppeared("Home", id: nil, isAutomatic: false, at: clock.value)
 
         process = SessionProcess()
         let second = makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.sessions]))
-        await second.startAutomaticEvents()
+        await second.startAutomaticEvents().value
         XCTAssertEqual(kept.map(\.sessions), [2])
         XCTAssertEqual(kept.map(\.widgets), [nil])
         XCTAssertEqual(kept.map(\.screens), [nil])
@@ -502,7 +502,7 @@ final class SessionsTests: XCTestCase {
 
     func testASessionIsOnDiskFromItsFirstMoment() async {
         let client = makeClient(MockTransport())
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         XCTAssertEqual(kept.map(\.sessions), [1])
         XCTAssertEqual(kept.map(\.cold), [1])
         XCTAssertEqual(kept.first?.day, "2026-12-24")
@@ -510,9 +510,44 @@ final class SessionsTests: XCTestCase {
         XCTAssertEqual(kept.first?.appUserId, user)
     }
 
+    /// Only the main thread knows whether the app is on screen, and at launch
+    /// the app may keep it busy.
+    func testNothingInTheMailboxWaitsForTheMainThread() async {
+        let gate = Gate(), clock = clock
+        let client = TestSupport.makeClient(
+            transport: MockTransport(), store: store, queueDirectory: directory, now: { clock.value },
+            isForeground: { await gate.wait(); return true }, recordsAutomaticEvents: true, sessionProcess: process
+        )
+        let started = await firstResult(within: 5) { () -> Task<Void, Never>? in
+            let look = await client.startAutomaticEvents()
+            await client.mailbox.post { await client.track("tap", properties: nil) }
+            await client.mailbox.settle()
+            return look
+        }
+        XCTAssertNotNil(started ?? nil)
+        XCTAssertTrue(kept.isEmpty)
+        gate.open()
+        await started??.value
+        XCTAssertEqual(kept.map(\.sessions), [1])
+    }
+
+    /// The answer can be older than what the system has said since.
+    func testAnAnswerThatComesAfterTheAppWasLeftStartsNoSession() async {
+        let gate = Gate(), clock = clock
+        let client = TestSupport.makeClient(
+            transport: MockTransport(), store: store, queueDirectory: directory, now: { clock.value },
+            isForeground: { await gate.wait(); return true }, recordsAutomaticEvents: true, sessionProcess: process
+        )
+        let look = await client.startAutomaticEvents()
+        await client.wentToBackground(at: clock.value)
+        gate.open()
+        await look.value
+        XCTAssertTrue(kept.isEmpty)
+    }
+
     func testALaunchInTheBackgroundIsNoSession() async {
         let client = makeClient(MockTransport(), isForeground: false)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         XCTAssertTrue(kept.isEmpty)
         // The first time somebody looks at it is still the start of the process.
         await client.cameToForeground(at: clock.value)
@@ -524,7 +559,7 @@ final class SessionsTests: XCTestCase {
         let transport = MockTransport()
         let client = makeClient(transport)
         await client.identify(userId: "user_42")
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         clock.value += 812.9
         await client.wentToBackground(at: clock.value)
         await client.flushAll()
@@ -547,7 +582,7 @@ final class SessionsTests: XCTestCase {
     func testTotalsTheServerHasAreNotSentAgain() async {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         clock.value += 5
         await client.wentToBackground(at: clock.value)
         await client.flushAll()
@@ -560,7 +595,7 @@ final class SessionsTests: XCTestCase {
         // Refused for good is an answer too, so the third one is the last.
         let transport = MockTransport(script: [net, net, net, .status(503), net, net, .status(400)])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         clock.value += 5
         await client.wentToBackground(at: clock.value)
         for _ in 0..<4 { await client.flushAll() }
@@ -573,7 +608,7 @@ final class SessionsTests: XCTestCase {
     func testTotalsGoAlongWithTheNextBatch() async {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         clock.value += 3
         // On their own they wait for the app to be left.
         await client.flushEvents()
@@ -592,7 +627,7 @@ final class SessionsTests: XCTestCase {
         let net = MockTransport.Response.networkError
         let transport = MockTransport(script: [net, net, net, net, net, net])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         clock.value += 10
         await client.flushEvents(.alsoAlone)
         XCTAssertTrue(DiskQueue(directory: directory).load().isEmpty)
@@ -613,14 +648,14 @@ final class SessionsTests: XCTestCase {
     /// Killed in the middle of it: the next launch still reports the session.
     func testTheNextLaunchSendsWhatIsLeft() async {
         let first = makeClient(MockTransport())
-        await first.startAutomaticEvents()
+        await first.startAutomaticEvents().value
         let key = kept.first?.key
 
         process = SessionProcess()
         clock.value += 60
         let transport = MockTransport()
         let second = makeClient(transport)
-        await second.startAutomaticEvents()
+        await second.startAutomaticEvents().value
         await second.start()
         let totals = sessions(batches(transport).first)
         XCTAssertEqual(totals.map { $0["key"] as? String }, [key])
@@ -631,7 +666,7 @@ final class SessionsTests: XCTestCase {
     func testALaunchWithNothingLeftSendsNoTotals() async {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.start()
         XCTAssertTrue(batches(transport).isEmpty)
         XCTAssertEqual(kept.map(\.sessions), [1])
@@ -640,7 +675,7 @@ final class SessionsTests: XCTestCase {
     func testLoggingInKeepsTheKeyAndLoggingOutDoesNot() async {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         let key = kept[0].key
         await client.identify(userId: "user_1")
         XCTAssertEqual(kept.map(\.key), [key])
@@ -667,7 +702,7 @@ final class SessionsTests: XCTestCase {
     func testALoginSendsTheTotalsAfterTheIdentify() async {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         let key = kept[0].key
         await client.track("tap", properties: nil)
         await client.identify(userId: "user_42")
@@ -689,13 +724,28 @@ final class SessionsTests: XCTestCase {
         XCTAssertEqual(transport.recorded.map(\.url.path).suffix(2), [HogClient.eventsPath, "/api/sdk/v1/identify"])
     }
 
+    func testAGuestWhoSignsInKeepsTheRecord() async {
+        let transport = MockTransport()
+        let client = makeClient(transport)
+        await client.startAutomaticEvents().value
+        await client.identify(userId: "guest_1", guest: .yes)
+        let before = sessions(transport.recorded.last?.json).first
+        XCTAssertEqual(before?["appUserId"] as? String, "guest_1")
+        clock.value += 60
+        await client.identify(userId: "user_42")
+        let after = sessions(transport.recorded.last?.json)
+        XCTAssertEqual(after.map { $0["appUserId"] as? String }, ["user_42"])
+        XCTAssertEqual(after.map { $0["key"] as? String }, [before?["key"] as? String])
+        XCTAssertEqual(after.map { $0["seconds"] as? Int }, [60])
+    }
+
     /// Without a network the identify is queued, and the totals wait for the
     /// next flush.
     func testTotalsWaitWhenALoginIsQueued() async {
         let net = MockTransport.Response.networkError
-        let transport = MockTransport(script: [net, net, net, net])
+        let transport = MockTransport(script: [net, net, net])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.identify(userId: "user_42")
         XCTAssertEqual(Set(transport.recorded.map(\.url.path)), ["/api/sdk/v1/identify"])
         XCTAssertEqual(kept.map(\.isAccepted), [false])
@@ -708,9 +758,9 @@ final class SessionsTests: XCTestCase {
     /// of the new one.
     func testALoginThatWaitedGoesOutBeforeWhatCameAfterIt() async {
         let net = MockTransport.Response.networkError
-        let transport = MockTransport(script: [net, net, net, net])
+        let transport = MockTransport(script: [net, net, net])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.identify(userId: "user_42")
         await client.track("tap", properties: nil)
         let before = transport.recorded.count
@@ -724,34 +774,44 @@ final class SessionsTests: XCTestCase {
     func testTotalsStayAsLongAsALoginWaits() async {
         let transport = MockTransport(script: Array(repeating: .networkError, count: 40))
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.identify(userId: "user_42")
         await client.track("tap", properties: nil)
         let before = transport.recorded.count
         await client.flushAll()
         // The login is tried once per flush.
         XCTAssertEqual(transport.recorded.dropFirst(before).filter { $0.url.path == HogClient.identifyPath }.count, 1)
-        XCTAssertFalse(batches(transport).isEmpty)
-        XCTAssertTrue(batches(transport).allSatisfy { sessions($0).isEmpty })
+        // The events join the queue behind it, without the totals.
+        XCTAssertEqual(batches(transport).count, 0)
+        let queued = DiskQueue(directory: directory).load()
+        XCTAssertEqual(queued.map(\.path), [HogClient.identifyPath, HogClient.eventsPath])
+        let batch = queued.last.flatMap { try? JSONSerialization.jsonObject(with: $0.body) } as? [String: Any]
+        XCTAssertEqual((batch?["events"] as? [Any])?.count, 1)
+        XCTAssertEqual(sessions(batch).count, 0)
         XCTAssertEqual(kept.map(\.isAccepted), [false])
     }
 
     func testSwitchingTheUserDirectlyStartsANewRecord() async {
-        let client = makeClient(MockTransport())
+        let transport = MockTransport()
+        let client = makeClient(transport)
         await client.identify(userId: "user_1")
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
+        clock.value += 11
         await client.identify(userId: "user_2")
-        XCTAssertEqual(kept.map(\.appUserId), ["user_1", "user_2"])
-        XCTAssertEqual(kept.map(\.sessions), [1, 1])
+        let sent = sessions(batches(transport).last)
+        XCTAssertEqual(sent.map { $0["appUserId"] as? String }, ["user_1", "user_2"])
+        XCTAssertEqual(sent.map { $0["sessions"] as? Int }, [1, 1])
+        // The first one is finished, and the server has it.
+        XCTAssertEqual(kept.map(\.appUserId), ["user_2"])
     }
 
     /// An app may call `configure()` again in the middle of a session.
     func testAnotherClientInTheSameProcessGoesOnCounting() async {
         let first = makeClient(MockTransport())
-        await first.startAutomaticEvents()
+        await first.startAutomaticEvents().value
         clock.value += 20
         let second = makeClient(MockTransport())
-        await second.startAutomaticEvents(replacing: first)
+        await second.startAutomaticEvents(replacing: first).value
         clock.value += 5
         await second.wentToBackground(at: clock.value)
         XCTAssertEqual(kept.map(\.sessions), [1])
@@ -761,7 +821,7 @@ final class SessionsTests: XCTestCase {
     func testTheServerSwitchesTotalsOff() async {
         let transport = MockTransport(script: [.json(200, #"{"ok":true,"automaticOff":["rh_session"]}"#)])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.track("tap", properties: nil)
         await client.flushEvents()
         XCTAssertTrue(kept.isEmpty)
@@ -776,7 +836,7 @@ final class SessionsTests: XCTestCase {
             (Options(logLevel: .silent, automaticEvents: [.reviewPrompt]), true),
         ] {
             let client = makeClient(MockTransport(), options: options, supported: supported)
-            await client.startAutomaticEvents()
+            await client.startAutomaticEvents().value
             await client.cameToForeground(at: clock.value)
             XCTAssertTrue(kept.isEmpty)
         }

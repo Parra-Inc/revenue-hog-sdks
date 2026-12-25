@@ -180,7 +180,7 @@ final class AutomaticEventsTests: XCTestCase {
     func testWhatTheSystemTellsGoesOutWithTheNextBatch() async {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.identify(userId: "user_42")
         capture.happens("rh_review_prompt_closed", ["seconds": 4.6], at: clock.value)
         capture.happens("rh_shared", ["completed": true, "to": "copy"], at: clock.value + 1)
@@ -212,7 +212,7 @@ final class AutomaticEventsTests: XCTestCase {
     func testTwentyOfThemSendABatch() async throws {
         let transport = MockTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         for _ in 0..<20 { capture.happens("rh_screenshot_taken", at: clock.value) }
         await client.mailbox.settle()
         for _ in 0..<100 where events(transport).isEmpty { try await Task.sleep(nanoseconds: 10_000_000) }
@@ -223,12 +223,12 @@ final class AutomaticEventsTests: XCTestCase {
         let some = makeClient(MockTransport(), options: Options(
             logLevel: .silent, automaticEvents: [.screenshots, .sessions], enableMethodWrapping: false
         ))
-        await some.startAutomaticEvents()
+        await some.startAutomaticEvents().value
         XCTAssertEqual(capture.names, ["rh_screenshot_taken"])
         XCTAssertEqual(capture.methodWrapping, false)
 
         let none = makeClient(MockTransport(), options: Options(logLevel: .silent, enableAutomaticEvents: false))
-        await none.startAutomaticEvents()
+        await none.startAutomaticEvents().value
         XCTAssertNil(capture.names)
         await none.purchaseStarted("pro", at: clock.value, from: .app)
         await none.recordAutomatic("rh_manage_subscription_opened", at: clock.value)
@@ -251,22 +251,22 @@ final class AutomaticEventsTests: XCTestCase {
 
     func testPermissionStatusesAreKeptForTheNextLaunch() async {
         let first = makeClient(MockTransport())
-        await first.startAutomaticEvents()
+        await first.startAutomaticEvents().value
         XCTAssertEqual(capture.statuses, [:])
         capture.finds(["push": "not_asked"])
         await first.mailbox.settle()
 
         let second = makeClient(MockTransport())
-        await second.startAutomaticEvents()
+        await second.startAutomaticEvents().value
         XCTAssertEqual(capture.statuses, ["push": "not_asked"])
     }
 
     /// `configure()` was called again.
     func testAClientThatWasReplacedLetsGoOfTheSystem() async {
         let first = makeClient(MockTransport())
-        await first.startAutomaticEvents()
+        await first.startAutomaticEvents().value
         let second = makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.sharing]))
-        await second.startAutomaticEvents(replacing: first)
+        await second.startAutomaticEvents(replacing: first).value
         XCTAssertEqual(capture.names, ["rh_shared"])
         // A stop in between would lose the link that opened the app.
         XCTAssertEqual(capture.stops, 0)
@@ -279,13 +279,13 @@ final class AutomaticEventsTests: XCTestCase {
     /// SDK off.
     func testTheLastOneToLetGoStopsTheCapture() async {
         let first = makeClient(MockTransport())
-        await first.startAutomaticEvents()
+        await first.startAutomaticEvents().value
         let second = makeClient(MockTransport(), options: Options(logLevel: .silent, enableAutomaticEvents: false))
-        await second.startAutomaticEvents(replacing: first)
+        await second.startAutomaticEvents(replacing: first).value
         XCTAssertNil(capture.names)
 
         let third = makeClient(MockTransport())
-        await third.startAutomaticEvents(replacing: second)
+        await third.startAutomaticEvents(replacing: second).value
         XCTAssertNotNil(capture.names)
         await third.retire()
         XCTAssertNil(capture.names)
@@ -302,7 +302,7 @@ final class AutomaticEventsTests: XCTestCase {
         XCTAssertEqual(capture.preparedNames, ["rh_opened_from_link", "rh_launch_time"])
         XCTAssertEqual(capture.methodWrapping, false)
         XCTAssertNil(capture.names)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         XCTAssertEqual(capture.names, ["rh_opened_from_link", "rh_launch_time"])
         XCTAssertEqual(capture.ownPages, ["example.com/terms"])
     }
@@ -328,7 +328,7 @@ final class AutomaticEventsTests: XCTestCase {
     /// A crash of yesterday, told by today's launch.
     func testSomethingFromYesterdayKeepsItsTime() async {
         let client = makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.stability]))
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         let yesterday = clock.value - 86_400
         capture.happens("rh_app_hung", ["version": "2.1.0", "seconds": 3.2], at: yesterday)
         await client.mailbox.settle()
@@ -342,7 +342,7 @@ final class AutomaticEventsTests: XCTestCase {
         let net = MockTransport.Response.networkError
         let transport = MockTransport(script: [net, net, net])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.cameToForeground(at: clock.value)
         capture.finds(["push": "allowed"])
         await client.track("queued", properties: nil)
@@ -390,7 +390,7 @@ final class AutomaticEventsTests: XCTestCase {
     func testTheSwitchIsRememberedAndCanBeSetFirst() async {
         storage.automaticEventsEnabled = false
         let client = makeClient(MockTransport())
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         XCTAssertNil(capture.names)
         await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
         XCTAssertEqual(waiting, [])
@@ -406,7 +406,7 @@ final class AutomaticEventsTests: XCTestCase {
     func testSwitchingOnInTheMiddleOfASessionCountsIt() async {
         storage.automaticEventsEnabled = false
         let client = makeClient(MockTransport())
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.cameToForeground(at: clock.value)
         XCTAssertEqual(storage.sessionRecords, [])
         clock.value += 30
@@ -422,7 +422,7 @@ final class AutomaticEventsTests: XCTestCase {
     func testABatchUnderWayDoesNotBringForgottenEventsBack() async throws {
         let transport = HookTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.track("tap", properties: nil)
         await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
         transport.onPost = { [weak client] _ in
@@ -444,7 +444,7 @@ final class AutomaticEventsTests: XCTestCase {
             store = MemoryStore()
             let transport = HookTransport()
             let client = makeClient(transport)
-            await client.startAutomaticEvents()
+            await client.startAutomaticEvents().value
             await client.cameToForeground(at: clock.value)
             await client.track("tap", properties: nil)
             await client.recordAutomatic("rh_screenshot_taken", at: clock.value)
@@ -511,7 +511,7 @@ final class AutomaticEventsTests: XCTestCase {
     func testTotalsFromAfterANoAreNotTakenForSent() async {
         let transport = HookTransport()
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.cameToForeground(at: clock.value)
         await client.track("tap", properties: nil)
         transport.onPost = { [weak client] _ in
@@ -555,7 +555,7 @@ final class AutomaticEventsTests: XCTestCase {
             .json(200, #"{"ok":true,"stored":1,"automaticOff":["rh_shared","rh_not_known_here"]}"#),
         ])
         let client = makeClient(transport)
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.track("tap", properties: nil)
         await client.flushEvents()
 
@@ -567,13 +567,13 @@ final class AutomaticEventsTests: XCTestCase {
 
         // The next launch knows it before it has asked the server.
         let next = makeClient(MockTransport())
-        await next.startAutomaticEvents()
+        await next.startAutomaticEvents().value
         XCTAssertEqual(capture.names?.contains("rh_shared"), false)
     }
 
     func testAnAnswerWithoutAListChangesNothingAndAnEmptyOneSwitchesOn() async {
         let client = makeClient(MockTransport())
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         await client.noteAutomaticOff(in: Data(#"{"automaticOff":["*"]}"#.utf8))
         XCTAssertNil(capture.names)
         for answer in ["", "{}", #"{"ok":true}"#, #"{"automaticOff":null}"#, #"{"automaticOff":"rh_shared"}"#, "[]"] {

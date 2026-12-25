@@ -36,8 +36,9 @@ struct DiskQueue {
     /// Appends `item`, keeping the queue to `maxCount`. Event batches make the
     /// room, oldest first; only when none is queued does the oldest request
     /// go. A batch never makes room for itself: a full queue does not take it.
-    /// So a backlog of events can never cost a purchase's attribution, an
-    /// identify, or feedback its place. Returns whether `item` was written.
+    /// So a backlog of events can never cost a purchase's attribution or
+    /// feedback its place. A login never goes, because one person would be two
+    /// users without it. Returns whether `item` was written.
     @discardableResult
     func append(_ item: PendingRequest) -> Bool {
         Self.lock.lock()
@@ -46,9 +47,9 @@ struct DiskQueue {
         if items.count >= maxCount, item.isEventBatch { return false }
         items.append(item)
         while items.count > maxCount {
-            items.remove(at: items.firstIndex(where: \.isEventBatch) ?? 0)
+            items.remove(at: items.firstIndex(where: \.isEventBatch) ?? items.firstIndex { !$0.isLogin } ?? 0)
         }
-        return save(items)
+        return items.contains(item) && save(items)
     }
 
     /// Removes the head if it is still `item`. A flush only ever delivers the

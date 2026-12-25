@@ -404,6 +404,20 @@ describe('sessions on the wire', () => {
     expect(app.batches()[1]!.sessions).toEqual([{ ...before, appUserId: 'user_1', seconds: 10 }]);
   });
 
+  it('move along when a guest signs in', async () => {
+    const app = phone();
+    await app.client.identify('guest_1', undefined, { isGuest: true });
+    await app.client.appStateChanged('active');
+    app.now += 60_000;
+    await app.client.flush();
+    const before = app.batches().at(-1)!.sessions![0]!;
+    expect(before).toMatchObject({ appUserId: 'guest_1', seconds: 60 });
+    await app.client.identify('user_1');
+    app.now += 2000;
+    await app.client.appStateChanged('background');
+    expect(app.batches().at(-1)!.sessions).toEqual([{ ...before, appUserId: 'user_1', seconds: 62 }]);
+  });
+
   it('come after a login that had to wait, like everything else of the new user', async () => {
     const app = phone(mockFetch(Array(30).fill('network-error')));
     await app.client.appStateChanged('active');

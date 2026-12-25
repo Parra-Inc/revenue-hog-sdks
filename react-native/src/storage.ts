@@ -26,6 +26,52 @@ export function memoryStorage(): StorageAdapter {
 }
 
 /**
+ * Storage for what says who uses the app. A value that it refuses (a full disk,
+ * or the 6 MB that AsyncStorage takes on Android) counts all the same until the
+ * app ends, as it does in the native SDKs.
+ */
+export class IdentityStorage implements StorageAdapter {
+  private readonly refused = new Map<string, string | null>();
+
+  constructor(private readonly storage: StorageAdapter) {}
+
+  async getItem(key: string): Promise<string | null> {
+    const value = this.refused.get(key);
+    return value === undefined ? this.storage.getItem(key) : value;
+  }
+
+  setItem(key: string, value: string): Promise<void> {
+    return this.write(key, value);
+  }
+
+  removeItem(key: string): Promise<void> {
+    return this.write(key, null);
+  }
+
+  /** Whether the value is gone when the app ends. */
+  isRefused(key: string): boolean {
+    return this.refused.has(key);
+  }
+
+  /** Storage may take now what it refused before. */
+  async tryAgain(): Promise<void> {
+    for (const [key, value] of [...this.refused]) await this.write(key, value);
+  }
+
+  private async write(key: string, value: string | null): Promise<void> {
+    // It counts from now on, also while it is on its way.
+    this.refused.set(key, value);
+    try {
+      if (value === null) await this.storage.removeItem(key);
+      else await this.storage.setItem(key, value);
+    } catch {
+      return;
+    }
+    if (this.refused.get(key) === value) this.refused.delete(key);
+  }
+}
+
+/**
  * The JSON under `key`: null when there is none or it is damaged, and undefined
  * when storage does not answer, as a secure store while the phone is locked.
  * What is there must not be written over then.

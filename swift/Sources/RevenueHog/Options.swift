@@ -113,6 +113,8 @@ public struct Options: Sendable {
 
 struct Logger: Sendable {
     let level: LogLevel
+    /// Injectable so tests can read what a developer would.
+    var write: @Sendable (String) -> Void = { print($0) }
 
     func debug(_ message: @autoclosure () -> String) { emit(.debug, message()) }
     func info(_ message: @autoclosure () -> String) { emit(.info, message()) }
@@ -121,6 +123,6 @@ struct Logger: Sendable {
 
     private func emit(_ at: LogLevel, _ message: String) {
         guard at >= level, level != .silent else { return }
-        print("[revenuehog] \(message)")
+        write("[revenuehog] \(message)")
     }
 }

@@ -33,7 +33,7 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.12.0")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.13.0")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
@@ -72,9 +72,45 @@ RevenueHog.identify(userId: "user_42")
 
 Everything reported anonymously is re-attributed to `user_42`.
 
-If your app gives guests an ID of its own, wait with `identify` until they
-sign in. Only the SDK's own anonymous ID is merged, so a guest ID and the
-account after it count as two users.
+If your app gives guests an ID of its own, say so, and they stay one user when
+they sign in:
+
+```swift
+RevenueHog.identify(userId: guestId, isGuest: true)
+```
+
+More under [Guests and logins](#guests-and-logins).
+
+## Guests and logins
+
+RevenueHog counts one person per user ID. When an app passes a second ID, the
+SDK has to know whether that is the same person:
+
+| What happened | What the SDK makes of it |
+|---|---|
+| A guest signs in | The same person. Everything the guest did moves to the new ID. |
+| A second ID comes within ten seconds | The same person. Some apps pass the ID of a library first and their own right after it. |
+| Another ID | Another user. The SDK writes a warning to the console. |
+| A guest comes after an account | Another user, as after `reset()`. |
+
+It knows that an ID is a guest's when one of these is true:
+
+- You pass `isGuest: true`, for example with Supabase:
+  `RevenueHog.identify(userId: user.id.uuidString, isGuest: user.isAnonymous)`.
+- Firebase Authentication knows the ID as an anonymous account. You do not have
+  to pass anything then.
+- The ID starts with `$RCAnonymousID:` (RevenueCat) or `$SuperwallAlias:`
+  (Superwall).
+
+`isGuest: false` says that the ID is an account's, whatever else the SDK finds.
+
+- **Do not call `reset()` when a guest signs in.** It starts a new user. Call it
+  when somebody signs out.
+- **The account keeps the ID of the guest?** Call `identify` again
+  after the sign-in, without `isGuest`. With Firebase the SDK notices by itself.
+- **One ID per person.** Pass the same ID at every launch and on every device.
+- Guests can be merged if RevenueHog first heard of them after
+  December 25, 2026, and only on the install they came from.
 
 ## How auth works
 
@@ -115,7 +151,8 @@ Apple's sandbox automatically, so `production` is always the right value.
 | Call | What it does |
 |---|---|
 | `RevenueHog.configure(options:)` | Sets up the SDK and enrolls the device. Call at launch. Calling it again reconfigures. Starts the StoreKit 2 listener unless `options.enableAutoAttribution` is `false`. |
-| `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID is ignored. |
+| `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. |
+| `RevenueHog.identify(userId:isGuest:)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). |
 | `RevenueHog.setAttributes(_:)` | Attaches a flat `[String: String]` map to the user's profile (plan, cohort, …). |
 | `RevenueHog.attributePurchase(originalTransactionId:productId:jws:)` | Manual attribution. Only needed when auto-attribution is off. `jws` is the StoreKit 2 signed transaction, verified server-side. |
 | `RevenueHog.setUserProperties(_:)` | Sets typed user properties (`[String: PropertyValue?]`: string, number, bool or `.strings([...])` list; `nil` clears a key) the dashboard can split by. Max 20 per call, 32 keys per app. Retried and queued offline like events. |
@@ -568,8 +605,8 @@ UI language, notification permission (read without prompting), device class
 (`phone`, `tablet`, `mac`, `tv`, `vision` or `watch`) and install source
 (`app_store`, `testflight` or `xcode`, from the StoreKit environment). Each
 is left out when unknown, and a slow read never holds the ping.
-The first `identify(userId:)` sends the anonymous ID along so the server merges the
-two; it waits for an open ping still in flight, so calling it right after
+An `identify(userId:)` that changes the user sends the anonymous ID along so the server
+merges the two; it waits for an open ping still in flight, so calling it right after
 `configure()` is safe. After `reset()`, the new anonymous user gets its first open ping on the
 next UTC day.
 
@@ -622,7 +659,7 @@ next UTC day.
 - **Purchases follow the user.** When `identify` changes the user, the SDK
   reports that user's purchases again under the new ID. A queued
   attribution goes out under the user its transaction was last reported
-  for.
+  for. A guest who comes after an account takes none of them over.
 - **Private.** No IDFA, no fingerprinting. What goes out: your user ID (or
   an anonymous UUID); bundle ID, OS version, device model, locale and app
   version; attributes you pass; the events, feedback and churn-survey

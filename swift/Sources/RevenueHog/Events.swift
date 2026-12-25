@@ -98,7 +98,7 @@ struct EventBatchPayload: Codable {
 
 /// Body for `POST /api/sdk/v1/properties`. A nil value encodes as JSON
 /// null, which clears that property on the server.
-struct UserPropertiesPayload: Encodable {
+struct UserPropertiesPayload: UserPayload {
     var appUserId: String
     var bundleId: String
     var platform: String
@@ -131,6 +131,7 @@ struct FeedbackPayload: Encodable {
     var bundleId: String
     var platform: String
     var appUserId: String
+    var anonymousAppUserId: String?
     var kind: String
     var message: String
     var rating: Int?
@@ -199,23 +200,27 @@ enum AdServicesSource {
 extension HogClient {
     // MARK: - Events
 
-    func track(_ rawName: String, properties: [String: PropertyValue]?) async {
+    func track(_ name: String, properties: [String: PropertyValue]?) async {
+        if record(name, properties: properties) { await flushEvents() }
+    }
+
+    /// Returns whether enough events wait for a batch.
+    func record(_ rawName: String, properties: [String: PropertyValue]?) -> Bool {
         guard let name = EventRules.validName(rawName) else {
             log.warn("track: invalid event name \"\(rawName)\" (snake_case, max 48 chars, no rh_ prefix), dropped")
-            return
+            return false
         }
         var props = properties
         if let p = props, EventRules.jsonSize(p) > EventRules.maxPropertiesBytes {
             log.warn("track(\(name)): properties over \(EventRules.maxPropertiesBytes) bytes, sent without them")
             props = nil
         }
-        let isFull = buffer(BufferedEvent(
+        return buffer(BufferedEvent(
             name: name,
             properties: props?.isEmpty == true ? nil : props,
             at: Int64(now().timeIntervalSince1970 * 1000),
             appUserId: appUserId
         ))
-        if isFull { await flushEvents() }
     }
 
     /// Adds an event to the buffer and makes sure a batch goes out soon.
@@ -267,7 +272,9 @@ extension HogClient {
     /// the background, and an event that arrives twice is counted once.
     private func sendBuffer(_ totals: Totals) async {
         prepareAutomaticEvents()
-        loginWaits = await !sendQueuedLogin()
+        lookAgainAtGuest()
+        if loginIsQueued { await flush() }
+        loginWaits = loginIsWaiting
         var sessions = totals == .leftOut || loginWaits ? [] : waitingSessions()
         // Counted once, before the first batch. What is recorded meanwhile
         // brings a flush of its own, and a buffer that never gets shorter,
@@ -281,9 +288,11 @@ extension HogClient {
             // Like the open ping, a batch waits a moment for StoreKit.
             await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
             let hasSessions = !sessions.isEmpty
-            let isDelivered = await deliver(path: Self.eventsPath, attempts: 3) {
+            // The network is gone when a login is still in the queue, and
+            // nothing may get there before it.
+            let isDelivered = loginIsQueued ? false : await deliver(path: Self.eventsPath, attempts: 3) {
                 let left = maySend(of: batch)
-                sessions = hasSessions ? waitingSessions() : []
+                sessions = hasSessions && !loginIsWaiting ? waitingSessions() : []
                 guard !left.isEmpty || !sessions.isEmpty else { return nil }
                 return try? Payloads.encoder.encode(batchPayload(left, sessions))
             }
@@ -304,17 +313,6 @@ extension HogClient {
         }
     }
 
-    /// Sends a login that could not be sent when it happened. What came after
-    /// it names the new user already, and the server renames the anonymous one
-    /// only as long as it has not heard of the new one. Returns whether none is
-    /// left.
-    private func sendQueuedLogin() async -> Bool {
-        let isWaiting = { self.queue.load().contains { $0.path == Self.identifyPath } }
-        guard isWaiting() else { return true }
-        await flush()
-        return !isWaiting()
-    }
-
     private func batchPayload(_ events: [BufferedEvent], _ sessions: [SessionTotals] = []) -> EventBatchPayload {
         EventBatchPayload(
             bundleId: device.bundleId,
@@ -325,16 +323,18 @@ extension HogClient {
         )
     }
 
-    /// The oldest events in the buffer. Ones from before 0.11.0 get their id
-    /// now, on disk too, so they keep it when they are sent again.
+    /// The oldest events in the buffer, without the ones of somebody whose login
+    /// is still to be sent. Ones from before 0.11.0 get their id now, on disk
+    /// too, so they keep it when they are sent again.
     private func nextBatch() -> [BufferedEvent] {
-        storage.inOneStep {
+        let loggingIn = Set(storage.logins.map(\.userId))
+        return storage.inOneStep {
             var buffer = storage.eventBuffer
             if buffer.contains(where: { $0.id == nil }) {
                 for index in buffer.indices where buffer[index].id == nil { buffer[index].id = BufferedEvent.newId() }
                 storage.eventBuffer = buffer
             }
-            return Array(buffer.prefix(EventRules.maxBatch))
+            return Array(buffer.filter { !loggingIn.contains($0.appUserId) }.prefix(EventRules.maxBatch))
         }
     }
 
@@ -371,6 +371,11 @@ extension HogClient {
     /// on device (same rules as event names); a nil value clears the key.
     /// Delivery retries like events and queues on disk when offline.
     func setUserProperties(_ properties: [String: PropertyValue?]) async {
+        await send(Self.propertiesPath, propertiesPayload(properties))
+    }
+
+    /// Nil when there is nothing to send.
+    func propertiesPayload(_ properties: [String: PropertyValue?]) -> UserPropertiesPayload? {
         var clean: [String: PropertyValue?] = [:]
         for (rawKey, value) in properties {
             guard let key = EventRules.validName(rawKey) else {
@@ -382,13 +387,13 @@ extension HogClient {
         if clean.count > EventRules.maxPropertiesPerCall {
             log.warn("setUserProperties: more than \(EventRules.maxPropertiesPerCall) properties, the server keeps the first \(EventRules.maxPropertiesPerCall)")
         }
-        guard !clean.isEmpty else { return }
-        await send(Self.propertiesPath, UserPropertiesPayload(
+        guard !clean.isEmpty else { return nil }
+        return UserPropertiesPayload(
             appUserId: appUserId,
             bundleId: device.bundleId,
             platform: device.platform,
             properties: clean
-        ))
+        )
     }
 
     // MARK: - Feedback
@@ -425,6 +430,7 @@ extension HogClient {
             bundleId: device.bundleId,
             platform: device.platform,
             appUserId: appUserId,
+            anonymousAppUserId: proof,
             kind: kind.rawValue,
             message: text,
             rating: rating,
@@ -435,6 +441,8 @@ extension HogClient {
             return reject("could not encode feedback")
         }
         let path = "/api/sdk/v1/feedback"
+        requestTookOff()
+        defer { requestLanded() }
         guard let response = await deliverResponse(path: path, attempts: 3, body: { body }) else {
             return enqueue(path, body) ? .queued : reject("could not be saved for later")
         }

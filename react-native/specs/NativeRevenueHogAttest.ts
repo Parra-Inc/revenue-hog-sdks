@@ -47,11 +47,14 @@ export interface Spec extends TurboModule {
   configured(at: number): void;
   // iOS: the app's own pages, for rh_outside_link_opened. Before startAutomaticEvents.
   setOwnPages(pages: string[]): void;
-  // The last two are synchronous and answer from memory. Whether an earlier
+  // The next two are synchronous and answer from memory. Whether an earlier
   // JavaScript of this process came as far as configured, before a reload.
   isReload(): boolean;
   // iOS: whether the app opens every web address, like a browser.
   isBrowser(): boolean;
+  // Since 0.13.0. Whether this ID belongs to an anonymous account of Firebase
+  // Authentication, or null when the native Firebase SDK does not know it.
+  isGuestAccount(userId: string): Promise<boolean | null>;
 }
 
 export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

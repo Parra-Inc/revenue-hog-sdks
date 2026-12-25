@@ -1,6 +1,6 @@
 import { inTurn } from './automaticEvents';
 import { readJson } from './storage';
-import type { PendingRequest, StorageAdapter } from './types';
+import type { IdentifyPayload, PendingRequest, StorageAdapter } from './types';
 
 const KEY = 'rh_queue';
 /** How many requests are kept. */
@@ -8,8 +8,19 @@ export const MAX_QUEUED = 100;
 
 /** Event batches are what a full queue gives up first. */
 export const EVENTS_PATH = '/api/sdk/v1/events';
+export const IDENTIFY_PATH = '/api/sdk/v1/identify';
 
 const isEventBatch = (item: PendingRequest): boolean => item.path === EVENTS_PATH;
+
+/** A login, which makes one user of two. The current user reported again, or their attributes, are none. */
+export function isLogin(item: PendingRequest): boolean {
+  if (item.path !== IDENTIFY_PATH) return false;
+  try {
+    return typeof (JSON.parse(item.body) as IdentifyPayload | null)?.anonymousAppUserId === 'string';
+  } catch {
+    return false;
+  }
+}
 
 const sameRequest = (a: PendingRequest | undefined, b: PendingRequest): boolean =>
   a !== undefined && a.path === b.path && a.body === b.body;
@@ -57,8 +68,9 @@ export class PersistentQueue {
    * Appends `item`, keeping the queue to the cap. Event batches make the
    * room, oldest first; only when none is queued does the oldest request go.
    * A batch never makes room for itself: a full queue does not take it. So a
-   * backlog of events can never cost a purchase's attribution, an identify,
-   * or feedback its place. Returns whether `item` was written.
+   * backlog of events can never cost a purchase's attribution or feedback its
+   * place. A login never goes, because one person would be two users without
+   * it. Returns whether `item` was written.
    */
   append(item: PendingRequest): Promise<boolean> {
     return inTurn(() => this.appendNow(item));
@@ -69,10 +81,11 @@ export class PersistentQueue {
     if (!items || (items.length >= MAX_QUEUED && isEventBatch(item))) return false;
     items.push(item);
     while (items.length > MAX_QUEUED) {
-      const victim = items.findIndex(isEventBatch);
-      items.splice(victim === -1 ? 0 : victim, 1);
+      const batch = items.findIndex(isEventBatch);
+      const victim = batch === -1 ? items.findIndex((one) => !isLogin(one)) : batch;
+      items.splice(Math.max(victim, 0), 1);
     }
-    return this.save(items);
+    return items.includes(item) && this.save(items);
   }
 
   /**

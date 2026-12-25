@@ -1,0 +1,305 @@
+import Foundation
+
+/// Who the person behind an ID given to `identify` is. One person who gets two
+/// IDs would count as two users, and two people taken for one cannot be told
+/// apart again. All three SDKs follow these rules, and their tests run the same
+/// cases (`docs/logins.json`).
+enum LoginRules {
+    enum Person: String {
+        /// Nobody had an ID here so far.
+        case first
+        /// The one who is known already.
+        case known
+        /// The guest of the app who was here until now, and who signed in.
+        case guest
+        /// Most likely the one whose ID came a moment ago: an app that has two
+        /// IDs for a person reports them in one go.
+        case soon
+        /// A guest after somebody who was none, so that one signed out.
+        case signedOut
+        /// Somebody else.
+        case another
+    }
+
+    /// The user who is known here until now.
+    struct Current {
+        var id: String
+        /// Nil when nobody said it.
+        var isGuest: Bool?
+        /// The IDs that this person had on this device before.
+        var earlier: [String] = []
+        /// How long ago this ID came. Nil when an earlier launch reported it.
+        var seconds: TimeInterval?
+    }
+
+    static let secondsForSoon: TimeInterval = 10
+
+    static func person(behind id: String, isGuest: Bool?, after current: Current?) -> Person {
+        guard let current else { return .first }
+        if id == current.id || current.earlier.contains(id) { return .known }
+        if current.isGuest == true { return .guest }
+        if isGuest == true { return .signedOut }
+        if current.isGuest == nil, let seconds = current.seconds, (0...secondsForSoon).contains(seconds) {
+            return .soon
+        }
+        return .another
+    }
+
+    /// What code passes when it has no ID. Everybody without one would become
+    /// the same user.
+    static func isNobody(_ id: String) -> Bool { nobody.contains(id.lowercased()) }
+
+    private static let nobody: Set<String> = [
+        "", "null", "(null)", "<null>", "nil", "none", "undefined", "unidentified", "unknown", "nan", "no_user",
+        "anonymous", "guest", "true", "false", "0", "-1", "[]", "{}", "[object object]", "not_authenticated",
+        "\u{0}", "00000000-0000-0000-0000-000000000000",
+    ]
+
+    /// The IDs that RevenueCat and Superwall make up for people without one.
+    static func isMadeUp(_ id: String) -> Bool {
+        id.hasPrefix("$RCAnonymousID:") || id.hasPrefix("$SuperwallAlias:")
+    }
+}
+
+/// Whether the current user is a guest of the app: somebody with an ID who has
+/// not signed in.
+enum Guest: String, Codable {
+    /// The app said so.
+    case yes
+    /// The app said that it is an account.
+    case no
+    /// The SDK knows it from the ID, or from Firebase.
+    case found
+
+    init(_ isGuest: Bool) { self = isGuest ? .yes : .no }
+
+    var isGuest: Bool { self != .no }
+}
+
+/// A login as it is written down: what the server hears, and what this device
+/// remembers.
+struct Login: Codable, Equatable {
+    var request: IdentifyPayload
+    var guest: Guest?
+
+    var userId: String { request.appUserId }
+}
+
+extension HogClient {
+    // MARK: - Logins
+
+    /// What is left to do after `logIn`.
+    enum LoginNews {
+        /// The current user again, as at every launch.
+        case known(IdentifyPayload)
+        /// A login, which is in `Storage.logins`.
+        case login
+    }
+
+    func identify(userId: String, guest: Guest? = nil, attributes: [String: String]? = nil) async {
+        guard let news = logIn(userId, guest: guest, attributes: attributes, at: now()) else { return }
+        await report(news)
+    }
+
+    /// The first half of `identify`: from here on everything is about the new
+    /// user. It waits for nothing, so calls take effect in their order. Nil when
+    /// the ID is none.
+    func logIn(_ userId: String, guest: Guest?, attributes: [String: String]? = nil, at: Date) -> LoginNews? {
+        let id = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !LoginRules.isNobody(id) else {
+            log.warn("identify: \"\(id)\" is no user ID, ignored. If somebody signed out, call reset()")
+            return nil
+        }
+        let guest = guest ?? (LoginRules.isMadeUp(id) ? .found : nil)
+        let current = storage.userId.map {
+            LoginRules.Current(
+                id: $0,
+                // A version before 0.13.0 did not write down that it is a guest.
+                isGuest: storage.guest?.isGuest ?? (LoginRules.isMadeUp($0) ? true : nil),
+                earlier: storage.earlierIds,
+                seconds: loggedInAt.map(at.timeIntervalSince)
+            )
+        }
+        let person = LoginRules.person(behind: id, isGuest: guest?.isGuest, after: current)
+        switch person {
+        case .known:
+            // The app speaks about this ID now. A guest who made it an account
+            // is none any more.
+            if id == current?.id { storage.guest = guest }
+            return .known(identifyPayload(for: appUserId, attributes))
+        case .first:
+            break
+        case .guest:
+            log.info("identify: the guest signed in, both IDs are one user")
+        case .soon:
+            log.info("identify: a second ID within \(Int(LoginRules.secondsForSoon)) seconds, taken for the same user")
+        case .signedOut:
+            log.info("identify: a guest after a user with an account, so somebody new")
+            startOver()
+        case .another:
+            log.warn(
+                """
+                identify: another user ID without reset(), so this device now counts as another user. If somebody \
+                signed out, call reset() at that moment. If it is the same person, pass isGuest: true with the ID \
+                they have before they sign in, or call identify only after that.
+                """
+            )
+            startOver(keepsPurchases: true)
+        }
+        var request = identifyPayload(for: id, attributes)
+        // The server merges the user it knows under this ID (opens, purchases)
+        // into the new one. It is also the proof that a previous user is ours.
+        request.anonymousAppUserId = storage.anonymousId
+        if person == .guest || person == .soon, let current {
+            request.previousAppUserId = current.id
+            request.previousReason = person.rawValue
+            storage.earlierIds += [current.id]
+        }
+        // Written down first, because the app can end at any moment, and a
+        // person whose login gets lost counts twice.
+        let login = Login(request: request, guest: guest)
+        storage.inOneStep { storage.logins += [login] }
+        successors[id] = nil
+        successors[appUserId] = id
+        become(login)
+        loggedInAt = at
+        return .login
+    }
+
+    /// Makes the one who logged in the current user. The ID comes last: as long
+    /// as it is not there, the next launch sees that something is missing, and
+    /// does all of this again.
+    private nonisolated func become(_ login: Login) {
+        // The appUserId sent on paywall fetches is how purchases join
+        // experiment results; a cached answer from the old identity
+        // would leave the new one unlinked.
+        storage.paywallCache = [:]
+        moveSessions(from: storage.userId ?? storage.anonymousId, to: login.userId, isSamePerson: true)
+        // Nobody may be taken for a guest because of the one who was here until
+        // now.
+        storage.guest = login.guest
+        storage.userId = login.userId
+    }
+
+    /// Brings to an end what an earlier launch did not get to.
+    nonisolated func recallLogin() {
+        // Up to 0.12.0 everybody without an ID could become the user "null".
+        if let user = storage.userId, LoginRules.isNobody(user) {
+            log.info("\"\(user)\" is no user ID, so this device starts over")
+            startOver(keepsPurchases: true)
+        }
+        guard let login = storage.logins.last, login.userId != storage.userId,
+              login.request.anonymousAppUserId == storage.anonymousId
+        else { return }
+        become(login)
+    }
+
+    /// The second half of `identify`: the server hears of it.
+    func report(_ news: LoginNews) async {
+        switch news {
+        case .known(let payload): await send(Self.identifyPath, payload)
+        case .login: await sendLogins()
+        }
+        await reattributeSentTransactions()
+        // With the identify still in the queue they would get there first.
+        if case .login = news, queue.load().isEmpty { await flushEvents(.alsoAlone) }
+    }
+
+    /// The ID that whoever had this one has now.
+    func currentId(of id: String) -> String {
+        var id = id
+        while let next = successors[id] { id = next }
+        // Another client may have logged them in, after a second `configure()`.
+        guard let user = storage.userId, id == storage.anonymousId || storage.earlierIds.contains(id) else { return id }
+        return user
+    }
+
+    /// Whether a login is on its way to the server. What comes after it names the
+    /// new user already, and the server renames the anonymous one only as long
+    /// as it has not heard of the new one.
+    var loginIsWaiting: Bool { !storage.logins.isEmpty || loginIsQueued }
+
+    var loginIsQueued: Bool { queue.load().contains(where: \.isLogin) }
+
+    /// Proves that the current user and the anonymous one are the same person,
+    /// in a request that does not wait for a login. The server keeps it with a
+    /// user it creates, as on identify. Nil as long as nobody logged in.
+    var proof: String? { storage.userId == nil ? nil : storage.anonymousId }
+
+    /// Sends the logins that were written down, or puts them in the request
+    /// queue. Whoever comes while that is under way waits for it, so nothing
+    /// about the new user gets there first.
+    func sendLogins() async {
+        while let running = loginTask {
+            await running.value
+            if loginTask == running { loginTask = nil }
+        }
+        guard !storage.logins.isEmpty else { return }
+        let task = Task { await deliverLogins() }
+        loginTask = task
+        await task.value
+        if loginTask == task { loginTask = nil }
+    }
+
+    /// Nothing in here may wait for `sendLogins`.
+    private func deliverLogins() async {
+        while let login = storage.logins.first {
+            // Requests still under way carry the ID from before. If this one
+            // overtook them, the server would make another user of it.
+            await waitForRequestsInFlight()
+            // Events tracked before login, and anything still queued, must
+            // reach the server before this identify does: the merge moves what
+            // the anonymous user has at that moment.
+            //
+            // Not the session totals of someone who logs in. They are under the
+            // new id already, and the server would create that user from them,
+            // where it can simply rename the anonymous one.
+            await flushEvents(.leftOut)
+            guard await sendBehindQueue(Self.identifyPath, login.request) else { return }
+            renameEvents(login)
+            storage.inOneStep {
+                if storage.logins.first == login { storage.logins.removeFirst() }
+            }
+            // Storage that takes nothing any more would make this endless.
+            guard storage.logins.first != login else { return }
+        }
+    }
+
+    /// Events that a full queue did not take are still in the buffer. They come
+    /// after the login now, when the user they name is gone.
+    private func renameEvents(_ login: Login) {
+        let old = [login.request.anonymousAppUserId, login.request.previousAppUserId]
+        storage.inOneStep {
+            var buffer = storage.eventBuffer
+            for index in buffer.indices where old.contains(buffer[index].appUserId) {
+                buffer[index].appUserId = login.userId
+            }
+            if buffer != storage.eventBuffer { storage.eventBuffer = buffer }
+        }
+    }
+
+    /// Forgets the identified user and anonymous id (e.g. on logout).
+    /// Device enrollment survives; it is not tied to a user, and so does
+    /// the installId (it keys experiment assignment to the DEVICE).
+    /// Only identity rotates: queued requests and buffered events keep the
+    /// appUserId they were created with and still deliver.
+    func reset() {
+        startOver()
+        log.info("reset, new anonymous id issued")
+    }
+
+    private nonisolated func startOver(keepsPurchases: Bool = false) {
+        let previous = storage.userId ?? storage.anonymousId
+        storage.resetIdentity(keepsPurchases: keepsPurchases)
+        moveSessions(from: previous, to: storage.anonymousId, isSamePerson: false)
+    }
+
+    /// Someone can turn a guest account of Firebase into a real one and keep the
+    /// ID, and the app has no reason to tell. The next person must not be taken
+    /// for them then.
+    func lookAgainAtGuest() {
+        guard storage.guest == .found, let id = storage.userId, guestAccount(id) == false else { return }
+        storage.guest = nil
+        log.debug("the guest has an account now")
+    }
+}

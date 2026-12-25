@@ -107,7 +107,7 @@ final class SignInEventsTests: XCTestCase {
             transport: MockTransport(), store: store, options: Options(logLevel: .silent, automaticEvents: groups),
             isForeground: { false }, capture: capture, recordsAutomaticEvents: true
         )
-        await client.startAutomaticEvents()
+        await client.startAutomaticEvents().value
         return client
     }
 

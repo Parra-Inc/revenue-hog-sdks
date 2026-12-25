@@ -92,13 +92,45 @@ public enum RevenueHog {
 
     /// Tells RevenueHog who this user is. Anything reported before this
     /// call (under the persisted anonymous id) is re-attributed to `userId`.
+    ///
+    /// One person should have one ID here. Call `reset()` when somebody signs
+    /// out. If your app also gives an ID to people who have not signed in, use
+    /// `identify(userId:isGuest:)`. A text that is no ID, such as `"null"`, is
+    /// ignored.
     public static func identify(userId: String) {
-        withClient { await $0.identify(userId: userId) }
+        logIn(userId, isGuest: nil)
+    }
+
+    /// Tells RevenueHog who this user is, in an app that also gives an ID to
+    /// people who have not signed in. `isGuest` says whether this is such an
+    /// ID. When that person signs in, the next ID takes over everything from
+    /// the guest, and RevenueHog counts one user.
+    ///
+    /// The anonymous accounts of Firebase Authentication and the anonymous IDs
+    /// of RevenueCat and Superwall are recognized without this. When a guest
+    /// account becomes a real one and keeps its ID, call `identify` with that
+    /// ID again.
+    public static func identify(userId: String, isGuest: Bool) {
+        logIn(userId, isGuest: isGuest)
+    }
+
+    private static func logIn(_ userId: String, isGuest: Bool?) {
+        guard let client = clientOrWarning() else { return }
+        let userId = userId.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Both at once, because Firebase only knows who is signed in now, and
+        // the mailbox may take a moment.
+        let guest = isGuest.map(Guest.init) ?? (client.guestAccount(userId) == true ? .found : nil)
+        let at = client.now()
+        client.mailbox.post {
+            guard let news = await client.logIn(userId, guest: guest, at: at) else { return }
+            // Not in the mailbox, which must not wait for the network.
+            Task { await client.report(news) }
+        }
     }
 
     /// Attaches flat string key/values to the current user's profile.
     public static func setAttributes(_ attributes: [String: String]) {
-        withClient { await $0.setAttributes(attributes) }
+        send(HogClient.identifyPath) { await $0.attributesPayload(attributes) }
     }
 
     /// Sets typed user properties (for example `["cook_frequency": "daily",
@@ -108,7 +140,7 @@ public enum RevenueHog {
     /// that key. Up to 20 per call and 32 distinct keys per app; extra keys
     /// are dropped by the server. Retried and queued offline like events.
     public static func setUserProperties(_ properties: [String: PropertyValue?]) {
-        withClient { await $0.setUserProperties(properties) }
+        send(HogClient.propertiesPath) { await $0.propertiesPayload(properties) }
     }
 
     /// Manually links a purchase to the current user. Only needed when
@@ -119,10 +151,8 @@ public enum RevenueHog {
     public static func attributePurchase(
         originalTransactionId: String, productId: String? = nil, jws: String? = nil
     ) {
-        withClient {
-            await $0.attribute(
-                originalTransactionId: originalTransactionId, productId: productId, jws: jws
-            )
+        send(HogClient.attributePath) {
+            await $0.attributionPayload(originalTransactionId, productId: productId, jws: jws)
         }
     }
 
@@ -138,7 +168,9 @@ public enum RevenueHog {
     /// The reserved name `onboarding_step` with `["step": "welcome",
     /// "index": 0]` feeds the dashboard's onboarding funnel.
     public static func track(_ name: String, properties: [String: PropertyValue]? = nil) {
-        withClient { await $0.track(name, properties: properties) }
+        inOrder { client in
+            if await client.record(name, properties: properties) { Task { await client.flushEvents() } }
+        }
     }
 
     /// Sends in-app feedback (a bug, idea, question or praise) attributed to
@@ -158,6 +190,7 @@ public enum RevenueHog {
         guard let client else {
             return .rejected(reason: warnNoClient())
         }
+        await client.mailbox.settle()
         return await client.sendFeedback(
             kind: kind, message: message, rating: rating, data: data, metadata: metadata
         )
@@ -192,6 +225,7 @@ public enum RevenueHog {
             warnNoClient()
             return
         }
+        await client.mailbox.settle()
         await client.flushAll()
     }
 
@@ -220,7 +254,7 @@ public enum RevenueHog {
     /// Forgets the current user (call on logout). A fresh anonymous id is
     /// issued for whatever happens next.
     public static func reset() {
-        withClient { await $0.reset() }
+        inOrder { await $0.reset() }
     }
 
     /// Which SKUs this install's paywall should offer for `entitlement`, as
@@ -247,6 +281,7 @@ public enum RevenueHog {
             warnNoClient()
             return .fallback(entitlement: entitlement, productIds: fallback)
         }
+        await client.mailbox.settle()
         return await client.paywall(
             entitlement: entitlement, fallback: fallback, forceVariant: forceVariant
         )
@@ -333,6 +368,14 @@ public enum RevenueHog {
         return "not configured"
     }
 
+    /// A seam for tests, which cannot get a client from `configure()`.
+    static func use(_ client: HogClient) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.client = client
+        offReason = nil
+    }
+
     /// `nil` when the SDK is running; otherwise why `configure()` kept it off.
     static var currentOffReason: AutomatedRun? {
         lock.lock()
@@ -350,5 +393,16 @@ public enum RevenueHog {
     static func inOrder(_ work: @escaping @Sendable (HogClient) async -> Void) {
         guard let client = clientOrWarning() else { return }
         client.mailbox.post { await work(client) }
+    }
+
+    /// Makes a request in the order of the calls, because it is about the
+    /// current user, and sends it without holding up the next one.
+    private static func send<Payload: UserPayload>(
+        _ path: String, _ payload: @escaping @Sendable (HogClient) async -> Payload?
+    ) {
+        inOrder { client in
+            let payload = await payload(client)
+            Task { await client.send(path, payload) }
+        }
     }
 }

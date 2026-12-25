@@ -35,8 +35,10 @@ actor HogClient {
     private var storeEnvironmentTask: Task<Void, Never>?
     /// True while an open ping is being sent (see `sendDailyOpen`).
     private var openInFlight = false
-    /// Callers waiting for the open ping in flight to finish (see `identify`).
-    private var openWaiters: [CheckedContinuation<Void, Never>] = []
+    /// The requests about the current user that are under way, the open ping
+    /// too, and who waits for them to land (see `sendLogins`).
+    private var requestsInFlight = 0
+    private var landingWaiters: [CheckedContinuation<Void, Never>] = []
     private var environmentWaiters: [UUID: CheckedContinuation<Void, Never>] = [:]
 
     /// How long a paywall fetch waits for the environment on a cold start.
@@ -91,8 +93,21 @@ actor HogClient {
     /// on the wire has.
     var eventDrainTask: Task<Void, Never>?
     var eventsInFlight = 0
-    /// Whether the last flush of events left a login in the request queue.
+    /// Whether the last flush of events left a login behind that was not sent.
     var loginWaits = false
+
+    // Who uses the app: Logins.swift extends this actor.
+
+    /// The logins under way (see `sendLogins`).
+    var loginTask: Task<Void, Never>?
+    /// When the current user ID came, if it came since the client is there.
+    var loggedInAt: Date?
+    /// The ID that a person got here after the one they had, for requests that
+    /// wait while that happens.
+    var successors: [String: String] = [:]
+    /// Whether an ID belongs to a guest account of Firebase. Injectable, because
+    /// tests have no Firebase.
+    let guestAccount: @Sendable (String) -> Bool?
 
     // What the SDK records by itself: AutomaticEvents.swift, Sessions.swift,
     // Screens.swift, SignIns.swift and Purchases.swift extend this actor.
@@ -106,7 +121,8 @@ actor HogClient {
     let gateAtStart: AutomaticGate
     /// True once another client took over.
     var isRetired = false
-    var isOnScreen = false
+    /// Nil until somebody said it.
+    var isOnScreen: Bool?
     let sessionProcess: SessionProcess
     /// Whether an earlier launch left totals behind that the server does not
     /// have. Nil until somebody looked.
@@ -134,15 +150,18 @@ actor HogClient {
         storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current,
         openContext: @escaping @Sendable () async -> OpenContext = OpenContextSource.current,
         isForeground: @escaping @Sendable () async -> Bool = { await Lifecycle.isActive() },
+        guestAccount: @escaping @Sendable (String) -> Bool? = GuestAccounts.isGuest,
         capture: AutomaticCapturing = AutomaticCapture.shared,
         recordsAutomaticEvents: Bool = AutomaticCapture.isSupported,
-        sessionProcess: SessionProcess = .current
+        sessionProcess: SessionProcess = .current,
+        log: Logger? = nil
     ) {
         self.capture = capture
         self.sessionProcess = sessionProcess
         self.storeEnvironmentSource = storeEnvironmentSource
         self.openContext = openContext
         self.isForeground = isForeground
+        self.guestAccount = guestAccount
         self.legacyAdServicesFlag = legacyAdServicesFlag
         self.adServicesToken = adServicesToken
         self.storefront = storefront
@@ -166,7 +185,7 @@ actor HogClient {
         self.enrollmentWait = enrollmentWait
         self.paywallTimeout = paywallTimeout
         self.now = now
-        let log = Logger(level: options.logLevel)
+        let log = log ?? Logger(level: options.logLevel)
         self.log = log
         let dir = queueDirectory
             ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
@@ -183,6 +202,7 @@ actor HogClient {
             now: now,
             backoff: backoff
         )
+        recallLogin()
     }
 
     /// The id events are reported under right now: the identified user,
@@ -201,6 +221,8 @@ actor HogClient {
         ensureEnrollmentStarted()
         startStoreEnvironmentResolution()
         prepareAutomaticEvents()
+        // The app ended in the middle of a login.
+        if !storage.logins.isEmpty { await report(.login) }
         // The session that just began can wait for the next batch. Only what an
         // earlier launch could not send is worth a request of its own.
         await flushAll(sessionsAlone: sessionsLeftOver == true)
@@ -221,6 +243,7 @@ actor HogClient {
     /// queue. This is what the public `RevenueHog.flush()` runs, and what
     /// happens when the app goes to the background.
     func flushAll(sessionsAlone: Bool = true) async {
+        await sendLogins()
         await flushEvents(sessionsAlone ? .alsoAlone : .withEvents)
         // Else the queue has just been tried.
         if !loginWaits { await flush() }
@@ -234,6 +257,7 @@ actor HogClient {
     /// background launch does not. Best-effort and never queued: a
     /// missed day is simply retried on the next launch or foreground.
     func sendDailyOpen() async {
+        await sendLogins()
         let today = Self.openKey(day: Self.utcDay(now()), device: device)
         guard storage.lastOpenDay != today else {
             log.debug("open already sent today, skipped")
@@ -243,19 +267,20 @@ actor HogClient {
         // method suspends below: without the flag both would send.
         guard !openInFlight else { return }
         openInFlight = true
+        requestTookOff()
         defer {
             openInFlight = false
-            let waiters = openWaiters
-            openWaiters = []
-            for waiter in waiters { waiter.resume() }
+            requestLanded()
         }
+        let user = appUserId
+        let anonymousId = proof
         // The server files the day under production or sandbox from this
         // field, so a cold-start ping waits for StoreKit like a paywall
         // fetch does, then goes without it.
         await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
         let context = await gatherOpenContext()
         let payload = OpenPayload(
-            appUserId: appUserId,
+            appUserId: user,
             bundleId: device.bundleId,
             platform: device.platform,
             osVersion: device.osVersion,
@@ -269,7 +294,8 @@ actor HogClient {
             appLanguage: device.appLanguage,
             pushPermission: context.pushPermission,
             deviceClass: context.deviceClass,
-            installSource: ContextMappers.installSource(environment: storeEnvironment)
+            installSource: ContextMappers.installSource(environment: storeEnvironment),
+            anonymousAppUserId: anonymousId
         )
         guard let body = try? Payloads.encoder.encode(payload) else { return }
         if await deliver(path: Self.openPath, body: body, attempts: 2) {
@@ -307,10 +333,19 @@ actor HogClient {
         )
     }
 
-    /// Suspends until the open ping in flight, if any, has finished.
-    private func waitForOpenInFlight() async {
-        guard openInFlight else { return }
-        await withCheckedContinuation { openWaiters.append($0) }
+    func requestTookOff() { requestsInFlight += 1 }
+
+    func requestLanded() {
+        requestsInFlight -= 1
+        guard requestsInFlight == 0 else { return }
+        let waiters = landingWaiters
+        landingWaiters = []
+        for waiter in waiters { waiter.resume() }
+    }
+
+    /// Suspends until no request about the current user is under way.
+    func waitForRequestsInFlight() async {
+        while requestsInFlight > 0 { await withCheckedContinuation { landingWaiters.append($0) } }
     }
 
     static func utcDay(_ date: Date) -> String {
@@ -320,85 +355,38 @@ actor HogClient {
         return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
-    func identify(userId: String, attributes: [String: String]? = nil) async {
-        let trimmed = userId.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else {
-            log.warn("identify called with empty userId, ignored")
-            return
-        }
-        // An open ping still in flight carries the anonymous id. Let it land
-        // first: if this identify overtook it, the server would merge
-        // nothing, then create the anonymous user from the late ping, and
-        // the person would count as two users from then on.
-        await waitForOpenInFlight()
-        // The first identify after anonymous use carries the anonymous id so
-        // the server merges that customer (opens, purchases) into this one.
-        let anonymousId = storage.userId == nil ? storage.anonymousId : nil
-        if storage.userId != trimmed {
-            // The appUserId sent on paywall fetches is how purchases join
-            // experiment results; a cached answer from the old identity
-            // would leave the new one unlinked.
-            storage.paywallCache = [:]
-        }
-        let previous = appUserId
-        storage.userId = trimmed
-        moveSessions(from: previous, to: trimmed, isSamePerson: anonymousId != nil)
-        var payload = identifyPayload(attributes: attributes)
-        payload.anonymousAppUserId = anonymousId
-        // Events tracked before login, and anything still queued, must reach
-        // the server before this identify does: the merge moves what the
-        // anonymous user has at that moment, and anything later would land on
-        // a new anonymous user nothing merges.
-        //
-        // Not the session totals of someone who logs in. They are under the
-        // new id already, and the server would create that user from them,
-        // where it can simply rename the anonymous one.
-        let isLogin = anonymousId != nil
-        await flushEvents(isLogin ? .leftOut : .withEvents)
-        await sendBehindQueue(Self.identifyPath, payload)
-        await reattributeSentTransactions(to: trimmed)
-        await flush()
-        // With the identify still in the queue they would get there first.
-        if isLogin, queue.load().isEmpty { await flushEvents(.alsoAlone) }
+    func setAttributes(_ attributes: [String: String]) async {
+        await send(Self.identifyPath, attributesPayload(attributes))
     }
 
-    func setAttributes(_ attributes: [String: String]) async {
-        await send(Self.identifyPath, identifyPayload(attributes: attributes))
+    func attributesPayload(_ attributes: [String: String]) -> IdentifyPayload {
+        identifyPayload(for: appUserId, attributes)
     }
 
     func attribute(originalTransactionId: String, productId: String?, jws: String? = nil) async {
+        await send(Self.attributePath, attributionPayload(originalTransactionId, productId: productId, jws: jws))
+    }
+
+    /// Nil when the purchase is reported for this user already.
+    func attributionPayload(_ originalTransactionId: String, productId: String?, jws: String?) -> AttributePayload? {
         let user = appUserId
         if storage.sentTransactions[originalTransactionId] == user {
             log.debug("txn \(originalTransactionId) already attributed to \(user), skipped")
-            return
+            return nil
         }
-        let payload = AttributePayload(
+        var sent = storage.sentTransactions
+        sent[originalTransactionId] = user
+        storage.sentTransactions = sent
+        return AttributePayload(
             appUserId: user,
             bundleId: device.bundleId,
             originalTransactionId: originalTransactionId,
             productId: productId,
             jws: jws
         )
-        var sent = storage.sentTransactions
-        sent[originalTransactionId] = user
-        storage.sentTransactions = sent
-        await send(Self.attributePath, payload)
     }
 
     static let attributePath = "/api/sdk/v1/attribute"
-
-    /// Forgets the identified user and anonymous id (e.g. on logout).
-    /// Device enrollment survives; it is not tied to a user, and so does
-    /// the installId (it keys experiment assignment to the DEVICE).
-    /// Only identity rotates: queued requests and buffered events keep the
-    /// appUserId they were created with and still deliver.
-    func reset() {
-        let previous = appUserId
-        storage.resetIdentity()
-        moveSessions(from: previous, to: appUserId, isSamePerson: false)
-        storage.paywallCache = [:]
-        log.info("reset, new anonymous id issued")
-    }
 
     /// Replays queued requests in order; stops at the first failure.
     ///
@@ -454,7 +442,9 @@ actor HogClient {
     /// its transaction was last reported for: identify re-sends each one for
     /// the new user straight away, and the server keeps whichever link lands
     /// last, so an older one replayed after that would hand the purchase back
-    /// to a user the server has merged away. Its `jws` stays, and the server
+    /// to a user the server has merged away. Not while a login waits behind it:
+    /// the server would hear of the new user from this request, and only then
+    /// that it is the one it knows. Its `jws` stays, and the server
     /// only ever counts that in the link's favor. A batch does not go out when
     /// it is no longer the first in the queue: automatic events were switched
     /// off meanwhile, and what is left of it comes next.
@@ -465,7 +455,7 @@ actor HogClient {
         guard item.path == Self.attributePath,
               var payload = try? JSONDecoder().decode(AttributePayload.self, from: item.body),
               let owner = storage.sentTransactions[payload.originalTransactionId],
-              owner != payload.appUserId
+              owner != payload.appUserId, !loginIsQueued
         else { return item.body }
         payload.appUserId = owner
         return (try? Payloads.encoder.encode(payload)) ?? item.body
@@ -587,9 +577,9 @@ actor HogClient {
 
     // MARK: - Internals
 
-    private func identifyPayload(attributes: [String: String]?) -> IdentifyPayload {
+    func identifyPayload(for userId: String, _ attributes: [String: String]?) -> IdentifyPayload {
         IdentifyPayload(
-            appUserId: appUserId,
+            appUserId: userId,
             bundleId: device.bundleId,
             platform: device.platform,
             osVersion: device.osVersion,
@@ -599,37 +589,57 @@ actor HogClient {
         )
     }
 
-    private func reattributeSentTransactions(to userId: String) async {
-        for (txn, sentAs) in storage.sentTransactions where sentAs != userId {
+    func reattributeSentTransactions() async {
+        let user = appUserId
+        for (txn, sentAs) in storage.sentTransactions where sentAs != user {
+            // Somebody else may be here by now.
+            guard appUserId == user else { return }
             await attribute(originalTransactionId: txn, productId: nil)
         }
     }
 
-    func send(_ path: String, _ payload: some Encodable) async {
-        guard let body = try? Payloads.encoder.encode(payload) else {
-            log.error("failed to encode payload for \(path)")
-            return
-        }
-        if await deliver(path: path, body: body, attempts: 3) {
+    /// Never ahead of a login: the server would hear of the new user from this
+    /// request, and only then that it is the one it knows.
+    func send<Payload: UserPayload>(_ path: String, _ payload: Payload?) async {
+        guard var payload else { return }
+        await sendLogins()
+        if loginIsQueued {
             await flush()
-        } else {
+            // One may have come meanwhile.
+            await sendLogins()
+        }
+        // Its user may have logged in while it waited.
+        payload.appUserId = currentId(of: payload.appUserId)
+        guard let body = encode(payload, for: path) else { return }
+        if loginIsWaiting {
             enqueue(path, body)
+        } else {
+            requestTookOff()
+            await deliverOrQueue(path, body)
+            requestLanded()
         }
     }
 
     /// Like `send`, but never ahead of the queue: with a backlog that will not
-    /// drain right now, the request joins the end of it.
-    func sendBehindQueue(_ path: String, _ payload: some Encodable) async {
+    /// drain right now, the request joins the end of it. Returns false when
+    /// neither the server nor the queue took it.
+    func sendBehindQueue(_ path: String, _ payload: some Encodable) async -> Bool {
+        guard let body = encode(payload, for: path) else { return true }
         await flush()
-        guard queue.load().isEmpty else {
-            guard let body = try? Payloads.encoder.encode(payload) else {
-                log.error("failed to encode payload for \(path)")
-                return
-            }
-            enqueue(path, body)
-            return
-        }
-        await send(path, payload)
+        return queue.load().isEmpty ? await deliverOrQueue(path, body) : enqueue(path, body)
+    }
+
+    @discardableResult
+    private func deliverOrQueue(_ path: String, _ body: Data) async -> Bool {
+        guard await deliver(path: path, body: body, attempts: 3) else { return enqueue(path, body) }
+        await flush()
+        return true
+    }
+
+    private func encode(_ payload: some Encodable, for path: String) -> Data? {
+        let body = try? Payloads.encoder.encode(payload)
+        if body == nil { log.error("failed to encode payload for \(path)") }
+        return body
     }
 
     /// Keeps a request that could not be delivered for the next flush.

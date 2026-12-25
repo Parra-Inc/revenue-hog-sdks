@@ -17,6 +17,7 @@ import android.view.WindowManager
 import android.view.inspector.WindowInspector
 import com.revenuehog.android.capture.ActivityWatch
 import com.revenuehog.android.capture.AutomaticCapture
+import com.revenuehog.android.capture.GuestAccounts
 import com.revenuehog.android.capture.Memory
 import com.revenuehog.android.capture.Openings
 import com.revenuehog.android.capture.OwnApp
@@ -297,6 +298,7 @@ object RevenueHog {
                     if (enabled) watching?.start { name -> client?.mayRecord(name) != false } else watching?.stop()
                 },
                 app = OwnApp.of(app),
+                guestAccount = { GuestAccounts.isGuest(it) },
             )
             watchers = watching
             client = created
@@ -363,10 +365,30 @@ object RevenueHog {
     /**
      * Tells RevenueHog who this user is. Anything reported before this call
      * (under the persisted anonymous id) is re-attributed to [userId].
+     *
+     * One person should have one ID here. Call [reset] when somebody signs out.
+     * If your app also gives an ID to people who have not signed in, pass
+     * `isGuest`. A text that is no ID, such as `"null"`, is ignored.
      */
     @JvmStatic
     fun identify(userId: String) {
         withClient("identify") { it.identify(userId) }
+    }
+
+    /**
+     * Tells RevenueHog who this user is, in an app that also gives an ID to
+     * people who have not signed in. [isGuest] says whether this is such an ID.
+     * When that person signs in, the next ID takes over everything from the
+     * guest, and RevenueHog counts one user.
+     *
+     * The anonymous accounts of Firebase Authentication and the anonymous IDs
+     * of RevenueCat and Superwall are recognized without this. When a guest
+     * account becomes a real one and keeps its ID, call [identify] with that ID
+     * again.
+     */
+    @JvmStatic
+    fun identify(userId: String, isGuest: Boolean) {
+        withClient("identify") { it.identify(userId, Guest.of(isGuest)) }
     }
 
     /** Attaches flat string key/values to the current user's profile. */

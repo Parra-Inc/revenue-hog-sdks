@@ -46,18 +46,20 @@ internal class RequestQueue(
      * Appends [item], keeping the queue to [maxCount]. Event batches make the
      * room, oldest first; only when none is queued does the oldest request
      * go. A batch never makes room for itself: a full queue does not take it.
-     * So a backlog of events can never cost a purchase's attribution, an
-     * identify, or feedback its place. Returns whether [item] was written.
+     * So a backlog of events can never cost a purchase's attribution or
+     * feedback its place. A login never goes, because one person would be two
+     * users without it. Returns whether [item] was written.
      */
     fun append(item: PendingRequest): Boolean {
         val items = load().toMutableList()
         if (items.size >= maxCount && item.isEventBatch) return false
         items.add(item)
         while (items.size > maxCount) {
-            val victim = items.indexOfFirst { it.isEventBatch }
-            items.removeAt(if (victim == -1) 0 else victim)
+            val batch = items.indexOfFirst { it.isEventBatch }
+            val victim = if (batch == -1) items.indexOfFirst { !it.isLogin } else batch
+            items.removeAt(maxOf(victim, 0))
         }
-        return save(items)
+        return item in items && save(items)
     }
 
     /**
@@ -89,6 +91,14 @@ internal class RequestQueue(
 /** Event batches are what a full queue gives up first (see [RequestQueue.append]). */
 internal val PendingRequest.isEventBatch: Boolean
     get() = path == Payloads.EVENTS_PATH
+
+/** A login, which makes one user of two. The current user reported again, or their attributes, are none. */
+internal val PendingRequest.isLogin: Boolean
+    get() = path == Payloads.IDENTIFY_PATH && try {
+        JSONObject(body).has("anonymousAppUserId")
+    } catch (_: Throwable) {
+        false
+    }
 
 /** The request with only the events that [stays] accepts. Null for a batch that ends up empty. */
 internal fun PendingRequest.keepEvents(stays: (JSONObject) -> Boolean): PendingRequest? = try {

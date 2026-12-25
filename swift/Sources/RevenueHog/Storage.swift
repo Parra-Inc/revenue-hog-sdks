@@ -111,6 +111,26 @@ struct Storage: Sendable {
         nonmutating set { store.set(newValue, forKey: "rh_user_id") }
     }
 
+    /// Whether the current user is a guest. Nil when nobody said it.
+    var guest: Guest? {
+        get { store.get("rh_guest").flatMap(Guest.init) }
+        nonmutating set { store.set(newValue?.rawValue, forKey: "rh_guest") }
+    }
+
+    /// The IDs that the current user had on this device before. The app may go
+    /// on reporting them.
+    var earlierIds: [String] {
+        get { decoded("rh_earlier_ids") ?? [] }
+        nonmutating set { encode(newValue.isEmpty ? nil : Array(newValue.suffix(20)), forKey: "rh_earlier_ids") }
+    }
+
+    /// Logins that neither the server nor the request queue has yet, the oldest
+    /// first.
+    var logins: [Login] {
+        get { decoded("rh_logins") ?? [] }
+        nonmutating set { encode(newValue.isEmpty ? nil : Array(newValue.suffix(100)), forKey: "rh_logins") }
+    }
+
     /// originalTransactionId → appUserId it was last sent as.
     var sentTransactions: [String: String] {
         get {
@@ -299,10 +319,18 @@ struct Storage: Sendable {
     }
 
     /// Forgets who the user is. Enrollment credentials are device-scoped,
-    /// not user-scoped, so they survive.
-    func resetIdentity() {
-        store.set(nil, forKey: "rh_user_id")
-        store.set(nil, forKey: "rh_sent_txns")
+    /// not user-scoped, so they survive. So does a login that is not sent yet.
+    ///
+    /// The app can end between any two of these, and nothing of the old user may
+    /// be left once their ID is gone, so that one goes last.
+    func resetIdentity(keepsPurchases: Bool = false) {
+        if !keepsPurchases { store.set(nil, forKey: "rh_sent_txns") }
+        paywallCache = [:]
+        guest = nil
+        earlierIds = []
+        // With the old one the server would take the next user for the same
+        // person.
         store.set("$anon_" + UUID().uuidString.lowercased(), forKey: "rh_anonymous_id")
+        userId = nil
     }
 }

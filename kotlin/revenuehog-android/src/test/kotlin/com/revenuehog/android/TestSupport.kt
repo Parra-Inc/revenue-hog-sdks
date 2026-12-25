@@ -17,6 +17,10 @@ internal class MemoryStore : KeyValueStore {
     override fun put(key: String, value: String?) {
         if (value == null) values.remove(key) else values[key] = value
     }
+
+    /** What the next process finds when this one ends now. */
+    @Synchronized
+    fun copy() = MemoryStore().also { it.values.putAll(values) }
 }
 
 /** Loses the next [lost] writes and says nothing, as the real store does when a write fails. */
@@ -142,7 +146,7 @@ internal object TestSupport {
      * passes its own [enrollmentExecutor].
      */
     fun makeClient(
-        transport: FakeTransport,
+        transport: Transport,
         store: KeyValueStore = MemoryStore(),
         now: () -> Long = { System.currentTimeMillis() },
         eventFlushDelayMs: Long = -1,
@@ -170,10 +174,12 @@ internal object TestSupport {
         refusals: Refusals = Refusals(),
         onAutomaticEvents: (Boolean) -> Unit = { },
         app: OwnApp = OwnApp(),
+        guestAccount: (String) -> Boolean? = { null },
+        logSink: ((String) -> Unit)? = null,
     ): HogClient = HogClient(
         options = Options(
             baseUrl = "https://example.test",
-            logLevel = LogLevel.SILENT,
+            logLevel = if (logSink == null) LogLevel.SILENT else LogLevel.DEBUG,
             enableAutomaticEvents = enableAutomaticEvents,
             automaticEvents = automaticEvents,
         ),
@@ -183,7 +189,7 @@ internal object TestSupport {
         executor = executor,
         backoffMs = { 0 },
         sleep = { },
-        logSink = { },
+        logSink = logSink ?: { },
         now = now,
         eventFlushDelayMs = eventFlushDelayMs,
         scheduler = scheduler,
@@ -197,5 +203,6 @@ internal object TestSupport {
         refusals = refusals,
         onAutomaticEvents = onAutomaticEvents,
         app = app,
+        guestAccount = guestAccount,
     )
 }

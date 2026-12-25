@@ -15,6 +15,7 @@ import com.google.android.play.core.integrity.IntegrityManagerFactory
 import com.google.android.play.core.integrity.IntegrityServiceException
 import com.google.android.play.core.integrity.IntegrityTokenRequest
 import com.google.android.play.core.integrity.model.IntegrityErrorCode
+import dev.revenuehog.reactnative.capture.GuestAccounts
 
 /**
  * Play Integrity primitives for the SDK. The enrollment protocol lives in
@@ -141,6 +142,11 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
   /** Only iOS is asked. Here the links are read by [AutomaticEvents], which finds out by itself. */
   @ReactMethod(isBlockingSynchronousMethod = true)
   override fun isBrowser(): Boolean = false
+
+  @ReactMethod
+  override fun isGuestAccount(userId: String, promise: Promise) {
+    promise.resolve(GuestAccounts.isGuest(userId))
+  }
 
   /** JavaScript is reloaded, or React Native goes away. */
   override fun invalidate() {

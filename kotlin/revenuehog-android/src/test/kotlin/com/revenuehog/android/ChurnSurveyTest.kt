@@ -196,7 +196,7 @@ class ChurnSurveyTest {
         val client = TestSupport.makeClient(transport)
         val anon = client.appUserId()
         client.identify("user_1")
-        client.identify("user_2")
+        client.identify("user_1")
         val ids = transport.requests.filter { it.url.endsWith("/identify") }
         assertEquals(anon, ids[0].json.getString("anonymousAppUserId"))
         assertFalse(ids[1].json.has("anonymousAppUserId"))

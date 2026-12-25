@@ -51,6 +51,12 @@ const provider: SignInProvider = 'google';
 const result: SignInResult = 'cancelled';
 
 export const calls: Promise<void>[] = [
+  RevenueHog.identify('user_42'),
+  RevenueHog.identify('user_42', { isGuest: true }),
+  // What Supabase has, for example: a field that can be missing.
+  RevenueHog.identify('user_42', { isGuest: undefined as boolean | undefined }),
+  // @ts-expect-error a guest or none
+  RevenueHog.identify('user_42', { isGuest: 'yes' }),
   RevenueHog.setAutomaticEventsEnabled(false),
   RevenueHog.reviewPromptRequested(),
   RevenueHog.purchaseStarted('pro.monthly'),

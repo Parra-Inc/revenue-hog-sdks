@@ -18,6 +18,7 @@ POST /attest             iOS:     { keyId, attestation, challenge, bundleId }
                          -> { deviceToken }
 
 POST /identify           { appUserId, bundleId, platform?, anonymousAppUserId?,
+                           previousAppUserId?, previousReason?,
                            osVersion?, deviceModel?, locale?, attributes? }
                          -> { ok, id }
 POST /attribute          { appUserId, bundleId, originalTransactionId,
@@ -27,7 +28,8 @@ POST /open               { appUserId, bundleId, platform?, osVersion?,
                            deviceModel?, locale?, appVersion?,
                            environment?, buildNumber?, storefront?,
                            timeZone?, framework?, appLanguage?,
-                           pushPermission?, deviceClass?, installSource? }
+                           pushPermission?, deviceClass?, installSource?,
+                           anonymousAppUserId? }
                          -> { ok, id, counted, automaticOff? }
 
 POST /paywall            { appUserId, bundleId, installId, entitlement,
@@ -59,7 +61,7 @@ POST /properties         { appUserId, bundleId, platform?,
                            properties: { key: string | number | boolean
                                               | string[] | null } }
                          -> { ok, stored, dropped?, rejectedKeys?, readOnly? }
-POST /feedback           { bundleId, kind, message, platform?, appUserId?,
+POST /feedback           { bundleId, kind, message, platform?, appUserId?, anonymousAppUserId?,
                            rating?, data?, metadata? }
                          -> { ok, id }
 POST /adservices         { bundleId, installId, token, platform?, environment?,
@@ -181,7 +183,7 @@ A request whose response was lost may be sent again. What happens then:
 
 | Endpoint | A repeat is |
 |---|---|
-| `/identify` | Merged. Attributes are shallow-merged into what is stored. |
+| `/identify` | Merged. Attributes are shallow-merged into what is stored. What moved to the user the first time stays there. |
 | `/attribute` | Merged. The last write for a transaction wins. |
 | `/open` | Counted once per user per UTC day |
 | `/adservices` | Ignored after the first for an install |
@@ -190,6 +192,66 @@ A request whose response was lost may be sent again. What happens then:
 | `/properties` | Merged. The last write for a key wins. |
 | `/feedback` | Stored again |
 | `/paywall/impression` | Counted again |
+
+## Logins
+
+`/identify` says which user a device belongs to from now on. Three fields say
+who that was until then:
+
+| Field | What it holds |
+|---|---|
+| `anonymousAppUserId` | The `$anon_<uuid>` of the device. What was reported under it moves to `appUserId`. The server also keeps it with a user that this call or an `/open` creates. |
+| `previousAppUserId` | The user ID the device sent until now, if it belongs to the same person: a guest of the app who signs in. What was reported under it moves, too. |
+| `previousReason` | How the SDK knows that: `guest` or `soon`. For the server's log only. |
+
+Anybody can send any ID, so the server wants proof that the previous user is
+the device's own: the `anonymousAppUserId` has to be the one that user was
+created with, and no second install may have reported the user since. Without
+the proof nothing moves. The answer is `200` then too, and there are two users.
+
+### The person behind an ID
+
+What the SDKs do with an ID that an app passes to `identify`. The first line
+that fits counts:
+
+1. A text that stands for no ID, such as `null`, `undefined`, `anonymous` or a
+   UUID of zeros: ignored, with a warning.
+2. Nobody had an ID here: the first user of this install.
+3. The same ID as before: the same user. Whether it is a guest is what this
+   call says. A call that says nothing means an account.
+4. An ID that the current user had here since the last `reset()`: the current
+   user. Some apps pass the ID of the guest again at every launch.
+5. The current user is a guest: the same person. `previousAppUserId` goes along,
+   with the reason `guest`.
+6. The new ID is a guest's, and the current user is none: somebody signed out.
+   The SDK starts over as if `reset()` had been called.
+7. The current ID came in this run of the app and no more than ten seconds ago,
+   and the app did not say that it is an account: the same person.
+   `previousAppUserId` goes along, with the reason `soon`.
+8. Anything else is another user. The SDK makes a new anonymous ID first, so
+   that two people never become one, and writes a warning to the console.
+
+The current user is a guest when the app said so (`isGuest: true`), when
+Firebase Authentication knows the ID as an anonymous account, or when a purchase
+library made it up (`$RCAnonymousID:` of RevenueCat, `$SuperwallAlias:` of
+Superwall). `isGuest: false` outweighs the last two. A Firebase account can stop
+being anonymous without a new ID, so the SDK asks again each time it sends
+events, and when the app comes to the front or leaves it.
+
+The cases are in [logins.json](logins.json), and the tests of all three SDKs
+run them.
+
+### Order
+
+- What was recorded before a login goes out before it, and what came after goes
+  after it. A login that waits in the offline queue holds back attributes,
+  properties, purchases, events and session totals. When the queue is full, a
+  login is the last thing it gives up.
+- The SDK writes a login down before it changes the user. If the app ends in
+  between, the next launch finishes it and sends it.
+- `/open`, `/feedback` and `/paywall` do not wait for a login. They carry the user
+  of the moment they were called. The first two send `anonymousAppUserId` with it,
+  so the login can still find a user they created.
 
 ## Limits
 

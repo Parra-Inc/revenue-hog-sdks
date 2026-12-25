@@ -28,6 +28,12 @@ public final class RevenueHogContextImpl: NSObject {
         }
     }
 
+    /// Whether this is the ID of an anonymous Firebase account. Nil when
+    /// Firebase does not know it.
+    @objc public static func isGuestAccount(_ userId: String) -> NSNumber? {
+        GuestAccounts.isGuest(userId).map { NSNumber(value: $0) }
+    }
+
     @MainActor static func deviceClass() -> String? {
         let info = ProcessInfo.processInfo
         if info.isMacCatalystApp { return "mac" }

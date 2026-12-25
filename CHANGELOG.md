@@ -3,6 +3,45 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.13.0 (2026-12-25)
+
+An app that gives guests an ID of its own, before they sign in, no longer counts
+them twice. What makes two IDs one person is under "Logins" in
+[docs/api-contract.md](docs/api-contract.md).
+
+### Added
+- All SDKs: `isGuest` in `identify`, for an ID that somebody has before they sign
+  in: `identify(userId:isGuest:)`, `identify(userId, isGuest)` and, in React
+  Native, `identify(userId, { isGuest })`. The guest and the account after it stay
+  one user, with everything the guest did.
+- All SDKs: guests are recognized without it when they have an anonymous account
+  of Firebase Authentication (React Native: with `@react-native-firebase/auth`) or
+  an ID that RevenueCat or Superwall made up.
+
+### Changed
+- All SDKs: a second user ID within ten seconds of the first is taken for the same
+  person. Some apps pass the ID of a library first and their own right after it.
+- All SDKs: another user ID later, without `reset()` in between, starts over with a
+  new anonymous ID, and a warning in the console says how to keep one person one
+  user. A guest after a user with an account starts over as well.
+- All SDKs: `identify` ignores a text that stands for no ID, such as `null`,
+  `undefined`, `0` or `anonymous`, with a warning. Everybody without an ID became
+  one and the same user that way.
+- React Native: the native module has a new method. Without a new native build the
+  guests of Firebase are not recognized.
+
+### Fixed
+- All SDKs: when the app ended in the middle of a login, the server never heard
+  that the anonymous user and the account were one person, so they counted as two.
+  The SDK now writes a login down before it changes the user, and the next launch
+  finishes it.
+- All SDKs: when the app ended in the middle of a `reset()`, the purchases of
+  whoever signed out could go to the next user.
+- All SDKs: a login no longer gets lost when more than 100 requests wait for a
+  network, and a purchase from before a login no longer arrives ahead of it.
+- React Native: when storage takes nothing any more, such as on a full disk, the
+  user is remembered until the app ends. Every request came from a new user then.
+
 ## 0.12.0 (2026-12-25)
 
 ### Added

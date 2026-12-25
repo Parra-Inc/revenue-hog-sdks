@@ -222,8 +222,19 @@ export interface IdentifyPayload {
   deviceModel?: string;
   locale?: string;
   attributes?: Record<string, string>;
-  /** Pre-login `$anon_` id, sent on the first identify so the server merges it. */
+  /** Pre-login `$anon_` id, sent with every login so the server merges it. */
   anonymousAppUserId?: string;
+  /** The ID this person had until now: they were a guest, or it came a moment ago. */
+  previousAppUserId?: string;
+  previousReason?: 'guest' | 'soon';
+}
+
+export interface IdentifyOptions {
+  /**
+   * Whether this ID belongs to somebody who has not signed in, in an app that
+   * gives such people an ID as well.
+   */
+  isGuest?: boolean;
 }
 
 export interface AttributePayload {

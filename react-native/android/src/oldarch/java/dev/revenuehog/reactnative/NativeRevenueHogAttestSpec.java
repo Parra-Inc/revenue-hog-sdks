@@ -46,4 +46,6 @@ public abstract class NativeRevenueHogAttestSpec extends ReactContextBaseJavaMod
   public abstract boolean isReload();
 
   public abstract boolean isBrowser();
+
+  public abstract void isGuestAccount(String userId, Promise promise);
 }

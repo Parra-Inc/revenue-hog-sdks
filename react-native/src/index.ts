@@ -20,6 +20,7 @@ import type {
   FeedbackInput,
   FeedbackKind,
   FeedbackResult,
+  IdentifyOptions,
   PropertyValue,
   UserProperties,
   ChurnSurvey,
@@ -239,9 +240,21 @@ export const RevenueHog = {
   /**
    * Tell RevenueHog who this user is. Purchases reported before this call
    * (under the persisted anonymous id) are re-attributed to `userId`.
+   *
+   * One person should have one ID here. Call `reset()` when somebody signs out.
+   * A text that is no ID, such as `'null'`, is ignored.
+   *
+   * If your app also gives an ID to people who have not signed in, pass
+   * `isGuest`: `true` with such an ID. When that person signs in, the next ID
+   * takes over everything from the guest, and RevenueHog counts one user. The
+   * anonymous IDs of RevenueCat and Superwall are recognized without this, and
+   * so are the anonymous accounts of Firebase Authentication when your app uses
+   * the native Firebase SDK, as `@react-native-firebase/auth` does. When a guest
+   * account becomes a real one and keeps its ID, call `identify` with that ID
+   * again.
    */
-  identify(userId: string): Promise<void> {
-    return withClient('identify', (c) => c.identify(userId));
+  identify(userId: string, options?: IdentifyOptions): Promise<void> {
+    return withClient('identify', (c) => c.identify(userId, undefined, options));
   },
 
   /** Attach flat string key/values to the current user's profile. */
@@ -550,6 +563,7 @@ export type {
   FeedbackInput,
   FeedbackKind,
   FeedbackResult,
+  IdentifyOptions,
   PropertyValue,
   UserProperties,
   ChurnSurvey,

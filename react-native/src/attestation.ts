@@ -73,6 +73,12 @@ export interface AttestModule {
   isBrowser?(): boolean;
   /** iOS. The app's own pages, to tell apart in `rh_outside_link_opened`. Comes before `startAutomaticEvents`. */
   setOwnPages?(pages: string[]): void;
+  /**
+   * Whether this ID belongs to an anonymous account of Firebase Authentication,
+   * says the native Firebase SDK. Null when that is not in the app or knows
+   * another user. Optional: binaries built before 0.13.0 do not have it.
+   */
+  isGuestAccount?(userId: string): Promise<boolean | null>;
 }
 
 /**

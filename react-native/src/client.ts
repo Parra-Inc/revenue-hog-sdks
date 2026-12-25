@@ -26,12 +26,20 @@ import {
   purchaseOutcome,
   type PurchaseOutcome,
 } from './purchaseErrors';
-import { EVENTS_PATH, MAX_QUEUED, PersistentQueue } from './queue';
+import { EVENTS_PATH, IDENTIFY_PATH, isLogin, MAX_QUEUED, PersistentQueue } from './queue';
 import { deviceEvents } from './reactNative';
 import { screenName } from './sessionRecords';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
-import { byteLength, detectAsyncStorage, memoryStorage, readJson } from './storage';
+import { byteLength, detectAsyncStorage, IdentityStorage, memoryStorage, readJson } from './storage';
 import { detectDevice, type DeviceContext } from './device';
+import {
+  isMadeUp,
+  isNobody,
+  personBehind,
+  SECONDS_FOR_SOON,
+  type CurrentUser,
+  type Guest,
+} from './logins';
 import {
   detectRuntimeContext,
   nonEmpty,
@@ -69,6 +77,7 @@ import type {
   ChurnSurveyResult,
   AttributePurchaseInput,
   FetchLike,
+  IdentifyOptions,
   IdentifyPayload,
   Paywall,
   PaywallOptions,
@@ -81,7 +90,6 @@ import type {
   StorageAdapter,
 } from './types';
 
-const IDENTIFY_PATH = '/api/sdk/v1/identify';
 const ATTRIBUTE_PATH = '/api/sdk/v1/attribute';
 const PAYWALL_PATH = '/api/sdk/v1/paywall';
 const IMPRESSION_PATH = '/api/sdk/v1/paywall/impression';
@@ -104,6 +112,13 @@ const MAX_FEEDBACK_JSON = 8192;
 const EVENT_NAME_RE = /^[a-z][a-z0-9_]*$/;
 const MAX_ATTEMPTS = 3;
 const PAYWALL_CACHE_KEY = 'rh_paywall_cache';
+const USER_KEY = 'rh_user_id';
+const ANON_KEY = 'rh_anon_id';
+const GUEST_KEY = 'rh_guest';
+const EARLIER_IDS_KEY = 'rh_earlier_ids';
+const LOGINS_KEY = 'rh_logins';
+/** Earlier IDs and logins that are kept at most. */
+const MAX_REMEMBERED = 20;
 const SIGN_IN_PROVIDERS: readonly SignInProvider[] = [
   'google',
   'apple',
@@ -153,6 +168,12 @@ interface BufferedEvent {
   appUserId: string;
 }
 
+/** A login as it is written down: what the server hears, and what this device remembers. */
+interface Login {
+  request: IdentifyPayload;
+  guest?: Guest;
+}
+
 /** snake_case, starts with a letter, max 48 chars, `rh_` reserved. */
 export function validEventName(raw: unknown): string | null {
   if (typeof raw !== 'string') return null;
@@ -200,6 +221,8 @@ let refusals = 0;
 export class HogClient {
   private readonly baseUrl: string;
   private readonly storage: StorageAdapter;
+  /** For everything that belongs to the current user. */
+  private readonly identity: IdentityStorage;
   private readonly queue: PersistentQueue;
   private readonly fetchFn: FetchLike;
   private readonly log: Logger;
@@ -228,6 +251,13 @@ export class HogClient {
   private readonly openings: Openings;
   private readonly purchases = new PurchaseAttempts();
   private readonly signIns = new Echoes();
+  /** When the current user ID came, if it came in this launch. */
+  private loggedInAt: number | undefined;
+  /**
+   * Logins the server has not heard of. Storage has them too, in case the app
+   * ends. Undefined until storage was read.
+   */
+  private logins: Login[] | undefined;
   /** Set while the anonymous id is looked up or made, so that everyone who asks gets the same one. */
   private anonIdLookup: Promise<string> | undefined;
   /** serializes all operations so identify/attribute keep their order */
@@ -236,6 +266,7 @@ export class HogClient {
   constructor(config: RevenueHogConfig = {}, seams: ClientSeams = {}) {
     this.baseUrl = (config.baseUrl ?? 'https://revenuehog.dev').replace(/\/+$/, '');
     this.storage = config.storage ?? detectAsyncStorage() ?? memoryStorage();
+    this.identity = new IdentityStorage(this.storage);
     this.queue = new PersistentQueue(this.storage);
     // Every request, attestation included, carries the SDK header.
     this.fetchFn = withSdkHeader(config.fetch ?? ((url, init) => fetch(url, init)));
@@ -359,42 +390,24 @@ export class HogClient {
     this.log.error(`swallowed: ${e instanceof Error ? e.message : String(e)}`);
   }
 
-  identify(userId: string, attributes?: Record<string, string>): Promise<void> {
+  identify(userId: string, attributes?: Record<string, string>, options?: IdentifyOptions): Promise<void> {
+    const id = String(userId ?? '').trim();
+    const isGuest = options?.isGuest;
+    // Now, not when its turn comes: Firebase only knows who is signed in at the
+    // moment, and two IDs in one go are one person.
+    const at = this.now();
+    const found = typeof isGuest === 'boolean' ? undefined : this.guestAccount(id);
     return this.run(async () => {
-      const trimmed = userId?.trim();
-      if (!trimmed) {
-        this.log.warn('identify called with empty userId — ignored');
-        return;
-      }
-      const previous = await this.storage.getItem('rh_user_id');
-      // The first identify after anonymous use carries the anonymous id so
-      // the server merges that customer (opens, purchases) into this one.
-      const anonymousId = previous ? null : await this.appUserId();
-      if (previous !== trimmed) {
-        // The appUserId sent on paywall fetches is how purchases join
-        // experiment results; a cached answer from the old identity would
-        // leave the new one unlinked.
-        await this.storage.removeItem(PAYWALL_CACHE_KEY);
-      }
-      await this.storage.setItem('rh_user_id', trimmed);
-      if (previous !== trimmed) await this.sessions.userChanged(trimmed, anonymousId);
-      const payload = await this.identifyPayload(attributes);
-      if (anonymousId) payload.anonymousAppUserId = anonymousId;
-      // Events tracked before login, and anything still queued, must reach
-      // the server before this identify does: the merge moves what the
-      // anonymous user has at that moment, and anything later would land on
-      // a new anonymous user nothing merges. Session totals can wait for the
-      // next batch: their key ties them together before and after a login.
-      await this.flushEvents({ withSessions: false });
-      await this.sendBehindQueue(IDENTIFY_PATH, payload);
-      await this.reattributeSentTransactions(trimmed);
-      await this.flushQueue();
+      let guest: Guest | undefined;
+      if (typeof isGuest === 'boolean') guest = isGuest ? 'yes' : 'no';
+      else if ((await found) || isMadeUp(id)) guest = 'found';
+      await this.logIn(id, guest, at, attributes);
     });
   }
 
   setAttributes(attributes: Record<string, string>): Promise<void> {
     return this.run(async () => {
-      await this.send(IDENTIFY_PATH, await this.identifyPayload(attributes));
+      await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes));
     });
   }
 
@@ -435,17 +448,7 @@ export class HogClient {
 
   reset(): Promise<void> {
     return this.run(async () => {
-      await this.storage.removeItem('rh_user_id');
-      await this.storage.removeItem('rh_sent_txns');
-      await this.storage.removeItem(PAYWALL_CACHE_KEY);
-      // rh_install_id survives on purpose: it keys experiment assignment
-      // to the DEVICE, not to a user. Device enrollment (the device token
-      // and the App Attest key id) survives too: it is not tied to a user.
-      // Queued requests and buffered events keep the appUserId they were
-      // created with and still deliver.
-      const anonId = freshAnonId();
-      await this.storage.setItem('rh_anon_id', anonId);
-      await this.sessions.userChanged(anonId);
+      await this.startOver();
       this.log.info('reset, new anonymous id issued');
     });
   }
@@ -453,6 +456,9 @@ export class HogClient {
   /** Sends buffered events, then replays the offline queue. */
   flush(): Promise<void> {
     return this.run(async () => {
+      await this.identity.tryAgain();
+      // The app ended in the middle of a login.
+      await this.sendLogins();
       if (await this.flushEvents()) await this.flushQueue();
     });
   }
@@ -563,6 +569,7 @@ export class HogClient {
   private appMoved(state: string, at: number = this.now()): Promise<void> {
     this.openings.appState(state);
     const counted = this.sessions.appState(state, at);
+    if (state === 'active') void this.run(() => this.lookAgainAtGuest());
     // JavaScript can be stopped at any moment in the background, so the
     // session is stored before anything is sent.
     return state === 'background' ? counted.then(() => this.flush()) : counted;
@@ -793,7 +800,7 @@ export class HogClient {
       }
       const context = await this.openContext();
       const body = JSON.stringify({
-        appUserId: await this.appUserId(),
+        ...(await this.userWithProof()),
         bundleId: this.device.bundleId ?? 'unknown',
         platform: this.device.platform,
         ...(this.device.osVersion ? { osVersion: this.device.osVersion } : {}),
@@ -905,6 +912,224 @@ export class HogClient {
     await this.storage.setItem('rh_churn_handled', JSON.stringify([...handled].sort()));
   }
 
+  // ── logins ───────────────────────────────────────────────────────────────
+
+  private async logIn(
+    id: string,
+    guest: Guest | undefined,
+    at: number,
+    attributes?: Record<string, string>
+  ): Promise<void> {
+    if (isNobody(id)) {
+      this.log.warn(`identify: "${id}" is no user ID, ignored. If somebody signed out, call reset()`);
+      return;
+    }
+    await this.recallLogins();
+    const current = await this.currentUser(at);
+    const person = personBehind(id, guest && guest !== 'no', current);
+    switch (person) {
+      case 'known':
+        // The app speaks about this ID now. A guest who made it an account is
+        // none any more.
+        if (id === current?.id) await this.keepGuest(guest);
+        await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes));
+        await this.reattributeSentTransactions();
+        return;
+      case 'first':
+        break;
+      case 'guest':
+        this.log.info('identify: the guest signed in, both IDs are one user');
+        break;
+      case 'soon':
+        this.log.info(
+          `identify: a second ID within ${SECONDS_FOR_SOON} seconds, taken for the same user`
+        );
+        break;
+      case 'signedOut':
+        this.log.info('identify: a guest after a user with an account, so somebody new');
+        await this.startOver();
+        break;
+      case 'another':
+        this.log.warn(
+          'identify: another user ID without reset(), so this device now counts as another user. ' +
+            'If somebody signed out, call reset() at that moment. If it is the same person, pass ' +
+            '{ isGuest: true } with the ID they have before they sign in, or call identify only after that.'
+        );
+        await this.startOver({ keepsPurchases: true });
+    }
+    const request: IdentifyPayload = {
+      ...this.identifyPayload(id, attributes),
+      // The server merges the user it knows under this ID (opens, purchases)
+      // into the new one. It is also the proof that a previous user is ours.
+      anonymousAppUserId: await this.anonymousId(),
+    };
+    if (current && (person === 'guest' || person === 'soon')) {
+      request.previousAppUserId = current.id;
+      request.previousReason = person;
+      const earlier = [...(current.earlier ?? []), current.id].slice(-MAX_REMEMBERED);
+      await this.identity.setItem(EARLIER_IDS_KEY, JSON.stringify(earlier));
+    }
+    // Written down first, because JavaScript can be stopped at any moment, and
+    // a person whose login gets lost counts twice.
+    const login: Login = guest ? { request, guest } : { request };
+    await this.saveLogins([...(this.logins ?? []), login]);
+    await this.become(login);
+    this.loggedInAt = at;
+    await this.sendLogins();
+  }
+
+  /**
+   * Makes the one who logged in the current user. The ID comes last: as long as
+   * it is not there, the next launch sees that something is missing, and does
+   * all of this again.
+   */
+  private async become({ request, guest }: Login): Promise<void> {
+    // The appUserId sent on paywall fetches is how purchases join experiment
+    // results; a cached answer from the old identity would leave the new one
+    // unlinked.
+    await this.identity.removeItem(PAYWALL_CACHE_KEY);
+    const idSoFar = (await this.identity.getItem(USER_KEY)) || (await this.anonymousId());
+    await this.sessions.userChanged(request.appUserId, idSoFar);
+    // Nobody may be taken for a guest because of the one who was here until now.
+    await this.keepGuest(guest);
+    await this.identity.setItem(USER_KEY, request.appUserId);
+  }
+
+  /** Sends the logins that were written down, or puts them in the request queue. */
+  private async sendLogins(): Promise<void> {
+    await this.recallLogins();
+    if (!this.logins?.length) return;
+    for (let login = this.logins[0]; login; login = this.logins[0]) {
+      // Events tracked before login, and anything still queued, must reach
+      // the server before this identify does: the merge moves what the
+      // anonymous user has at that moment, and anything later would land on
+      // a new anonymous user nothing merges. Session totals can wait for the
+      // next batch: their key ties them together before and after a login.
+      await this.flushEvents({ withSessions: false });
+      if (!(await this.sendBehindQueue(IDENTIFY_PATH, login.request))) return;
+      await this.renameEvents(login.request);
+      await this.saveLogins(this.logins.slice(1));
+    }
+    await this.reattributeSentTransactions();
+  }
+
+  /**
+   * Events that a full queue did not take are still in the buffer. They come
+   * after the login now, when the user they name is gone.
+   */
+  private async renameEvents(login: IdentifyPayload): Promise<void> {
+    const old = [login.anonymousAppUserId, login.previousAppUserId];
+    await inTurn(async () => {
+      const buffer = await this.eventBuffer();
+      if (!buffer?.some((event) => old.includes(event.appUserId))) return;
+      await this.saveEventBuffer(
+        buffer.map((event) => (old.includes(event.appUserId) ? { ...event, appUserId: login.appUserId } : event))
+      );
+    }).catch((e) => this.swallow(e));
+  }
+
+  /**
+   * Reads what an earlier launch wrote down, once storage answers, and brings
+   * to an end what it did not get to.
+   */
+  private async recallLogins(): Promise<void> {
+    if (this.logins) return;
+    const stored = await readJson(this.identity, LOGINS_KEY);
+    if (stored === undefined) return;
+    const logins: Login[] = Array.isArray(stored)
+      ? stored.filter((login) => typeof login?.request?.appUserId === 'string')
+      : [];
+    const user = await this.identity.getItem(USER_KEY);
+    // Up to 0.12.0 everybody without an ID could become the user "null".
+    if (user && isNobody(user)) {
+      this.log.info(`"${user}" is no user ID, so this device starts over`);
+      await this.startOver({ keepsPurchases: true });
+    }
+    const last = logins[logins.length - 1];
+    if (last && last.request.appUserId !== user && last.request.anonymousAppUserId === (await this.anonymousId())) {
+      await this.become(last);
+    }
+    this.logins = logins;
+  }
+
+  private async saveLogins(logins: Login[]): Promise<void> {
+    this.logins = logins.slice(-MAX_REMEMBERED);
+    if (this.logins.length === 0) await this.identity.removeItem(LOGINS_KEY);
+    else await this.identity.setItem(LOGINS_KEY, JSON.stringify(this.logins));
+  }
+
+  /**
+   * Whoever comes next is not the one who was here. JavaScript can be stopped
+   * between any two of these, and nothing of the old user may be left once
+   * their ID is gone, so that one goes last. Their anonymous ID is removed and
+   * not written over, because storage that is full still takes things away.
+   */
+  private async startOver({ keepsPurchases = false } = {}): Promise<void> {
+    if (!keepsPurchases) await this.identity.removeItem('rh_sent_txns');
+    await this.identity.removeItem(PAYWALL_CACHE_KEY);
+    await this.identity.removeItem(GUEST_KEY);
+    await this.identity.removeItem(EARLIER_IDS_KEY);
+    // With the old one the server would take the next user for the same person.
+    await this.identity.removeItem(ANON_KEY);
+    await this.identity.removeItem(USER_KEY);
+    this.loggedInAt = undefined;
+    // rh_install_id survives on purpose: it keys experiment assignment
+    // to the DEVICE, not to a user. Device enrollment (the device token
+    // and the App Attest key id) survives too: it is not tied to a user.
+    // Queued requests and buffered events keep the appUserId they were
+    // created with and still deliver.
+    await this.sessions.userChanged(await this.anonymousId());
+  }
+
+  private async currentUser(at: number): Promise<CurrentUser | undefined> {
+    const id = await this.identity.getItem(USER_KEY);
+    if (!id) return undefined;
+    const guest = await this.identity.getItem(GUEST_KEY);
+    return {
+      id,
+      // A version before 0.13.0 did not write it down.
+      isGuest: guest ? guest !== 'no' : isMadeUp(id) || undefined,
+      earlier: await this.earlierIds(),
+      seconds: this.loggedInAt === undefined ? undefined : (at - this.loggedInAt) / 1000,
+    };
+  }
+
+  /** The IDs that the current user had on this device before. The app may go on reporting them. */
+  private async earlierIds(): Promise<string[]> {
+    const stored = await readJson(this.identity, EARLIER_IDS_KEY);
+    return Array.isArray(stored) ? stored.filter((id): id is string => typeof id === 'string') : [];
+  }
+
+  private async keepGuest(guest: Guest | undefined): Promise<void> {
+    if (guest) await this.identity.setItem(GUEST_KEY, guest);
+    else await this.identity.removeItem(GUEST_KEY);
+  }
+
+  /** Whether this is the ID of an anonymous Firebase account. Undefined when Firebase does not know it. */
+  private async guestAccount(id: string): Promise<boolean | undefined> {
+    const native = this.nativeModule();
+    const ask = native?.isGuestAccount;
+    if (typeof ask !== 'function') return undefined;
+    return (await withDeadline(() => ask.call(native, id), this.nativeContextWaitMs)) ?? undefined;
+  }
+
+  /**
+   * Someone can turn a guest account of Firebase into a real one and keep the
+   * ID, and the app has no reason to tell. The next person must not be taken
+   * for them then.
+   */
+  private async lookAgainAtGuest(): Promise<void> {
+    try {
+      if ((await this.identity.getItem(GUEST_KEY)) !== 'found') return;
+      const id = await this.identity.getItem(USER_KEY);
+      if (!id || (await this.guestAccount(id)) !== false) return;
+      await this.identity.removeItem(GUEST_KEY);
+      this.log.debug('the guest has an account now');
+    } catch {
+      // storage does not answer; the next look may find out
+    }
+  }
+
   // ── internals ────────────────────────────────────────────────────────────
 
   /**
@@ -987,7 +1212,7 @@ export class HogClient {
     const body = JSON.stringify({
       bundleId: this.device.bundleId ?? 'unknown',
       platform: this.device.platform,
-      appUserId: await this.appUserId(),
+      ...(await this.userWithProof()),
       kind: input.kind,
       message,
       ...(input.rating != null ? { rating: input.rating } : {}),
@@ -1061,16 +1286,19 @@ export class HogClient {
    * totals the server does not have yet; those also go alone. Undeliverable
    * batches are queued. An event stays in the buffer until the server or the
    * queue has it, because JavaScript can be stopped while a request is on its
-   * way, and an event that arrives twice is stored once. Returns false when a
-   * login still waits in the queue, which has just been tried then.
+   * way, and an event that arrives twice is stored once. So do the events of
+   * somebody whose login is still to be sent. Returns false when a login still
+   * waits in the queue, which has just been tried then.
    */
   private async flushEvents({ withSessions = true } = {}): Promise<boolean> {
     this.clearEventTimer();
+    await this.lookAgainAtGuest();
     const since = refusals;
     await this.gate.load();
     await this.recallInstallSource();
     const loggedIn = await this.sendQueuedLogin();
-    let sessions = withSessions && loggedIn ? await this.sessions.unsent() : [];
+    const loggingIn = new Set(this.logins?.map((login) => login.request.appUserId));
+    let sessions = withSessions && loggedIn && loggingIn.size === 0 ? await this.sessions.unsent() : [];
     const stored = await inTurn(async () => {
       const buffer = (await this.eventBuffer()) ?? [];
       if (buffer.some((event) => !event.id)) {
@@ -1081,7 +1309,9 @@ export class HogClient {
       return buffer;
     });
     // While nobody knows the switches, automatic events stay where they are.
-    const waiting = stored.filter((event) => this.gate.isKnown || !isAutomatic(event.name));
+    const waiting = stored.filter(
+      (event) => !loggingIn.has(event.appUserId) && (this.gate.isKnown || !isAutomatic(event.name))
+    );
     for (let i = 0; i < waiting.length || sessions.length > 0; i += MAX_BATCH) {
       const batch = waiting.slice(i, i + MAX_BATCH);
       const totals = sessions;
@@ -1092,8 +1322,11 @@ export class HogClient {
         sent = this.maySend(SESSIONS, since) ? totals : [];
         return events.length + sent.length > 0 ? this.eventsBody(events, sent) : null;
       };
-      // Totals alone need no second attempt, the next request has them again.
-      if (await this.deliver(EVENTS_PATH, body, allowed().length > 0 ? MAX_ATTEMPTS : 1)) {
+      // The network is gone when a login is still in the queue, and nothing may
+      // get there before it. Totals alone need no second attempt, the next
+      // request has them again.
+      const attempts = allowed().length > 0 ? MAX_ATTEMPTS : 1;
+      if (loggedIn && (await this.deliver(EVENTS_PATH, body, attempts))) {
         await this.sessions.accepted(sent);
       } else if (allowed().length > 0 && !(await this.enqueue(EVENTS_PATH, this.eventsBody(allowed())))) {
         return loggedIn; // nobody took them, so they stay in the buffer
@@ -1110,11 +1343,13 @@ export class HogClient {
    * as long as it has not heard of the new one. Returns whether none is left.
    */
   private async sendQueuedLogin(): Promise<boolean> {
-    const isQueued = async () =>
-      (await this.queue.load())?.some((item) => item.path === IDENTIFY_PATH) === true;
-    if (!(await isQueued())) return true;
+    if (!(await this.loginIsQueued())) return true;
     await this.flushQueue();
-    return !(await isQueued());
+    return !(await this.loginIsQueued());
+  }
+
+  private async loginIsQueued(): Promise<boolean> {
+    return (await this.queue.load())?.some(isLogin) === true;
   }
 
   /**
@@ -1279,7 +1514,7 @@ export class HogClient {
           fetchedAt: Date.now(),
           appUserId: user,
         };
-        await this.storage.setItem(PAYWALL_CACHE_KEY, JSON.stringify(cache));
+        await this.identity.setItem(PAYWALL_CACHE_KEY, JSON.stringify(cache));
       }
       return this.resolvePaywall(paywall, fallback);
     }
@@ -1347,7 +1582,7 @@ export class HogClient {
   }
 
   private async paywallCache(): Promise<Record<string, CachedPaywall>> {
-    const stored = await readJson(this.storage, PAYWALL_CACHE_KEY);
+    const stored = await readJson(this.identity, PAYWALL_CACHE_KEY);
     return stored && typeof stored === 'object' ? (stored as Record<string, CachedPaywall>) : {};
   }
 
@@ -1388,8 +1623,25 @@ export class HogClient {
   }
 
   private async appUserId(): Promise<string> {
-    const user = await this.storage.getItem('rh_user_id');
+    const user = await this.identity.getItem(USER_KEY);
     if (user) return user;
+    const anonymousId = await this.anonymousId();
+    // It would be another user at every launch.
+    if (this.identity.isRefused(ANON_KEY)) throw new Error('the anonymous ID cannot be stored');
+    return anonymousId;
+  }
+
+  /**
+   * The current user, for the requests that do not wait for a login. The server
+   * keeps the anonymous ID with a user they create, as on identify.
+   */
+  private async userWithProof(): Promise<Pick<IdentifyPayload, 'appUserId' | 'anonymousAppUserId'>> {
+    const appUserId = await this.appUserId();
+    const anonymousAppUserId = await this.anonymousId();
+    return appUserId === anonymousAppUserId ? { appUserId } : { appUserId, anonymousAppUserId };
+  }
+
+  private anonymousId(): Promise<string> {
     this.anonIdLookup ??= this.anonId().finally(() => {
       this.anonIdLookup = undefined;
     });
@@ -1397,18 +1649,16 @@ export class HogClient {
   }
 
   private async anonId(): Promise<string> {
-    const anon = await this.storage.getItem('rh_anon_id');
+    const anon = await this.identity.getItem(ANON_KEY);
     if (anon) return anon;
     const fresh = freshAnonId();
-    await this.storage.setItem('rh_anon_id', fresh);
+    await this.identity.setItem(ANON_KEY, fresh);
     return fresh;
   }
 
-  private async identifyPayload(
-    attributes?: Record<string, string>
-  ): Promise<IdentifyPayload> {
+  private identifyPayload(appUserId: string, attributes?: Record<string, string>): IdentifyPayload {
     return {
-      appUserId: await this.appUserId(),
+      appUserId,
       bundleId: this.device.bundleId ?? 'unknown',
       platform: this.device.platform,
       ...(this.device.osVersion ? { osVersion: this.device.osVersion } : {}),
@@ -1432,7 +1682,7 @@ export class HogClient {
     }
     if (sent) {
       sent[txn] = user;
-      await this.storage.setItem('rh_sent_txns', JSON.stringify(sent));
+      await this.identity.setItem('rh_sent_txns', JSON.stringify(sent));
     }
     const payload: AttributePayload = {
       appUserId: user,
@@ -1447,40 +1697,48 @@ export class HogClient {
 
   /** Undefined when storage does not answer. */
   private async sentTransactions(): Promise<Record<string, string> | undefined> {
-    const stored = await readJson(this.storage, 'rh_sent_txns');
+    const stored = await readJson(this.identity, 'rh_sent_txns');
     if (stored === undefined) return undefined;
     return stored && typeof stored === 'object' ? (stored as Record<string, string>) : {};
   }
 
-  private async reattributeSentTransactions(userId: string): Promise<void> {
+  private async reattributeSentTransactions(): Promise<void> {
+    const user = await this.appUserId();
     const sent = await this.sentTransactions();
     for (const [txn, sentAs] of Object.entries(sent ?? {})) {
-      if (sentAs !== userId) {
+      if (sentAs !== user) {
         await this.attributeNow({ originalTransactionId: txn });
       }
     }
   }
 
+  /**
+   * Never ahead of a login: the server would hear of the new user from this
+   * request, and only then that it is the one it knows.
+   */
   private async send(path: string, payload: unknown): Promise<void> {
+    await this.sendLogins();
     const body = JSON.stringify(payload);
-    if (await this.deliver(path, body, MAX_ATTEMPTS)) {
-      await this.flushQueue();
-    } else {
-      await this.enqueue(path, body);
-    }
+    if (!this.logins?.length && (await this.sendQueuedLogin())) await this.deliverOrQueue(path, body);
+    else await this.enqueue(path, body);
   }
 
   /**
    * Like `send`, but never ahead of the queue: with a backlog that will not
-   * drain right now, the request joins the end of it.
+   * drain right now, the request joins the end of it. Returns false when
+   * neither the server nor the queue took it.
    */
-  private async sendBehindQueue(path: string, payload: unknown): Promise<void> {
+  private async sendBehindQueue(path: string, payload: unknown): Promise<boolean> {
     await this.flushQueue();
-    if ((await this.queue.load())?.length) {
-      await this.enqueue(path, JSON.stringify(payload));
-      return;
-    }
-    await this.send(path, payload);
+    const body = JSON.stringify(payload);
+    const isEmpty = !(await this.queue.load())?.length;
+    return isEmpty ? this.deliverOrQueue(path, body) : this.enqueue(path, body);
+  }
+
+  private async deliverOrQueue(path: string, body: string): Promise<boolean> {
+    if (!(await this.deliver(path, body, MAX_ATTEMPTS))) return this.enqueue(path, body);
+    await this.flushQueue();
+    return true;
   }
 
   /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
@@ -1521,15 +1779,17 @@ export class HogClient {
    * its transaction was last reported for: identify re-sends each one for
    * the new user straight away, and the server keeps whichever link lands
    * last, so an older one replayed after that would hand the purchase back
-   * to a user the server has merged away. An event batch goes out without the
-   * automatic events that were switched off `since` it was read.
+   * to a user the server has merged away. Not while a login waits behind it:
+   * the server would hear of the new user from this request, and only then
+   * that it is the one it knows. An event batch goes out without the automatic
+   * events that were switched off `since` it was read.
    */
   private async currentBody(item: PendingRequest, since: number): Promise<Body> {
     if (item.path === EVENTS_PATH) {
       await this.gate.load();
       return () => filterEvents(item.body, (name) => this.maySend(name, since));
     }
-    if (item.path !== ATTRIBUTE_PATH) return item.body;
+    if (item.path !== ATTRIBUTE_PATH || (await this.loginIsQueued())) return item.body;
     try {
       const payload = JSON.parse(item.body) as AttributePayload;
       const owner = (await this.sentTransactions())?.[payload.originalTransactionId];

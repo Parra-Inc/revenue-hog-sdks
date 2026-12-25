@@ -1,0 +1,46 @@
+{
+  "about": "Who the person behind an ID given to identify is. The tests of all three SDKs run these cases. See 'Logins' in api-contract.md.",
+  "secondsForSoon": 10,
+  "people": [
+    { "case": "nobody had an ID here", "id": "u1", "is": "first" },
+    { "case": "a guest is the first one", "id": "g1", "isGuest": true, "is": "first" },
+
+    { "case": "the same ID, as at every launch", "current": { "id": "u1" }, "id": "u1", "is": "known" },
+    { "case": "the same ID, and the guest has made it an account", "current": { "id": "g1", "isGuest": true }, "id": "g1", "is": "known" },
+    { "case": "the guest's ID, reported again after the sign-in", "current": { "id": "u1", "earlier": ["g1"] }, "id": "g1", "is": "known" },
+    { "case": "the same, and the app says that it is a guest's", "current": { "id": "u1", "earlier": ["g0", "g1"] }, "id": "g1", "isGuest": true, "is": "known" },
+
+    { "case": "a guest signed in", "current": { "id": "g1", "isGuest": true }, "id": "u1", "is": "guest" },
+    { "case": "a guest signed in after days", "current": { "id": "g1", "isGuest": true, "seconds": 400000 }, "id": "u1", "isGuest": false, "is": "guest" },
+    { "case": "a guest got a new guest's ID", "current": { "id": "g1", "isGuest": true }, "id": "g2", "isGuest": true, "is": "guest" },
+
+    { "case": "a guest after somebody with an account", "current": { "id": "u1" }, "id": "g1", "isGuest": true, "is": "signedOut" },
+    { "case": "the same, however soon", "current": { "id": "u1", "seconds": 1 }, "id": "g1", "isGuest": true, "is": "signedOut" },
+    { "case": "the same, and the app said that it was an account", "current": { "id": "u1", "isGuest": false }, "id": "g1", "isGuest": true, "is": "signedOut" },
+
+    { "case": "two IDs in one go", "current": { "id": "x1", "seconds": 0 }, "id": "u1", "is": "soon" },
+    { "case": "two IDs in one go, and the second one is said to be an account", "current": { "id": "x1", "seconds": 3 }, "id": "u1", "isGuest": false, "is": "soon" },
+    { "case": "ten seconds are the most", "current": { "id": "x1", "seconds": 10 }, "id": "u1", "is": "soon" },
+    { "case": "and no longer", "current": { "id": "x1", "seconds": 10.5 }, "id": "u1", "is": "another" },
+    { "case": "a clock that was set back says nothing", "current": { "id": "x1", "seconds": -1 }, "id": "u1", "is": "another" },
+    { "case": "soon after an account", "current": { "id": "u1", "isGuest": false, "seconds": 1 }, "id": "u2", "is": "another" },
+
+    { "case": "another ID, and nobody knows whose the first one is", "current": { "id": "u1" }, "id": "u2", "is": "another" },
+    { "case": "another account", "current": { "id": "u1", "isGuest": false }, "id": "u2", "isGuest": false, "is": "another" },
+    { "case": "another account than the guest became", "current": { "id": "u1", "earlier": ["g1"] }, "id": "u2", "is": "another" }
+  ],
+  "nobody": [
+    "", " ", "null", "NULL", "(null)", "<null>", "nil", "none", "None", "undefined", "unidentified", "unknown", "NaN",
+    "no_user", "anonymous", "Guest", "true", "false", "0", "-1", "[]", "{}", "[object Object]", "not_authenticated",
+    "\u0000", "00000000-0000-0000-0000-000000000000", "  null\n"
+  ],
+  "somebody": [
+    "1", "00", "guest_17", "nullable", "user_null", "null@example.com", "00000000-0000-0000-0000-000000000001", "None of them"
+  ],
+  "guests": [
+    "$RCAnonymousID:87c6049c58069238dce29853916d624c", "$SuperwallAlias:7152E89E-60A6-4B2E-9C67-D7ED8F5BE372"
+  ],
+  "notGuests": [
+    "u1", "$rcanonymousid", "my$RCAnonymousID:1", "SuperwallAlias:7152E89E"
+  ]
+}

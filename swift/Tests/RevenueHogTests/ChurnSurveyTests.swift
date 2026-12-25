@@ -344,7 +344,7 @@ final class OpenPingTests: XCTestCase {
         let client = TestSupport.makeClient(transport: transport)
         let anon = await client.appUserId
         await client.identify(userId: "user_1")
-        await client.identify(userId: "user_2")
+        await client.identify(userId: "user_1")
         let identifies = transport.recorded.filter { $0.url.path == "/api/sdk/v1/identify" }
         XCTAssertEqual(identifies.first?.json["anonymousAppUserId"] as? String, anon)
         XCTAssertNil(identifies.last?.json["anonymousAppUserId"])

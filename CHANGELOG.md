@@ -17,6 +17,15 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   SDK can see by itself. Swift and React Native: `ownPages` in the options, to
   tell the app's own pages apart, for example the terms.
 
+### Changed
+- React Native: opens from notifications are read from `expo-notifications`, now
+  an optional peer dependency. The SDK only asks it for the last tap: it adds no
+  listener and clears nothing. Other libraries need one line,
+  `notificationOpened({ remote: true })`.
+- React Native: the native module has new methods. Without a new native build,
+  notifications, links, screens and what the app reports itself are recorded, and
+  the rest of the new events is not.
+
 ## 0.11.0 (2026-12-24)
 
 ### Added

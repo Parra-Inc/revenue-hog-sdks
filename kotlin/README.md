@@ -17,8 +17,9 @@ what Google cannot tell a server:
 - paywall products you change or A/B test from the dashboard, without an
   app update
 - a churn survey, funnel events and in-app feedback
-- how often people use the app, how they answer permission questions, who
-  backs out of a purchase, and whether the rating prompt appeared
+- how often people use the app and what brings them back, how they answer
+  permission questions, who backs out of a purchase, and whether the rating
+  prompt appeared
 
 It takes one line in `Application.onCreate()`. See
 [With and without the SDK](#with-and-without-the-sdk) for the full split,
@@ -175,6 +176,10 @@ app.
 | `RevenueHog.purchaseCancelled(productId?)`, `purchaseFailed(productId?, responseCode)` | What became of the purchase. Only for apps that do not use `billingListener`. |
 | `RevenueHog.restoreFinished(ok)` | A restore was tried, and whether it worked. |
 | `RevenueHog.manageSubscriptionOpened()` | Call it when you open Google Play's subscription page. |
+| `RevenueHog.notificationOpened(remote?, button?)` | Somebody opened the app from a notification that it built itself. A push that Firebase shows is seen without it. |
+| `RevenueHog.signInFinished(provider, result)` | A sign-in ended. `SignInProvider` has `GOOGLE`, `APPLE`, `FACEBOOK`, `MICROSOFT`, `GITHUB`, `X`, `DISCORD`, `PASSKEY` and `OTHER`, `SignInResult` has `FINISHED`, `CANCELLED` and `FAILED`. |
+| `RevenueHog.screen(name)` | Which screen is showing, for Compose and fragments. Needs `AutomaticEvent.SCREENS`. |
+| `RevenueHog.openedFromLink(uri)` | A link opened the app. Only for activities without AndroidX, see [Good to know](#good-to-know). |
 | `RevenueHog.sendFeedback(kind, message, rating?, data?, metadata?, onResult?)` | Sends in-app feedback (`FeedbackKind.BUG`, `IDEA`, `QUESTION`, `PRAISE`) with device context. `onResult` gets `FeedbackResult.Sent(id)`, `Queued` (offline or rate limited, delivered later) or `Rejected(reason)` (invalid input, refused by the server, or could not be saved). |
 | `RevenueHog.paywall(entitlement, fallback, forceVariant?, onResult)` | Fetches the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. `onResult` runs off the main thread. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
@@ -201,7 +206,7 @@ RevenueHog.configure(this, Options(
 | `enableChurnSurveyAutoTrigger` | `true` | `false` makes `checkPurchasesForChurn` and `autoRenewChanged` do nothing. |
 | `enableInTests` | `false` | `true` keeps the SDK on in a test run, see [Tests and store robots](#tests-and-store-robots). |
 | `enableAutomaticEvents` | `true` | `false` records nothing automatically, whatever the run time switch says. |
-| `automaticEvents` | `AutomaticEvent.STANDARD` | The groups of [automatic events](#automatic-events) to record. The default is all of them. |
+| `automaticEvents` | `AutomaticEvent.STANDARD` | The groups of [automatic events](#automatic-events) to record. The default is every group but `SCREENS`, `LAUNCH_TIME`, `STABILITY` and `COPIES`. |
 
 ### Tests and store robots
 
@@ -318,7 +323,8 @@ Install Referrer or your ad network's SDK for Android install attribution.
 ## Automatic events
 
 The SDK records a short list of things by itself. It uses public Android API
-only and never reads any content.
+only and never reads any content. Every event and value is listed in
+[docs/automatic-events.md](../docs/automatic-events.md).
 
 | Group | What is recorded | What you do |
 |---|---|---|
@@ -327,19 +333,86 @@ only and never reads any content.
 | `PURCHASES` | A purchase that was started, cancelled or failed (and why), and restores | `billingListener` covers cancelled and failed. One line for the others. |
 | `REVIEW_PROMPT` | Whether the rating prompt appeared, and for how many seconds | One line |
 | `MANAGE_SUBSCRIPTION` | Someone went to manage their subscription | One line |
+| `NOTIFICATIONS` | Someone opened the app from a notification | Nothing for pushes that Firebase shows. [One line](#notifications-you-build-yourself) for all others. |
+| `LINKS` | A link opened the app, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. | Nothing |
+| `SIGN_IN` | A sign-in finished, was cancelled or failed, and with which provider. Never who it was. | One line |
+| `WIDGETS` | How many of your widgets are on the home screen | Nothing |
+
+Four more groups stay off until you ask for them:
+
+| Group | What is recorded | What you do |
+|---|---|---|
+| `SCREENS` | Which screens people see, and which one they leave the app from | Nothing for activities. [One line](#screens) for Compose and fragments. |
+| `LAUNCH_TIME` | How long the app takes to start | Nothing |
+| `STABILITY` | That the app crashed, stopped responding or ran out of memory, and in which version. Not where in your code, so keep your crash reporter. | Nothing |
+| `COPIES` | That something was copied in the app, never what | Nothing |
+
+```kotlin
+RevenueHog.configure(this, Options(
+    automaticEvents = AutomaticEvent.STANDARD + AutomaticEvent.SCREENS + AutomaticEvent.STABILITY,
+))
+```
+
+The lines for what the SDK cannot see by itself:
 
 ```kotlin
 RevenueHog.reviewPromptRequested()         // right before launchReviewFlow
 RevenueHog.purchaseStarted("pro_yearly")   // right before launchBillingFlow
 RevenueHog.restoreFinished(ok = true)      // when a restore is done
 RevenueHog.manageSubscriptionOpened()      // when you open Google Play's subscription page
+RevenueHog.signInFinished(SignInProvider.GOOGLE, SignInResult.FINISHED)
 
 // Only when you do not use billingListener:
 RevenueHog.purchaseCancelled("pro_yearly")
 RevenueHog.purchaseFailed("pro_yearly", billingResult.responseCode)
 ```
 
-Good to know:
+### Notifications you build yourself
+
+A push that Firebase shows is recognized when it opens the app. A reminder of
+your own, a data message you turn into a notification, or a push from another
+service looks like any other start, so mark its intent and say so:
+
+```kotlin
+// Where you build it, for setContentIntent:
+val open = Intent(context, MainActivity::class.java).putExtra("from_reminder", true)
+
+// In MainActivity, called from onCreate when savedInstanceState is null, and from onNewIntent:
+private fun lookAt(intent: Intent) {
+    val isFromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+    if (intent.hasExtra("from_reminder") && !isFromRecents) {
+        RevenueHog.notificationOpened(remote = false) // true for a push from a server
+    }
+}
+```
+
+### Screens
+
+With `AutomaticEvent.SCREENS` on, an activity counts under the name of its
+class. An app with one activity and many screens says which one is showing,
+for example with Compose Navigation:
+
+```kotlin
+@Composable
+fun CountScreens(navController: NavController) {
+    DisposableEffect(navController) {
+        val listener = NavController.OnDestinationChangedListener { _, destination, _ ->
+            destination.route?.let(RevenueHog::screen)
+        }
+        navController.addOnDestinationChangedListener(listener)
+        onDispose { navController.removeOnDestinationChangedListener(listener) }
+    }
+}
+```
+
+`destination.route` is the pattern, such as `orders/{id}`. Never send a route
+with its values filled in, a title someone typed, a name or an ID: a screen
+needs a fixed name, at most 60 characters long, and a day has room for 30 of
+them. With typed routes the pattern begins with your package, so take
+`destination.route?.substringAfterLast('.')`. In a fragment, call
+`RevenueHog.screen("Cart")` in `onResume`.
+
+### Good to know
 
 - **Sessions.** A session ends when the app goes to the background. Someone
   who is back within 30 seconds goes on with the same one. A rotation or a
@@ -355,6 +428,29 @@ Good to know:
   again is not recorded, because Android does that by itself too, for example
   when a one time permission runs out. Nothing is recorded on Android 12.0
   (API 31), where asking the system about it keeps activities in memory.
+- **What opened the app.** The SDK sees it when `configure()` runs in
+  `Application.onCreate()`. Called later, it misses the push or link that
+  started the app.
+- **Links.** A link counts when it opens the app or brings it back to the
+  front. It does not count while the app is in use, when it is the way back
+  from a sign-in, or when it comes from your own app, like a tap on its
+  widget. The domain is known from Android 12 on, and only sent when your
+  manifest declares it. A link that reaches an activity which is there already
+  is seen through AndroidX (`androidx.activity` 1.5 or later), if your
+  `onNewIntent` calls `super`. In an activity that is not one of AndroidX's,
+  add `RevenueHog.openedFromLink(intent.data)` there.
+- **Screens.** A name you give within half a second replaces the name of the
+  activity's class. Activities that libraries bring along, such as Google's
+  purchase sheet, are left out: yours are those whose class name begins like
+  your application ID or like your launcher activity, up to the second dot.
+- **Launch time.** From the start of the process to the first activity in
+  front, and only when somebody opened the app. Before Android 15 this needs
+  `configure()` in `Application.onCreate()`.
+- **Stability.** Android 11 and later say at the next launch how the last one
+  ended. The first look only takes note. Being closed by a person, replaced by
+  an update or ended in the background is not recorded.
+- **What travels with the sessions.** `WIDGETS`, `SCREENS` and `LAUNCH_TIME`
+  are part of the totals of the day, so they need `SESSIONS` too.
 - **Limits.** At most 50 of one name per install and day. The names start
   with `rh_` and do not count toward your 32.
 
@@ -363,6 +459,7 @@ Good to know:
 ```kotlin
 Options(enableAutomaticEvents = false)                          // nothing automatic
 Options(automaticEvents = setOf(AutomaticEvent.SESSIONS))       // only these groups
+Options(automaticEvents = AutomaticEvent.STANDARD - AutomaticEvent.LINKS)  // all but one
 RevenueHog.setAutomaticEventsEnabled(false)                     // at run time, remembered
 ```
 
@@ -389,6 +486,15 @@ In Google Play's Data safety form, all of this is **App interactions**, under
 App activity: collected for analytics, linked to the user, and not used for
 ads. An app that uses `track` declares that already. The answers in the form
 are yours to give, and they cover the features your app really uses.
+
+Two of the groups that are off by default are something else. An app that asks
+for them adds this under App info and performance, also for analytics and
+linked to the user:
+
+| Group | Data type |
+|---|---|
+| `STABILITY` | **Crash logs** |
+| `LAUNCH_TIME` | **Diagnostics** |
 
 ## Churn survey
 
@@ -464,6 +570,7 @@ next UTC day.
 | Churn survey when a subscriber turns off auto-renew | Yes |
 | Funnel events and in-app feedback | Yes |
 | Sessions, permission answers, cancelled purchases, the rating prompt | Yes |
+| Opens from notifications and links, sign-ins, screens, crashes | Yes |
 | Users who never pay counted as customers | Yes |
 
 ## Behavior notes

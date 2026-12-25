@@ -1,4 +1,5 @@
 import type { Logger } from './logger';
+import { nativeModule } from './reactNative';
 import type { FetchLike, StorageAdapter } from './types';
 
 const CHALLENGE_PATH = '/api/sdk/v1/attest/challenge';
@@ -54,6 +55,13 @@ export interface AttestModule {
   stopAutomaticEvents?(): void;
   /** Android: the app is about to ask for the rating prompt. */
   reviewPromptRequested?(): void;
+  /**
+   * `configure()` was called, which is where the time a launch took ends. This
+   * one and the next are optional: binaries built before 0.12.0 do not have them.
+   */
+  configured?(): void;
+  /** iOS. The app's own pages, to tell apart in `rh_outside_link_opened`. Comes before `startAutomaticEvents`. */
+  setOwnPages?(pages: string[]): void;
 }
 
 /**
@@ -82,20 +90,8 @@ export function attestationHeaders(outcome: AttestationOutcome): Record<string, 
  * session then goes out unattested, exactly as before.
  */
 export function detectAttestModule(): AttestModule | undefined {
-  try {
-    const rn = require('react-native') as
-      | {
-          TurboModuleRegistry?: { get?: (name: string) => unknown };
-          NativeModules?: Record<string, unknown>;
-        }
-      | undefined;
-    const found = (rn?.TurboModuleRegistry?.get?.('RevenueHogAttest') ??
-      rn?.NativeModules?.RevenueHogAttest) as AttestModule | null | undefined;
-    if (found && typeof found.isSupported === 'function') return found;
-  } catch {
-    // not running inside react-native (tests, node), or no such module
-  }
-  return undefined;
+  const found = nativeModule('RevenueHogAttest') as AttestModule | undefined;
+  return typeof found?.isSupported === 'function' ? found : undefined;
 }
 
 /** A non-2xx answer from the attest endpoints. */

@@ -43,3 +43,39 @@ export function platformOS(): string | undefined {
     return undefined;
   }
 }
+
+/** A native module by its name, in the old architecture and the new one. Undefined when this build has none. */
+export function nativeModule(name: string): unknown {
+  try {
+    const rn = require('react-native') as
+      | {
+          TurboModuleRegistry?: { get?: (name: string) => unknown };
+          NativeModules?: Record<string, unknown>;
+        }
+      | undefined;
+    return rn?.TurboModuleRegistry?.get?.(name) ?? rn?.NativeModules?.[name] ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** The slice of `Linking` the SDK uses. */
+export interface Linking {
+  getInitialURL?: () => Promise<string | null>;
+  addEventListener?: (type: 'url', listener: (event: { url?: unknown }) => void) => Subscription;
+}
+
+/**
+ * `Linking`, or undefined where there is none. On iOS it throws as soon as it is
+ * loaded without its native code, and Metro reports that as a fatal error even
+ * inside try/catch, so that code is looked up first.
+ */
+export function linking(): Linking | undefined {
+  if (platformOS() === 'ios' && !nativeModule('LinkingManager')) return undefined;
+  try {
+    const rn = require('react-native') as { Linking?: Linking } | undefined;
+    return rn?.Linking;
+  } catch {
+    return undefined;
+  }
+}

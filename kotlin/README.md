@@ -176,7 +176,7 @@ app.
 | `RevenueHog.purchaseCancelled(productId?)`, `purchaseFailed(productId?, responseCode)` | What became of the purchase. Only for apps that do not use `billingListener`. |
 | `RevenueHog.restoreFinished(ok)` | A restore was tried, and whether it worked. |
 | `RevenueHog.manageSubscriptionOpened()` | Call it when you open Google Play's subscription page. |
-| `RevenueHog.notificationOpened(remote?, button?)` | Somebody opened the app from a notification that it built itself. A push that Firebase shows is seen without it. |
+| `RevenueHog.notificationOpened(remote?, button?)` | Somebody opened the app from a notification that it built itself. A push that Firebase shows is seen without it, except in activities without AndroidX, see [Good to know](#good-to-know). |
 | `RevenueHog.signInFinished(provider, result)` | A sign-in ended. `SignInProvider` has `GOOGLE`, `APPLE`, `FACEBOOK`, `MICROSOFT`, `GITHUB`, `X`, `DISCORD`, `PASSKEY` and `OTHER`, `SignInResult` has `FINISHED`, `CANCELLED` and `FAILED`. |
 | `RevenueHog.screen(name)` | Which screen is showing, for Compose and fragments. Needs `AutomaticEvent.SCREENS`. |
 | `RevenueHog.openedFromLink(uri)` | A link opened the app. Only for activities without AndroidX, see [Good to know](#good-to-know). |
@@ -431,19 +431,28 @@ them. With typed routes the pattern begins with your package, so take
 - **What opened the app.** The SDK sees it when `configure()` runs in
   `Application.onCreate()`. Called later, it misses the push or link that
   started the app.
+- **Pushes from Firebase.** They are known by the ID that Firebase puts into the
+  intent, and each counts once. One that reaches an activity which is there
+  already is seen through AndroidX (`androidx.activity` 1.5 or later), if your
+  `onNewIntent` calls `super`. In an activity that is not one of AndroidX's, like
+  Flutter's, add this there:
+  `if (intent.hasExtra("google.message_id")) RevenueHog.notificationOpened(remote = true)`.
 - **Links.** A link counts when it opens the app or brings it back to the
   front. It does not count while the app is in use, when it is the way back
-  from a sign-in, or when it comes from your own app, like a tap on its
-  widget. The domain is known from Android 12 on, and only sent when your
-  manifest declares it. An app that opens every web page, like a browser, sends
-  neither the domain nor the campaign of one. A link that reaches an activity
-  which is there already is seen through AndroidX (`androidx.activity` 1.5 or
-  later), if your `onNewIntent` calls `super`. In an activity that is not one of
-  AndroidX's, add `RevenueHog.openedFromLink(intent.data)` there.
+  from a sign-in, or when it comes from your own app, like a tap on its widget.
+  After one from a web page, Android cannot always tell where the next one
+  comes from, and then it does not count either. The domain is known from
+  Android 12 on, and only sent when your manifest declares it. An app that
+  opens every web page, like a browser, sends neither the domain nor the
+  campaign of one. A link that reaches an activity which is there already is
+  seen through AndroidX (`androidx.activity` 1.5 or later), if your
+  `onNewIntent` calls `super`. In an activity that is not one of AndroidX's,
+  add `RevenueHog.openedFromLink(intent.data)` there.
 - **Screens.** A name you give within half a second replaces the name of the
   activity's class. Activities that libraries bring along, such as Google's
   purchase sheet, are left out: yours are those whose class name begins like
-  your application ID or like your launcher activity, up to the second dot.
+  your application ID or like your launcher activity. What counts is the domain
+  in it, `com.acme` or `uk.co.acme`.
 - **Launch time.** From the start of the process to the first activity in
   front, and only when somebody opened the app. Before Android 15 this needs
   `configure()` in `Application.onCreate()`.

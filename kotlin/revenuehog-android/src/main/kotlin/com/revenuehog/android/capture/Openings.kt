@@ -3,6 +3,7 @@ package com.revenuehog.android.capture
 import android.app.Activity
 import android.app.Application
 import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -38,6 +39,9 @@ internal class Openings(
 
     /** The last intent, because the same one can come in two ways. */
     private var last: WeakReference<Intent>? = null
+
+    /** The activity that is being created with a saved state. */
+    private var restored: WeakReference<Activity>? = null
 
     /**
      * Starts in an app whose activity is there already, because its JavaScript
@@ -92,11 +96,21 @@ internal class Openings(
         if (isWatching) arrived(activity, intent)
     }
 
+    /** What the system has saved. An app may pass on less, null for example, to have no fragment restored. Android 10 and later. */
+    override fun onActivityPreCreated(activity: Activity, savedInstanceState: Bundle?) {
+        if (savedInstanceState != null) restored = WeakReference(activity)
+    }
+
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         firstIsRead.set(true)
         ifAndroidX { newIntents.listen(activity) }
-        // With a saved state it is an activity from before, and its intent was seen when it came.
-        if (savedInstanceState == null) arrived(activity, activity.intent)
+        val intent = activity.intent
+        if (savedInstanceState == null && restored?.get() !== activity) {
+            arrived(activity, intent)
+        } else {
+            // An activity from before, and its intent was seen when it came. The app may still hand it to its own onNewIntent.
+            last = intent?.let { WeakReference(it) }
+        }
     }
 
     /** Listens to an activity that was there before anybody watched. Its first intent may be old, so nobody reads it. */
@@ -108,25 +122,37 @@ internal class Openings(
     private fun arrived(activity: Activity, intent: Intent?, isFirst: Boolean = false, mayBeOld: Boolean = false) = quietly {
         if (intent == null || intent === last?.get()) return@quietly
         last = WeakReference(intent)
-        val sender = sender(activity)
-        // The list of recent apps opens an activity with the intent it once had, and so does
-        // the system UI of Android 17 after the update of an app that was in front.
-        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0 || sender == SYSTEM_UI) return@quietly
+        if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return@quietly
         val tick = SystemClock.elapsedRealtime()
         val cold = isFirst || presence.isCold(tick)
+        val isLink = intent.action == Intent.ACTION_VIEW && (isFirst || !presence.isInUse(tick))
+        // Up to Android 7.1 a thread of the app that copies the extras must not meet one that unpacks them.
+        if (Build.VERSION.SDK_INT < 26 && intent === activity.intent) {
+            main.post { quietly { read(activity, intent, isLink, cold, mayBeOld) } }
+        } else {
+            read(activity, intent, isLink, cold, mayBeOld)
+        }
+    }
+
+    private fun read(activity: Activity, intent: Intent, isLink: Boolean, cold: Boolean, mayBeOld: Boolean) {
         val push = pushIn(intent)
+        if (push == null && !isLink) return
+        val sender = sender(activity, intent)
+        // The system UI of Android 17 opens an activity with the intent it once had, after the update of an app that was in front.
+        if (sender == SYSTEM_UI) return
         if (push != null) {
-            pushOpened(push, cold, mayBeOld)
-        } else if (intent.action == Intent.ACTION_VIEW && (isFirst || !presence.isInUse(tick))) {
+            // An app may hand the extras on to its next activity, or start one again for a new language.
+            if (pushes.isNew(push)) pushOpened(push, cold, mayBeOld)
+        } else if (sender != UNKNOWN && sender != app.packageName) {
             // From the app itself, which is also how a tap on its own notification or widget looks.
-            if (sender != app.packageName) intent.dataString?.let { linkOpened(it, activity, cold, mayBeOld) }
+            intent.dataString?.let { linkOpened(it, activity, cold, mayBeOld) }
         }
     }
 
     /**
      * Firebase puts the ID of a push it showed by itself into the intent.
      * `extras` is a copy, so the app's own are still as they came when it
-     * reads them.
+     * reads them, unless a push or a link opened it: [sender] looks into those.
      */
     private fun pushIn(intent: Intent): String? = try {
         intent.extras?.getString(FIREBASE_MESSAGE_ID)
@@ -135,7 +161,14 @@ internal class Openings(
     }
 
     /** The app an intent came from. It can be made up, and then only keeps the sender's own link from being counted. */
-    private fun sender(activity: Activity): String? = activity.referrer?.takeIf { it.scheme == "android-app" }?.host
+    private fun sender(activity: Activity, intent: Intent): String? {
+        val present = activity.intent
+        // `getReferrer()` answers from the intent the activity still has, and a browser puts the page into that.
+        if (present != null && present !== intent && (present.hasExtra(Intent.EXTRA_REFERRER) || present.hasExtra(Intent.EXTRA_REFERRER_NAME))) {
+            return if (intent.hasExtra(Intent.EXTRA_REFERRER) || intent.hasExtra(Intent.EXTRA_REFERRER_NAME)) null else UNKNOWN
+        }
+        return activity.referrer?.takeIf { it.scheme == "android-app" }?.host
+    }
 
     private inline fun ifAndroidX(work: () -> Unit) {
         if (withoutAndroidX) return
@@ -150,8 +183,25 @@ internal class Openings(
     private companion object {
         const val FIREBASE_MESSAGE_ID = "google.message_id"
         const val SYSTEM_UI = "com.android.systemui"
+        const val UNKNOWN = "?"
+
+        /** The pushes that were opened in this process. */
+        val pushes = Latest(10)
 
         /** The first activity of a process has one intent, however often JavaScript starts anew. */
         val firstIsRead = AtomicBoolean()
+    }
+}
+
+/** Knows the last [max] names it was asked for. */
+internal class Latest(private val max: Int) {
+    private val names = ArrayDeque<String>()
+
+    @Synchronized
+    fun isNew(name: String): Boolean {
+        if (name in names) return false
+        if (names.size == max) names.removeFirst()
+        names.addLast(name)
+        return true
     }
 }

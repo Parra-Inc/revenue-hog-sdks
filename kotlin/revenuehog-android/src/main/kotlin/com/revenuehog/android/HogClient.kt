@@ -281,6 +281,10 @@ internal class HogClient(
         onAutomaticEvents(enabled)
     }
 
+    /** Whether it is worth to watch for [name]: the app and the last list of the server leave it on. */
+    fun mayRecord(name: String): Boolean =
+        automatic.allows(name) && (name !in AutomaticGate.EXTRAS || automatic.allows(AutomaticGate.SESSION))
+
     /** Records something the SDK noticed by itself, unless it is switched off. */
     fun recordAutomatic(name: String, properties: Map<String, Any?> = emptyMap(), at: Long = now()) =
         automaticTask { tick -> record(name, properties, at, tick) }

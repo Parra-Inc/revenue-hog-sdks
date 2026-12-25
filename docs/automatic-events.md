@@ -412,9 +412,14 @@ to the front. Swiping one away is not an open.
   libraries need `notificationOpened()` in the app's own handler. Firebase's
   `getInitialNotification` is never called, because it answers only once.
 - **Android.** A push that Firebase shows by itself opens the app with
-  `google.message_id` in the intent. One the app builds itself looks like any
-  other start, so it needs `notificationOpened()`. `configure()` has to run in
-  `Application.onCreate()`, or the push that started the app is missed.
+  `google.message_id` in the intent. That key is not part of Android: it is from
+  Firebase's open source code. One ID counts once per process, because an app may
+  hand the extras on to its next activity. A push for an activity that is there
+  already is seen like a link, through AndroidX, and elsewhere needs
+  `notificationOpened(remote = true)` in `onNewIntent`. One the app builds itself
+  looks like any other start, so it needs `notificationOpened()`. `configure()`
+  has to run in `Application.onCreate()`, or the push that started the app is
+  missed.
 - Nothing of the notification is read: no text, no data, no category.
 
 ## Links
@@ -460,6 +465,10 @@ What does not count:
   goes to an activity of a library, because payment and sign-in libraries bring
   their own for the way back, and an activity the system opens again by itself,
   for example after an update of an app that was in front.
+- On Android a later link of which nobody can tell where it comes from. While an
+  activity still has the intent of a web page, the system answers with that page
+  when it is asked about a new one. A link from another web page counts, and one
+  from a mail is missed then.
 - On iPhone and iPad a tap on the app's own widget, where the system says that it
   was one: the widget has no link, or one that starts with https. A link with the
   app's own scheme in a widget looks like any other and counts as `app`. In React
@@ -605,7 +614,9 @@ version, not where in the code: it does not replace a crash reporter.
   responding" is `rh_app_hung`, and being ended for memory while it was visible
   is `rh_app_out_of_memory`. The first look only remembers where it is. One end
   counts per process, and none that is older than 7 days. A crash or a hang in the
-  background counts too. Android does not say how long a hang took.
+  background counts too. A fault in native code that the app survived does not:
+  Android 14 and later look for those in a few launches. Android does not say how
+  long a hang took.
 - The event has the time it happened, when the system tells it. Apple only tells
   the period of a report, so there it is the end of that. The user is the one who
   is known now, and `version` is left out when a report covers more than one.
@@ -615,9 +626,9 @@ version, not where in the code: it does not replace a crash reporter.
 
 Off until the app asks for them. That something was copied inside the app, from
 the notification the system posts to the app itself. The clipboard is never read,
-so iOS shows no paste banner. Two notices within a second are one copy. The first
-second after the app became active does not count, because iOS then also reports
-what was copied elsewhere.
+so iOS shows no paste banner. Two notices within a second are one copy. On iPhone
+and iPad the first second after the app became active does not count, because iOS
+then also reports what was copied elsewhere.
 
 ## Rules for the code
 
@@ -666,8 +677,10 @@ what was copied elsewhere.
    `rh_settings_opened`, `rh_app_store_page_opened`, `rh_notification_opened` or
    `rh_opened_from_link` within 5 seconds counts once.
 10. A name on the server's list, or a group that is off, at launch means that its
-    method is not wrapped at all. A hook that misbehaves can be stopped for
-    everyone without an app update, from their next launch on.
+    method is not wrapped at all, and on Android that nobody watches for it. A
+    hook that misbehaves can be stopped for everyone without an app update, from
+    their next launch on. On Android what has to see the first activity begins
+    with `configure()`, before the list is read, and stops a moment later.
 
 ## Privacy
 

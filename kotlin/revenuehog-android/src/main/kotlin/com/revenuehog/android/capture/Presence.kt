@@ -1,8 +1,23 @@
 package com.revenuehog.android.capture
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.app.ActivityManager.RunningAppProcessInfo
 import android.app.Application
 import android.os.SystemClock
+
+/**
+ * Whether the person is using the app right now, as the system sees it. False
+ * for a process started for a push, a job, a broadcast or a foreground
+ * service. A process that the app in front uses is as important as that one,
+ * and then the system gives a reason: the home screen, for a widget with a list.
+ */
+internal fun isInFront(): Boolean {
+    val state = RunningAppProcessInfo()
+    ActivityManager.getMyMemoryState(state)
+    return state.importance == RunningAppProcessInfo.IMPORTANCE_FOREGROUND &&
+        state.importanceReasonCode == RunningAppProcessInfo.REASON_UNKNOWN
+}
 
 /**
  * How the app has been on screen in this process, to tell whether something

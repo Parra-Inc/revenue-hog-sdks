@@ -29,7 +29,10 @@ internal class Exit(
 
     /** Android 17 ends apps that use too much. It has no reason of its own for that before version 37.2. */
     private fun isForMemory(): Boolean = reason == LOW_MEMORY || reason == MEMORY_LIMITER ||
-        (reason == OTHER && description.orEmpty().startsWith("MemoryLimiter"))
+        (reason == OTHER && "MemoryLimiter" in description.orEmpty())
+
+    /** Android 14 and later look for faults in native code in a few launches. The app goes on after one. */
+    val isSurvived: Boolean get() = reason == CRASH_NATIVE && "recoverable_crash" in description.orEmpty()
 
     companion object {
         /** `ApplicationExitInfo.REASON_*`. */
@@ -76,7 +79,7 @@ internal class ExitMemory(
 ) {
     fun update(all: List<Exit>, now: Long): List<Failure> {
         // While the clock was set ahead, times came about that would hide everything until then.
-        val exits = all.filter { it.at <= now }
+        val exits = all.filter { it.at <= now && !it.isSurvived }
         val before = memory.read(KEY)?.split(' ', limit = 3)?.takeIf { it.size == 3 }
         val seenUntil = before?.get(0)?.toLongOrNull()?.takeIf { it <= now }
         val lastPid = before?.get(1)?.toIntOrNull()

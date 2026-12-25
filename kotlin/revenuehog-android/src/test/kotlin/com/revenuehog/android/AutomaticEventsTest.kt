@@ -521,6 +521,32 @@ class AutomaticEventsTest {
     }
 
     @Test
+    fun `nobody has to watch for what the server's list stops`() {
+        val all = AutomaticEvent.values().toSet()
+        val names = all.flatMap { it.names.asList() }
+        val transport = FakeTransport()
+
+        /** What the launch after the one that got [list] watches for. */
+        fun watched(list: String, groups: Set<AutomaticEvent> = all): List<String> {
+            transport.bodies.add("""{"ok":true,"automaticOff":$list}""")
+            client(transport).run {
+                track("tap")
+                flush()
+            }
+            return client(FakeTransport(), groups = groups).let { next -> names.filter(next::mayRecord) }
+        }
+        assertEquals(names, watched("[]"))
+        assertEquals(emptyList<String>(), watched("""["*"]"""))
+        assertEquals(names - "rh_content_copied", watched("""["rh_content_copied"]"""))
+        assertEquals(
+            "three of them travel with the sessions",
+            names - setOf("rh_session", "rh_widgets", "rh_screens", "rh_launch_time"),
+            watched("""["rh_session"]"""),
+        )
+        assertEquals("nor for what the app did not ask for", listOf("rh_content_copied"), watched("[]", setOf(AutomaticEvent.COPIES)))
+    }
+
+    @Test
     fun `what the server switched off is not sent any more, and totals wait`() {
         val transport = FakeTransport(net, net, net, net)
         val client = client(transport)

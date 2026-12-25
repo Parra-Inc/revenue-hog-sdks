@@ -1,7 +1,6 @@
 package com.revenuehog.android.capture
 
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.Application
 import android.content.ClipboardManager
 import android.content.Context
@@ -69,20 +68,29 @@ internal class AutomaticCapture(
 
     private val main = Handler(Looper.getMainLooper())
 
+    /** What is watched: all of [groups] until the first [start], and nothing after [stop]. */
+    @Volatile
+    private var active = groups
+
     /** Everything known since [start]. Main thread only. */
     private var watch: Watch? = null
 
-    /** Starts watching. It can start late, with activities on screen already. */
-    fun start() = onMain {
+    /**
+     * Starts watching, which can be late, with activities on screen already.
+     * Of [groups] it leaves out those that are not in [only], because the
+     * server wants them stopped.
+     */
+    fun start(only: Set<Group> = groups) = onMain {
+        active = groups intersect only
         // A comparison with what was known long ago would report old news.
-        clearMemory(Group.values().filter { it !in groups })
-        if (watch != null || groups.isEmpty()) return@onMain
+        clearMemory(Group.values().filter { it !in active })
+        if (watch != null || active.isEmpty()) return@onMain
         val started = Watch()
         watch = started
         app.registerActivityLifecycleCallbacks(started)
         inBackground {
             if (isInFront()) onMain { if (watch === started) started.assumeShown() }
-            if (Group.STABILITY in groups) lookAtExits()
+            if (Group.STABILITY in active) lookAtExits()
         }
     }
 
@@ -92,6 +100,7 @@ internal class AutomaticCapture(
      * over right away.
      */
     fun stop(forget: Boolean = true) = onMain {
+        active = emptySet()
         watch?.let {
             app.unregisterActivityLifecycleCallbacks(it)
             it.stop()
@@ -109,7 +118,7 @@ internal class AutomaticCapture(
      * in a process counts, whoever makes it.
      */
     fun launched(end: Long, startedInFront: Boolean = false) {
-        if (Group.LAUNCH_TIME !in groups || !launchIsOver.compareAndSet(false, true)) return
+        if (Group.LAUNCH_TIME !in active || !launchIsOver.compareAndSet(false, true)) return
         val at = System.currentTimeMillis()
         inBackground {
             ProcessStart.msUntil(end, app, startedInFront)?.let { report("rh_launch_time", mapOf("ms" to it), at) }
@@ -118,7 +127,7 @@ internal class AutomaticCapture(
 
     /** The app is about to ask Google's library for the rating prompt. */
     fun reviewPromptRequested() = onMain {
-        if (Group.REVIEW_PROMPT in groups) watch?.prompt?.requested()
+        if (Group.REVIEW_PROMPT in active) watch?.prompt?.requested()
     }
 
     private inner class Watch : Application.ActivityLifecycleCallbacks {
@@ -136,10 +145,10 @@ internal class AutomaticCapture(
         )
 
         private val widgetLooks =
-            if (Group.WIDGETS in groups) WidgetLooks({ SystemClock.elapsedRealtime() }, ::later, ::lookAtWidgets) else null
+            if (Group.WIDGETS in active) WidgetLooks({ SystemClock.elapsedRealtime() }, ::later, ::lookAtWidgets) else null
 
         /** The manager is made here, because older versions of it need a thread with a looper. */
-        private val copies = if (Group.COPIES !in groups) null else {
+        private val copies = if (Group.COPIES !in active) null else {
             (app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.let { clipboard ->
                 Copies(clipboard, { SystemClock.elapsedRealtime() }, ::inBackground, ::isInFront) {
                     report("rh_content_copied", emptyMap(), System.currentTimeMillis())
@@ -203,7 +212,7 @@ internal class AutomaticCapture(
 
         /** Compares the permissions with the last look, on the worker. */
         private fun look(activity: Activity) {
-            if (Group.PERMISSIONS !in groups || Build.VERSION.SDK_INT == LEAKS_ACTIVITIES) return
+            if (Group.PERMISSIONS !in active || Build.VERSION.SDK_INT == LEAKS_ACTIVITIES) return
             val inSettings = left
             looked = true
             left = false
@@ -231,13 +240,6 @@ internal class AutomaticCapture(
         for ((name, version, at) in exitMemory.update(exits, System.currentTimeMillis())) {
             report(name, if (version == null) emptyMap() else mapOf("version" to version), at)
         }
-    }
-
-    /** Whether the person is using the app right now, as the system sees it. */
-    private fun isInFront(): Boolean {
-        val state = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(state)
-        return state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
     }
 
     private fun isGranted(permission: String): Boolean =

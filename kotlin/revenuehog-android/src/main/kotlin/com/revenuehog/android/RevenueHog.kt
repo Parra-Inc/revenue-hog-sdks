@@ -1,7 +1,6 @@
 package com.revenuehog.android
 
 import android.app.Activity
-import android.app.ActivityManager
 import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
@@ -23,6 +22,7 @@ import com.revenuehog.android.capture.Openings
 import com.revenuehog.android.capture.OwnApp
 import com.revenuehog.android.capture.Presence
 import com.revenuehog.android.capture.StartedActivities
+import com.revenuehog.android.capture.isInFront
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
@@ -141,24 +141,25 @@ object RevenueHog {
     }
 
     /** What sees automatic events for one client, without the app's help. Any thread may call it. */
-    private class Watchers(val capture: AutomaticCapture, private val activityWatches: List<ActivityWatch>) {
+    private class Watchers(val capture: AutomaticCapture, private val activityWatches: Map<ActivityWatch, Set<String>>) {
         private var isClosed = false
 
         /** These have to see the first activity being created, so nobody waits for the switch to be read. */
         @Synchronized
         fun startEarly() {
-            if (!isClosed) activityWatches.forEach { it.start() }
+            if (!isClosed) activityWatches.keys.forEach { it.start() }
         }
 
         @Synchronized
-        fun start() {
-            startEarly()
-            if (!isClosed) capture.start()
+        fun start(isWanted: (String) -> Boolean) {
+            if (isClosed) return
+            for ((watch, names) in activityWatches) if (names.any(isWanted)) watch.start() else watch.stop()
+            capture.start(AutomaticCapture.Group.values().filterTo(HashSet()) { it.names.any(isWanted) })
         }
 
         @Synchronized
         fun stop(forget: Boolean = true) {
-            activityWatches.forEach { it.stop() }
+            activityWatches.keys.forEach { it.stop() }
             capture.stop(forget)
         }
 
@@ -224,15 +225,8 @@ object RevenueHog {
         }
     }
 
-    /**
-     * Whether this process is showing the UI the person is using right now.
-     * False for a process started for a push, a job, a broadcast or a
-     * foreground service.
-     */
     private fun isInForeground(): Boolean = try {
-        val state = ActivityManager.RunningAppProcessInfo()
-        ActivityManager.getMyMemoryState(state)
-        state.importance == ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        isInFront()
     } catch (t: Throwable) {
         false
     }
@@ -296,7 +290,9 @@ object RevenueHog {
                 stateExecutor = stateThread,
                 elapsed = { SystemClock.elapsedRealtime() },
                 sessions = sessions ?: Sessions(store, { System.currentTimeMillis() }).also { sessions = it },
-                onAutomaticEvents = { enabled -> if (enabled) watching?.start() else watching?.stop() },
+                onAutomaticEvents = { enabled ->
+                    if (enabled) watching?.start { name -> client?.mayRecord(name) != false } else watching?.stop()
+                },
                 app = OwnApp.of(app),
             )
             watchers = watching
@@ -340,10 +336,10 @@ object RevenueHog {
         val opens = AutomaticEvent.NOTIFICATIONS in groups || AutomaticEvent.LINKS in groups
         return Watchers(
             capture,
-            listOfNotNull(
-                if (opens) openings(app) else null,
-                if (AutomaticEvent.SCREENS in groups) ScreenWatch(app) { client } else null,
-            ),
+            buildMap {
+                if (opens) put(openings(app), setOf(AutomaticGate.NOTIFICATION_OPENED, AutomaticGate.LINK_OPENED))
+                if (AutomaticEvent.SCREENS in groups) put(ScreenWatch(app) { client }, setOf(AutomaticGate.SCREENS))
+            },
         )
     }
 
@@ -544,7 +540,9 @@ object RevenueHog {
      * Somebody opened the app from a notification that it built itself. Call
      * it where the activity gets the intent of the notification, in `onCreate`
      * or `onNewIntent`. A push that Firebase shows by itself is seen without
-     * it, and a second report within 5 seconds does not count.
+     * it, and a second report within 5 seconds does not count. Only an activity
+     * that does not come from AndroidX, like Flutter's, needs it for those too:
+     * in `onNewIntent`, when `intent.hasExtra("google.message_id")`.
      *
      * Say what you know: [remote] is `true` for a push from a server and
      * `false` for one the app scheduled itself, and [button] is `true` when it

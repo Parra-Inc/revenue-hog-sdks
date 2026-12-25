@@ -46,8 +46,17 @@ class ExitsTest {
             assertEquals("a crash is one anywhere", "rh_app_crashed", event(Exit.CRASH, importance))
         }
         assertEquals("rh_app_out_of_memory", event(Exit.OTHER, Exit.FOREGROUND, "MemoryLimiter:AnonSwap"))
+        assertEquals("rh_app_out_of_memory", event(Exit.OTHER, Exit.FOREGROUND, "[KILL PID] MemoryLimiter:AnonSwap"))
         assertEquals(null, event(Exit.OTHER, 400, "MemoryLimiter:AnonSwap"))
         assertEquals(null, event(Exit.OTHER, Exit.FOREGROUND, "something else"))
+    }
+
+    @Test
+    fun `a fault that the app survived is no crash, and does not hide how it really ended`() {
+        launch()
+        val survived = Exit(100, noon - 2_000, Exit.CRASH_NATIVE, Exit.FOREGROUND, "recoverable_crash")
+        assertTrue(launch(survived).isEmpty())
+        assertEquals(listOf("rh_app_hung"), names(exit(100, noon - 1_000, Exit.ANR), survived))
     }
 
     // ── what is new ─────────────────────────────────────────────────────────

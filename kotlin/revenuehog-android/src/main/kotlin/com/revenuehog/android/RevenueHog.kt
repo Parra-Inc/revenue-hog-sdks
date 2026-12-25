@@ -355,7 +355,10 @@ object RevenueHog {
         val opens = AutomaticEvent.NOTIFICATIONS in groups || AutomaticEvent.LINKS in groups
         return Watchers(
             capture,
-            listOfNotNull(if (opens) Openings(app, presence, { SystemClock.elapsedRealtime() }) { client } else null),
+            listOfNotNull(
+                if (opens) Openings(app, presence, { SystemClock.elapsedRealtime() }) { client } else null,
+                if (AutomaticEvent.SCREENS in groups) ScreenWatch(app) { client } else null,
+            ),
         )
     }
 
@@ -518,6 +521,20 @@ object RevenueHog {
     @JvmStatic
     fun manageSubscriptionOpened() {
         withClient("manageSubscriptionOpened") { it.recordAutomatic(AutomaticGate.SUBSCRIPTION_OPENED) }
+    }
+
+    /**
+     * Says which screen is showing, when [AutomaticEvent.SCREENS] is on. Call
+     * it for screens that are not activities: a destination in Compose, a
+     * fragment. For an activity it replaces the name of the class.
+     *
+     * [name] has to be a fixed word of yours, at most 60 characters and at
+     * most 30 different ones a day. Never a title a person typed, a name or
+     * an ID.
+     */
+    @JvmStatic
+    fun screen(name: String) {
+        withClient("screen") { it.screen(name) }
     }
 
     /** A sign-in ended. Android tells nobody about sign-ins, so the app has to. */

@@ -319,6 +319,21 @@ internal class HogClient(
         }
     }
 
+    /** The app says which screen is showing. */
+    fun screen(name: String) {
+        if (!automatic.isChosen(AutomaticGate.SCREENS)) {
+            log.info("screen(\"$name\") records nothing: AutomaticEvent.SCREENS is not among the options")
+            return
+        }
+        val valid = SessionExtras.screenName(name) ?: return
+        screens { named(valid) }
+    }
+
+    /** Tells [Screens] what happened, in the order it did. */
+    fun screens(what: Screens.() -> Unit) {
+        if (automatic.isChosen(AutomaticGate.SCREENS)) runState { synchronized(sessions) { sessions.screens.what() } }
+    }
+
     /** The app opens Google's purchase sheet. */
     fun purchaseStarted(productId: String?) {
         val at = now()

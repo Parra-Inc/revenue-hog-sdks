@@ -640,6 +640,8 @@ class AutomaticEventsTest {
 
     private val everything = AutomaticEvent.values().toSet()
 
+    private fun waiting() = Sessions(store, { clock }).pending().map { it.extras.toString() }
+
     @Test
     fun `widgets and launches go into the totals, all else is an event`() {
         val transport = FakeTransport()
@@ -674,16 +676,81 @@ class AutomaticEventsTest {
     }
 
     @Test
+    fun `what the app did not ask for is not recorded, whoever reports it`() {
+        val transport = FakeTransport()
+        client(transport).apply {
+            start()
+            enteredForeground()
+            screen("Home")
+            screens { resumed(1, "MainActivity") }
+            recordCaptured("rh_widgets", mapOf("count" to 1), clock)
+            recordCaptured("rh_launch_time", mapOf("ms" to 840L), clock)
+            recordCaptured("rh_app_crashed", emptyMap(), clock)
+            recordCaptured("rh_content_copied", emptyMap(), clock)
+            enteredBackground()
+        }
+        assertTrue(transport.events().isEmpty())
+        assertEquals(1, transport.sessions().single().getInt("widgets"))
+        assertFalse(transport.sessions().single().has("screens"))
+        assertFalse(transport.sessions().single().has("launches"))
+    }
+
+    @Test
     fun `without sessions there is nothing to carry the rest`() {
         val transport = FakeTransport()
         client(transport, groups = everything - AutomaticEvent.SESSIONS).apply {
             start()
             enteredForeground()
+            screen("Home")
             recordCaptured("rh_widgets", mapOf("count" to 1), clock)
             enteredBackground()
         }
         assertTrue(transport.requests.isEmpty())
         assertNull(store.get("rh_sessions"))
+    }
+
+    @Test
+    fun `the server switches off parts of the totals alone, and back on`() {
+        val transport = FakeTransport()
+        val client = client(transport, groups = everything)
+        client.start()
+        client.enteredForeground()
+        client.recordCaptured("rh_widgets", mapOf("count" to 2), clock)
+        client.recordCaptured("rh_launch_time", mapOf("ms" to 840L), clock)
+        client.screen("Home")
+        assertEquals(listOf("widgets=2 launches=1/840 screens={Home=1/0}"), waiting())
+
+        transport.bodies.add("""{"ok":true,"automaticOff":["rh_screens","rh_widgets"]}""")
+        client.sendDailyOpen()
+        assertEquals("what waited is gone", listOf("launches=1/840"), waiting())
+        client.screen("Paywall")
+        client.recordCaptured("rh_widgets", mapOf("count" to 3), clock)
+        transport.bodies.add("""{"ok":true}""")
+        client.enteredBackground()
+        val sent = transport.sessions().last()
+        assertEquals(listOf(false, false, true), listOf("widgets", "screens", "launches").map { sent.has(it) })
+
+        clock += 1_000
+        client.enteredForeground()
+        client.track("tap")
+        transport.bodies.add("""{"ok":true,"automaticOff":[]}""")
+        client.flush()
+        assertEquals("what is known counts again", listOf("widgets=3 launches=1/840 screens={Paywall=1/0}"), waiting())
+    }
+
+    @Test
+    fun `switching off forgets all of it, and switching on begins with the screen that is showing`() {
+        val client = client(FakeTransport(), groups = everything)
+        client.start()
+        client.enteredForeground()
+        client.recordCaptured("rh_widgets", mapOf("count" to 2), clock)
+        client.screen("Home")
+        client.setAutomaticEventsEnabled(false)
+        client.screen("Settings")
+        client.recordCaptured("rh_launch_time", mapOf("ms" to 840L), clock)
+        assertNull(store.get("rh_sessions"))
+        client.setAutomaticEventsEnabled(true)
+        assertEquals(listOf("screens={Settings=1/0}"), waiting())
     }
 
     // ── opens from outside ──────────────────────────────────────────────────

@@ -12,9 +12,9 @@ import java.lang.ref.WeakReference
  * the ONLY class that uses AndroidX, which the SDK does not depend on: in an
  * app without it the first call throws a LinkageError. Main thread only.
  */
-internal object NewIntents {
-    /** Holds its activity weakly, because this object outlives it. */
-    private class Listener(activity: Activity, val heard: (Activity, Intent) -> Unit) : Consumer<Intent> {
+internal class NewIntents(private val heard: (Activity, Intent) -> Unit) {
+    /** An activity keeps its listener, and the listener does not keep the activity. */
+    private inner class Listener(activity: Activity) : Consumer<Intent> {
         val activity = WeakReference(activity)
 
         override fun accept(value: Intent) {
@@ -25,10 +25,10 @@ internal object NewIntents {
     private val listeners = ArrayList<Listener>()
 
     /** Listens to [activity], once, if it is one of AndroidX's. */
-    fun listen(activity: Activity, heard: (Activity, Intent) -> Unit) {
+    fun listen(activity: Activity) {
         if (activity !is OnNewIntentProvider || listeners.any { it.activity.get() === activity }) return
         listeners.removeAll { it.activity.get() == null }
-        val listener = Listener(activity, heard)
+        val listener = Listener(activity)
         activity.addOnNewIntentListener(listener)
         listeners.add(listener)
     }

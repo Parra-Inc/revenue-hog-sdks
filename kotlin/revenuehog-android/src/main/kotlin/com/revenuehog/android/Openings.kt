@@ -19,24 +19,27 @@ internal class Openings(
     private val elapsed: () -> Long,
     private val client: () -> HogClient?,
 ) : ActivityWatch(app) {
-    /** The app does not bring AndroidX, so there is no use in asking again. Main thread only. */
+    /** Its class is loaded at the first use, which fails in an app that does not bring AndroidX. */
+    private val newIntents by lazy(LazyThreadSafetyMode.NONE) { NewIntents(::arrived) }
+
+    /** Then there is no use in asking again. Main thread only, like the one above. */
     private var withoutAndroidX = false
 
     override fun stop() {
         super.stop()
-        Handler(Looper.getMainLooper()).post { ifAndroidX { NewIntents.stop() } }
+        Handler(Looper.getMainLooper()).post { ifAndroidX { newIntents.stop() } }
     }
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-        ifAndroidX { NewIntents.listen(activity, ::arrived) }
+        ifAndroidX { newIntents.listen(activity) }
         // With a saved state it is an activity from before, and its intent was seen when it came.
         if (savedInstanceState == null) arrived(activity, activity.intent)
     }
 
     /** Listens to an activity that was there before anybody watched. Its first intent may be old, so nobody reads it. */
-    override fun onActivityStarted(activity: Activity) = ifAndroidX { NewIntents.listen(activity, ::arrived) }
+    override fun onActivityStarted(activity: Activity) = ifAndroidX { newIntents.listen(activity) }
 
-    override fun onActivityDestroyed(activity: Activity) = ifAndroidX { NewIntents.forget(activity) }
+    override fun onActivityDestroyed(activity: Activity) = ifAndroidX { newIntents.forget(activity) }
 
     private fun arrived(activity: Activity, intent: Intent?) = quietly { if (intent != null) read(activity, intent) }
 

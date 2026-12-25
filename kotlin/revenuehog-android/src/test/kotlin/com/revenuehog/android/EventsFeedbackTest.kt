@@ -1,5 +1,7 @@
 package com.revenuehog.android
 
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -207,6 +209,44 @@ class EventsFeedbackTest {
         val copies = transport.at("/events").map { it.body }
         assertEquals("one more, and then the store let go", 2, copies.size)
         assertEquals("the server knows it by its id", 1, copies.toSet().size)
+    }
+
+    @Test
+    fun `events wait in the buffer while the queue is full`() {
+        val store = MemoryStore()
+        val queue = RequestQueue(store)
+        repeat(100) { queue.append(PendingRequest(Payloads.FEEDBACK_PATH, "$it")) }
+        val net = TestSupport.NETWORK_ERROR
+        // Three attempts for the batch, one for the head of the queue.
+        val transport = FakeTransport(net, net, net, net)
+        val client = TestSupport.makeClient(transport, store)
+        client.track("tap")
+        client.flush()
+        assertEquals(1, JSONArray(store.get("rh_event_buffer")!!).length())
+        assertEquals(100, queue.load().size)
+
+        client.flush()
+        assertNull(store.get("rh_event_buffer"))
+        assertEquals(4, transport.at("/events").size)
+        assertTrue(queue.load().isEmpty())
+    }
+
+    /** Nobody takes them for a long time. The newest are the ones to keep. */
+    @Test
+    fun `a long backlog does not mean a request with every event`() {
+        val store = MemoryStore()
+        repeat(100) { RequestQueue(store).append(PendingRequest(Payloads.FEEDBACK_PATH, "$it")) }
+        val waiting = JSONArray()
+        repeat(970) { waiting.put(JSONObject().put("id", "$it").put("name", "old").put("at", 1).put("appUserId", "u")) }
+        store.put("rh_event_buffer", waiting.toString())
+        val transport = FakeTransport(*IntArray(100) { TestSupport.NETWORK_ERROR })
+        val client = TestSupport.makeClient(transport, store)
+        repeat(60) { client.track("tap") }
+        assertEquals("two batches, three attempts each", 6, transport.requests.size)
+        val left = JSONArray(store.get("rh_event_buffer")!!)
+        assertEquals(1_000, left.length())
+        assertEquals("30", left.getJSONObject(0).getString("id"))
+        assertEquals("tap", left.getJSONObject(999).getString("name"))
     }
 
     @Test

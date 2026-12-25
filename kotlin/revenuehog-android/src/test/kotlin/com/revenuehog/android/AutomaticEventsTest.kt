@@ -436,6 +436,148 @@ class AutomaticEventsTest {
         assertEquals(listOf(List(50) { "tap" }, List(5) { "tap" }), transport.names)
     }
 
+    /** The first attempt has left already. The next one goes without what was taken back. */
+    @Test
+    fun `a no reaches a request that waits for its next attempt`() {
+        for (agreesAgain in listOf(false, true)) {
+            val store = MemoryStore()
+            val transport = FakeTransport(503)
+            val network = HeldExecutor()
+            val client = TestSupport.makeClient(transport, store, now = { clock }, executor = network, stateExecutor = { it.run() })
+            client.enteredForeground()
+            client.track("tap")
+            client.recordAutomatic("rh_restore_finished")
+            client.flush()
+            transport.onPost = {
+                if (transport.requests.size == 1) {
+                    client.setAutomaticEventsEnabled(false)
+                    if (agreesAgain) client.setAutomaticEventsEnabled(true)
+                }
+            }
+            network.go()
+
+            assertEquals(listOf(listOf("tap", "rh_restore_finished"), listOf("tap")), transport.batches().map { it.list("events").short() })
+            assertEquals(listOf(1, 0), transport.batches().map { it.list("sessions").size })
+            assertNull(store.get("rh_event_buffer"))
+            assertEquals("new totals wait", if (agreesAgain) 1 else 0, Sessions(store, { clock }).pending().size)
+        }
+    }
+
+    /** The process may end before the queue is cleaned up, so they are not even written to it. */
+    @Test
+    fun `a no during the last attempt reaches what is queued`() {
+        val queued = mutableListOf<String>()
+        val store = object : KeyValueStore by store {
+            override fun put(key: String, value: String?) {
+                if (key == "rh_queue" && value != null) queued += value
+                this@AutomaticEventsTest.store.put(key, value)
+            }
+        }
+        val transport = FakeTransport(net, net, net)
+        val network = HeldExecutor()
+        val client = TestSupport.makeClient(transport, store, now = { clock }, executor = network)
+        client.track("tap")
+        client.recordAutomatic("rh_restore_finished")
+        client.flush()
+        transport.onPost = { if (transport.requests.size == 3) client.setAutomaticEventsEnabled(false) }
+        network.go()
+        val both = listOf("tap", "rh_restore_finished")
+        assertEquals(listOf(both, both, both, listOf("tap")), transport.batches().map { it.list("events").short() })
+        assertTrue(queued.isNotEmpty() && queued.none { "rh_restore_finished" in it })
+    }
+
+    @Test
+    fun `nothing is left of a request that waits`() {
+        val transport = FakeTransport(net, net)
+        val network = HeldExecutor()
+        val client = TestSupport.makeClient(transport, store, now = { clock }, executor = network)
+        client.recordAutomatic("rh_restore_finished")
+        client.flush()
+        transport.onPost = { client.setAutomaticEventsEnabled(false) }
+        network.go()
+        assertEquals(1, transport.requests.size)
+        assertNull(store.get("rh_event_buffer"))
+        assertNull(store.get("rh_queue"))
+    }
+
+    /** It waits for a new token here. */
+    @Test
+    fun `a no reaches a batch from the queue that waits`() {
+        for (agreesAgain in listOf(false, true)) {
+            val store = MemoryStore()
+            TestSupport.makeClient(FakeTransport(net, net, net, net), store).apply {
+                track("tap")
+                recordAutomatic("rh_restore_finished")
+                flush()
+            }
+            assertEquals(1, RequestQueue(store).load().size)
+
+            store.put("rh_device_token", "dt_old")
+            val transport = FakeTransport(401)
+            val network = HeldExecutor()
+            val client = TestSupport.makeClient(transport, store, executor = network, integrity = FakeIntegrityService())
+            client.flush()
+            transport.onPost = {
+                if (transport.requests.size == 1) {
+                    client.setAutomaticEventsEnabled(false)
+                    if (agreesAgain) client.setAutomaticEventsEnabled(true)
+                }
+            }
+            network.go()
+            assertEquals("Bearer dt_old", transport.requests.first().headers["Authorization"])
+            assertEquals(listOf(listOf("tap", "rh_restore_finished"), listOf("tap")), transport.batches().map { it.list("events").short() })
+            assertNull(store.get("rh_queue"))
+        }
+    }
+
+    @Test
+    fun `what waits for its turn when somebody says no is not recorded after a yes`() {
+        val transport = FakeTransport()
+        val network = HeldExecutor()
+        val client = TestSupport.makeClient(transport, store, now = { clock }, executor = network)
+        client.track("tap")
+        client.flush()
+        transport.onPost = {
+            if (transport.requests.size == 1) {
+                client.recordAutomatic("rh_restore_finished")
+                client.setAutomaticEventsEnabled(false)
+                client.setAutomaticEventsEnabled(true)
+                client.recordAutomatic("rh_purchase_cancelled")
+            }
+        }
+        network.go()
+        client.flush()
+        network.go()
+        assertEquals(listOf("tap", "rh_purchase_cancelled"), transport.events().short())
+    }
+
+    /** An app that calls `configure()` again has two clients for a while, and only the second one hears it. */
+    @Test
+    fun `a no reaches a request of the client before`() {
+        val transport = FakeTransport(503)
+        val network = HeldExecutor()
+        val refusals = Refusals()
+        val (first, second) = List(2) {
+            TestSupport.makeClient(transport, store, now = { clock }, executor = network, refusals = refusals)
+        }
+        first.track("tap")
+        first.recordAutomatic("rh_restore_finished")
+        first.flush()
+        transport.onPost = {
+            if (transport.requests.size == 1) {
+                second.setAutomaticEventsEnabled(false)
+                second.setAutomaticEventsEnabled(true)
+                second.recordAutomatic("rh_purchase_cancelled")
+            }
+        }
+        network.go()
+        assertEquals(listOf(listOf("tap", "rh_restore_finished"), listOf("tap")), transport.batches().map { it.list("events").short() })
+        // The timer of the first one takes nothing away that is new.
+        first.flush()
+        network.go()
+        assertEquals(listOf("rh_purchase_cancelled"), transport.batches().last().list("events").short())
+    }
+
     @Test
     fun `off and on again still throws away, and records from then on`() {
         val transport = FakeTransport()

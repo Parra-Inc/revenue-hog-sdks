@@ -78,6 +78,8 @@ object RevenueHog {
     @Volatile
     private var sessions: Sessions? = null
 
+    private val refusals = Refusals()
+
     @Volatile
     private var watchers: Watchers? = null
 
@@ -290,6 +292,7 @@ object RevenueHog {
                 stateExecutor = stateThread,
                 elapsed = { SystemClock.elapsedRealtime() },
                 sessions = sessions ?: Sessions(store, { System.currentTimeMillis() }).also { sessions = it },
+                refusals = refusals,
                 onAutomaticEvents = { enabled ->
                     if (enabled) watching?.start { name -> client?.mayRecord(name) != false } else watching?.stop()
                 },

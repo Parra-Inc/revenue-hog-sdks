@@ -67,7 +67,7 @@ class RequestQueueTest {
     }
 
     @Test
-    fun `a full queue drops a new event batch`() {
+    fun `a full queue does not take a new event batch`() {
         val queue = RequestQueue(MemoryStore(), maxCount = 2)
         queue.append(PendingRequest("/a", "1"))
         queue.append(PendingRequest("/b", "2"))

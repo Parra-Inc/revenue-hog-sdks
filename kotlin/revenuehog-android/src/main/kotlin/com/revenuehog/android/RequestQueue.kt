@@ -45,7 +45,7 @@ internal class RequestQueue(
     /**
      * Appends [item], keeping the queue to [maxCount]. Event batches make the
      * room, oldest first; only when none is queued does the oldest request
-     * go. A batch never makes room for itself: a full queue drops it instead.
+     * go. A batch never makes room for itself: a full queue does not take it.
      * So a backlog of events can never cost a purchase's attribution, an
      * identify, or feedback its place. Returns whether [item] was written.
      */
@@ -75,21 +75,8 @@ internal class RequestQueue(
     /** Keeps only the queued events that [stays] accepts, and drops a batch that ends up empty. */
     fun keepEvents(stays: (JSONObject) -> Boolean) {
         val items = load()
-        val kept = items.mapNotNull { item -> if (item.isEventBatch) item.keepEvents(stays) else item }
+        val kept = items.mapNotNull { it.keepEvents(stays) }
         if (kept != items) save(kept)
-    }
-
-    private fun PendingRequest.keepEvents(stays: (JSONObject) -> Boolean): PendingRequest? = try {
-        val json = JSONObject(body)
-        val events = json.getJSONArray("events").let { all -> (0 until all.length()).map { all.getJSONObject(it) } }
-        val kept = events.filter(stays)
-        when (kept.size) {
-            events.size -> this
-            0 -> null
-            else -> copy(body = json.put("events", JSONArray(kept)).toString())
-        }
-    } catch (_: Throwable) {
-        this
     }
 
     fun clear() = save(emptyList())
@@ -102,3 +89,17 @@ internal class RequestQueue(
 /** Event batches are what a full queue gives up first (see [RequestQueue.append]). */
 internal val PendingRequest.isEventBatch: Boolean
     get() = path == Payloads.EVENTS_PATH
+
+/** The request with only the events that [stays] accepts. Null for a batch that ends up empty. */
+internal fun PendingRequest.keepEvents(stays: (JSONObject) -> Boolean): PendingRequest? = try {
+    val json = if (isEventBatch) JSONObject(body) else null
+    val events = json?.getJSONArray("events")?.let { all -> (0 until all.length()).map { all.getJSONObject(it) } }.orEmpty()
+    val kept = events.filter(stays)
+    when {
+        json == null || kept.size == events.size -> this
+        kept.isEmpty() -> null
+        else -> copy(body = json.put("events", JSONArray(kept)).toString())
+    }
+} catch (_: Throwable) {
+    this
+}

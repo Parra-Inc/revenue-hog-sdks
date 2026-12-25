@@ -66,6 +66,8 @@ internal class HogClient(
      * threads need the two to agree.
      */
     private val sessions: Sessions = Sessions(store, now),
+    /** Belongs to the process as well. */
+    private val refusals: Refusals = Refusals(),
     /** Hears at the start whether automatic events are on, and each time the app switches them. */
     private val onAutomaticEvents: (Boolean) -> Unit = { },
     /** Which classes and domains are the app's own. */
@@ -114,11 +116,7 @@ internal class HogClient(
 
     private val automatic = AutomaticGate(options, store)
 
-    /** Set when the app switched automatic events off, until those waiting to be sent are gone. */
-    @Volatile
-    private var forgetAutomatic = false
-
-    /** The same for a new list of names from the server. SDK thread only. */
+    /** Set by a new list of names from the server until those waiting to be sent are gone. SDK thread only. */
     private var serverListChanged = false
 
     /** The product of the last [purchaseStarted] and when that was. SDK thread only. */
@@ -267,12 +265,16 @@ internal class HogClient(
      */
     fun setAutomaticEventsEnabled(enabled: Boolean) {
         automatic.enabled = enabled
-        if (!enabled) forgetAutomatic = true
+        if (!enabled) refusals.add()
         runState {
             automatic.rememberSwitch(enabled)
             automaticEventsSwitched(enabled)
         }
-        if (!enabled) run { dropSwitchedOff() }
+        if (enabled) return
+        run {
+            startedProduct = null
+            dropSwitchedOff()
+        }
     }
 
     private fun automaticEventsSwitched(enabled: Boolean) {
@@ -356,11 +358,16 @@ internal class HogClient(
         }
     }
 
-    /** What happened while automatic events were off is not recorded later either. */
+    /**
+     * What happened while automatic events were off is not recorded later
+     * either, and what waits for its turn when they are switched off is not
+     * recorded at all.
+     */
     private fun automaticTask(work: (tick: Long) -> Unit) {
+        val since = refusals.count
         if (automatic.isKnownOff) return
         val tick = elapsed()
-        run { work(tick) }
+        run { if (since == refusals.count) work(tick) }
     }
 
     private fun record(name: String, properties: Map<String, Any?>, at: Long, tick: Long) {
@@ -408,9 +415,9 @@ internal class HogClient(
 
     /** Never in the middle of a delivery, which still has the old buffer or queue in hand. */
     private fun dropSwitchedOff() {
-        if (forgetAutomatic) {
-            forgetAutomatic = false
-            startedProduct = null
+        val refused = refusals.count
+        if (refused != refusals.handled) {
+            refusals.handled = refused
             dropAutomatic { false }
         }
         if (serverListChanged) {
@@ -418,6 +425,16 @@ internal class HogClient(
             dropAutomatic(automatic::allows)
         }
     }
+
+    /**
+     * Whether something recorded when there were [since] refusals may still go
+     * out: the app's own events always, everything else while it is allowed
+     * and nobody has refused it since.
+     */
+    private fun maySend(name: String, since: Int): Boolean =
+        !AutomaticGate.isAutomatic(name) || (since == refusals.count && automatic.allows(name))
+
+    private fun maySend(event: JSONObject, since: Int): Boolean = maySend(event.optString("name"), since)
 
     /**
      * Sends in-app feedback attributed to the current user, with device
@@ -679,7 +696,7 @@ internal class HogClient(
         dataJson?.let { json.put("data", it) }
         if (meta.isNotEmpty()) json.put("metadata", metaJson)
         val body = json.toString()
-        val response = deliverResponse(Payloads.FEEDBACK_PATH, body, MAX_ATTEMPTS)
+        val response = deliverResponse(Payloads.FEEDBACK_PATH, MAX_ATTEMPTS) { body }
         if (response == null) {
             return if (enqueue(Payloads.FEEDBACK_PATH, body)) {
                 FeedbackResult.Queued
@@ -717,14 +734,15 @@ internal class HogClient(
         properties?.let { event.put("properties", it) }
         val buffer = eventBuffer() + event
         saveEventBuffer(buffer.takeLast(EventRules.MAX_BUFFERED))
-        if (buffer.size >= EventRules.BATCH_THRESHOLD) flushEvents() else scheduleEventFlush()
+        // Not with every event above that, for when nobody takes them.
+        if (buffer.size % EventRules.BATCH_THRESHOLD == 0) flushEvents() else scheduleEventFlush()
     }
 
     /**
      * Sends the buffer in batches of at most 50, the first one with the
      * session totals the server does not have yet. Undeliverable events are
-     * queued. Totals never are: newer ones would overtake them, and they stay
-     * pending anyway.
+     * queued, or stay in the buffer when the queue does not take them. Totals
+     * never are: newer ones would overtake them, and they stay pending anyway.
      *
      * A batch leaves the buffer only after it was delivered or queued. This
      * runs when the app goes to the background, and the process can end at any
@@ -735,20 +753,28 @@ internal class HogClient(
      */
     private fun flushEvents(withTotals: Boolean = true): Boolean {
         val loggedIn = sendQueuedLogin()
-        var totals =
-            if (withTotals && loggedIn && automatic.allows(AutomaticGate.SESSION)) sessions.pending() else emptyList()
+        var hasTotals = withTotals && loggedIn
         while (true) {
             dropSwitchedOff()
+            val since = refusals.handled
             val buffer = eventBuffer()
             val batch = buffer.take(EventRules.MAX_BATCH)
+            var totals = if (hasTotals) pendingTotals(since) else emptyList()
             if (batch.isEmpty() && totals.isEmpty()) return loggedIn
-            val body = Payloads.events(device, batch, totals).toString()
-            if (deliver(Payloads.EVENTS_PATH, body, if (batch.isEmpty()) 1 else MAX_ATTEMPTS)) {
-                sessions.accepted(totals)
-            } else if (batch.isNotEmpty()) {
-                enqueue(Payloads.EVENTS_PATH, Payloads.events(device, batch).toString())
+            val delivered = deliver(Payloads.EVENTS_PATH, if (batch.isEmpty()) 1 else MAX_ATTEMPTS) {
+                val left = batch.filter { maySend(it, since) }
+                if (hasTotals) totals = pendingTotals(since)
+                if (left.isEmpty() && totals.isEmpty()) null else Payloads.events(device, left, totals).toString()
             }
-            totals = emptyList()
+            if (delivered) {
+                sessions.accepted(totals)
+            } else {
+                val left = batch.filter { maySend(it, since) }
+                if (left.isNotEmpty() && !enqueue(Payloads.EVENTS_PATH, Payloads.events(device, left).toString())) {
+                    return loggedIn
+                }
+            }
+            hasTotals = false
             if (!saveEventBuffer(buffer.drop(batch.size))) {
                 // Still in the buffer, the batch would be sent over and over.
                 log.error("could not rewrite the event buffer in storage; the rest waits for later")
@@ -756,6 +782,9 @@ internal class HogClient(
             }
         }
     }
+
+    private fun pendingTotals(since: Int): List<SessionTotals> =
+        if (maySend(AutomaticGate.SESSION, since)) sessions.pending() else emptyList()
 
     /**
      * Sends a login that could not be sent when it happened. What came after
@@ -944,7 +973,7 @@ internal class HogClient(
     /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
     private fun enqueue(path: String, body: String): Boolean {
         if (!queue.append(PendingRequest(path, body))) {
-            log.warn("queue full or unwritable, dropped $path")
+            log.warn("$path not queued: the queue is full or cannot be written")
             return false
         }
         log.info("queued $path for later delivery")
@@ -959,9 +988,10 @@ internal class HogClient(
     private fun flushQueue() {
         while (true) {
             dropSwitchedOff()
+            val since = refusals.handled
             val item = queue.load().firstOrNull() ?: return
             log.debug("flushing queued ${item.path}")
-            if (!deliver(item.path, currentBody(item), 1)) return
+            if (!deliver(item.path, 1) { currentBody(item, since) }) return
             if (!queue.removeHead(item)) {
                 // Left at the head, it would be sent again on every flush.
                 log.error("could not rewrite the queue in storage; the rest waits for later")
@@ -975,10 +1005,11 @@ internal class HogClient(
      * its transaction was last reported for: identify re-sends each one for
      * the new user straight away, and the server keeps whichever link lands
      * last, so an older one replayed after that would hand the purchase back
-     * to a user the server has merged away.
+     * to a user the server has merged away. An event batch goes out without
+     * what was switched off meanwhile, and not at all when that was all.
      */
-    private fun currentBody(item: PendingRequest): String {
-        if (item.path != Payloads.ATTRIBUTE_PATH) return item.body
+    private fun currentBody(item: PendingRequest, since: Int): String? {
+        if (item.path != Payloads.ATTRIBUTE_PATH) return item.keepEvents { maySend(it, since) }?.body
         return try {
             val payload = JSONObject(item.body)
             val owner = sentTransactions().optString(payload.optString("originalTransactionId"))
@@ -1097,14 +1128,21 @@ internal class HogClient(
      * True when delivered, or permanently rejected (a request the server
      * will never accept is dropped, not retried forever).
      */
-    private fun deliver(path: String, body: String, attempts: Int): Boolean {
+    private fun deliver(path: String, body: String, attempts: Int): Boolean = deliver(path, attempts) { body }
+
+    /**
+     * [body] is asked right before every attempt, because automatic events can
+     * be switched off while a request waits. Null means that nothing of it may
+     * be sent any more, which is as good as delivered.
+     */
+    private fun deliver(path: String, attempts: Int, body: () -> String?): Boolean {
         if (path == Payloads.OPEN_PATH || path == Payloads.EVENTS_PATH) {
-            val response = deliverResponse(path, body, attempts) ?: return false
+            val response = deliverResponse(path, attempts, body) ?: return false
             readSwitches(response)
             return true
         }
-        return attempt(path, attempts) { url, headers ->
-            TransportResponse(transport.post(url, body, headers), "")
+        return attempt(path, attempts, body) { url, text, headers ->
+            TransportResponse(transport.post(url, text, headers), "")
         } != null
     }
 
@@ -1125,22 +1163,24 @@ internal class HogClient(
      * The final response when delivered (2xx) or permanently rejected; null
      * when the request should be queued (network error, 429, 5xx).
      */
-    private fun deliverResponse(path: String, body: String, attempts: Int): TransportResponse? =
-        attempt(path, attempts) { url, headers ->
-            transport.postForBody(url, body, headers, 15_000)
+    private fun deliverResponse(path: String, attempts: Int, body: () -> String?): TransportResponse? =
+        attempt(path, attempts, body) { url, text, headers ->
+            transport.postForBody(url, text, headers, 15_000)
         }
 
     private fun attempt(
         path: String,
         attempts: Int,
-        request: (String, Map<String, String>) -> TransportResponse,
+        body: () -> String?,
+        request: (String, String, Map<String, String>) -> TransportResponse,
     ): TransportResponse? {
         val url = options.baseUrl.trimEnd('/') + path
         var attempt = 0
         while (attempt < attempts) {
             val headers = requestHeaders()
+            val text = body() ?: return TransportResponse(204, "")
             try {
-                val response = request(url, headers)
+                val response = request(url, text, headers)
                 when (response.status) {
                     in 200..299 -> return response
                     401 -> {

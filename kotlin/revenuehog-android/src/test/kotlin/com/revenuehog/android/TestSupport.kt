@@ -50,9 +50,13 @@ internal class FakeTransport(vararg script: Int) : Transport {
     val requests = mutableListOf<Recorded>()
     val bodies = mutableListOf<String>()
 
+    /** What happens while the caller waits for the answer. */
+    var onPost: () -> Unit = { }
+
     @Synchronized
     override fun post(url: String, body: String, headers: Map<String, String>): Int {
         requests.add(Recorded(url, body, headers))
+        onPost()
         val next = if (script.isEmpty()) 200 else script.removeAt(0)
         if (next < 0) throw IOException("network down")
         return next
@@ -163,6 +167,7 @@ internal object TestSupport {
         automaticEvents: Set<AutomaticEvent> = AutomaticEvent.STANDARD,
         stateExecutor: Executor = executor,
         elapsed: () -> Long = now,
+        refusals: Refusals = Refusals(),
         onAutomaticEvents: (Boolean) -> Unit = { },
         app: OwnApp = OwnApp(),
     ): HogClient = HogClient(
@@ -189,6 +194,7 @@ internal object TestSupport {
         openContext = openContext,
         stateExecutor = stateExecutor,
         elapsed = elapsed,
+        refusals = refusals,
         onAutomaticEvents = onAutomaticEvents,
         app = app,
     )

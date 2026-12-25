@@ -3,6 +3,7 @@ package com.revenuehog.android
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -104,6 +105,25 @@ enum class SignInResult(internal val wire: String) {
     /** The person closed it. */
     CANCELLED("cancelled"),
     FAILED("failed"),
+}
+
+/**
+ * How often automatic events were switched off in this process. What was
+ * recorded before the last time is thrown away, also when they are on again.
+ * All clients share it: after a second `configure()` the first one may still
+ * wait for an answer.
+ */
+internal class Refusals {
+    private val counter = AtomicInteger()
+
+    val count: Int get() = counter.get()
+
+    /** The [count] up to which everything that waited is gone. SDK thread only. */
+    var handled = 0
+
+    fun add() {
+        counter.incrementAndGet()
+    }
 }
 
 /**

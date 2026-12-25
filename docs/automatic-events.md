@@ -76,8 +76,7 @@ Values:
 - `remote`: `true` for a push from a server, `false` for a notification the app
   scheduled itself. Left out when that is not known.
 - `kind` of `rh_opened_from_link`: `web` for an https link that opens the app
-  (a universal link, an App Link), `app` for a link with the app's own scheme,
-  `widget` for a tap on the app's own widget where the system says so.
+  (a universal link, an App Link), `app` for a link with the app's own scheme.
 - `host`: the domain of a `web` link in lowercase, at most 100 characters. These
   are the app's own domains. Never for `app`.
 - `source` and `campaign`: `utm_source` and `utm_campaign` of the link, 1 to 40
@@ -321,14 +320,17 @@ From 0.12.0 on a record can carry what else is known about that day:
 All four are optional, and each is left out when its group is off.
 
 - `widgets`: how many of the app's widgets are in use on this device now, 0 to
-  99. Left out in an app that has no widgets: not known is not zero. The server
-  keeps the newest number, not the highest.
+  99. Left out in an app that has no widgets: not known is not zero.
 - `launches` and `launchMs`: the launches that were measured, and the
   milliseconds they took together.
 - `screens`: for each screen how often it was shown, and how often the app was
   left from it. At most 30 names of 1 to 60 characters. Names after that are not
-  counted that day. The server takes the whole object from the copy of the record
-  with the most `seconds`, so one of the numbers may also go down again.
+  counted that day. The server counts at most 100 views of a screen from each
+  record, so a screen that shows itself in a loop does not drown the others.
+- `launches` and `launchMs` only go up, like the sessions, and the highest
+  numbers count. `widgets` and `screens` come from the later copy of a record, the
+  one with more `sessions`, or with as many and more `seconds`. So they may also go
+  down again.
 - A record goes out again when any of these changed, like one with new sessions.
 - When the user changes, the new record starts with the same `widgets`, with the
   screen that is showing as its first view, and without launches.
@@ -442,6 +444,10 @@ What does not count:
 - The link of a notification that was just opened, within 5 seconds.
 - On Android a `content:` or `file:` address, and an intent from the app itself,
   which is how a tap on its own notification or widget looks.
+- On iPhone and iPad a tap on the app's own widget, where the system says that it
+  was one: the widget has no link, or one that starts with https. A link with the
+  app's own scheme in a widget looks like any other and counts as `app`. With
+  `utm_source=widget` in it those can be told apart.
 
 What is sent is the kind, the domain of a `web` link and the two campaign tags.
 On Android the domain is left out below Android 12 and when it is not one the app

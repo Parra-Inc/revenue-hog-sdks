@@ -186,7 +186,7 @@ A request whose response was lost may be sent again. What happens then:
 | `/open` | Counted once per user per UTC day |
 | `/adservices` | Ignored after the first for an install |
 | `/churn-survey/response` | Ignored when it carries the same `responseId` |
-| `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. Of `widgets` and `screens` the newest copy wins. |
+| `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. `widgets` and `screens` come from the later copy: the one with more sessions, or with as many and more seconds. |
 | `/properties` | Merged. The last write for a key wins. |
 | `/feedback` | Stored again |
 | `/paywall/impression` | Counted again |
@@ -256,7 +256,8 @@ is dropped with the reason `switched_off`.
   usable is removed while the record is kept. `widgets` is 0 to 99. `launches` is
   1 to 1,000 and comes with `launchMs`, which is at most 20,000 for each of them.
   `screens` is an object of at most 30 names, each 1 to 60 characters, with
-  `[views, exits]`: whole numbers up to 10,000, and no more exits than views.
+  `[views, exits]`: whole numbers, and no more exits than views. More than 100
+  views count as 100, with the exits in proportion.
 - `automaticOff` is a list of names the SDK must stop recording, `rh_session`
   for sessions, `rh_widgets`, `rh_screens` and `rh_launch_time` for these parts
   of them, `*` for all of them. Left out, nothing changes.

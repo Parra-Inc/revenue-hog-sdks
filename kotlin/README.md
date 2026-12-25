@@ -435,10 +435,11 @@ them. With typed routes the pattern begins with your package, so take
   front. It does not count while the app is in use, when it is the way back
   from a sign-in, or when it comes from your own app, like a tap on its
   widget. The domain is known from Android 12 on, and only sent when your
-  manifest declares it. A link that reaches an activity which is there already
-  is seen through AndroidX (`androidx.activity` 1.5 or later), if your
-  `onNewIntent` calls `super`. In an activity that is not one of AndroidX's,
-  add `RevenueHog.openedFromLink(intent.data)` there.
+  manifest declares it. An app that opens every web page, like a browser, sends
+  neither the domain nor the campaign of one. A link that reaches an activity
+  which is there already is seen through AndroidX (`androidx.activity` 1.5 or
+  later), if your `onNewIntent` calls `super`. In an activity that is not one of
+  AndroidX's, add `RevenueHog.openedFromLink(intent.data)` there.
 - **Screens.** A name you give within half a second replaces the name of the
   activity's class. Activities that libraries bring along, such as Google's
   purchase sheet, are left out: yours are those whose class name begins like

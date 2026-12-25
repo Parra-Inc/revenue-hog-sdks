@@ -60,7 +60,11 @@ internal class AutomaticEvents(
   fun start(names: Collection<String>, known: String) {
     if (last?.name !in names) last = null
     watchForeground("rh_session" in names)
-    watchOpens(names.intersect(setOf(LINK, NOTIFICATION)))
+    val asked = names.intersect(setOf(LINK, NOTIFICATION))
+    sinceLaunch = sinceLaunch intersect asked
+    watchOpens(asked)
+    // Until the first one is `configured` nothing can have been missed.
+    if (first.get() != null) tellMissed(asked - sinceLaunch)
     val wanted = Group.of(names)
     // The one that runs has newer statuses and may be waiting for a prompt.
     if (wanted == groups) return
@@ -88,7 +92,7 @@ internal class AutomaticEvents(
   @Synchronized
   fun configured(at: Long) {
     if (first.compareAndSet(null, token)) {
-      looksBack = openings != null
+      sinceLaunch = opens
       openings?.startLate(current)
       capture?.launched(SystemClock.elapsedRealtime() - (System.currentTimeMillis() - at))
     } else {
@@ -120,7 +124,8 @@ internal class AutomaticEvents(
     openings = null
     if (wanted.isEmpty()) return
     val presence = Presence.of(app)
-    openings = Openings(app, presence, ::pushOpened, ::linkOpened).also { if (looksBack) it.startLate(current) else it.start() }
+    openings = Openings(app, presence, ::pushOpened, ::linkOpened)
+        .also { if (sinceLaunch.isEmpty()) it.start() else it.startLate(current) }
     // Nobody may have watched the activity that is there.
     main.post { quietly { current()?.let { presence.assume(it.isOnScreen()) } } }
   }
@@ -134,13 +139,37 @@ internal class AutomaticEvents(
   private fun linkOpened(address: String, activity: Activity, cold: Boolean, mayBeOld: Boolean) {
     if (LINK !in opens) return
     val at = System.currentTimeMillis()
-    // Android keeps the task when it ends the process, and makes a new one when an app is opened that was closed.
-    val id = "${activity.taskId} $address"
+    val id = idOf(address, activity)
     val owner = activity.javaClass.name
     // Whose domain it is and whose activity can be questions to the system.
     thread(isDaemon = true, name = "revenuehog-link") {
       quietly { LinkRules.event(address, cold, owner, ownApp)?.let { opened(Open(LINK, it, at, id), mayBeOld) } }
     }
+  }
+
+  /** Android keeps the task when it ends the process, and makes a new one when an app is opened that was closed. */
+  private fun idOf(address: String, activity: Activity) = "${activity.taskId} $address"
+
+  /**
+   * What opened the app while these [names] were off is never counted. But the
+   * activity keeps what it was made with, also when the system ends the
+   * process, so JavaScript has to recognize it the next time.
+   */
+  private fun tellMissed(names: Set<String>) {
+    if (names.isEmpty()) return
+    main.post {
+      quietly {
+        val activity = current() ?: return@quietly
+        val intent = activity.intent ?: return@quietly
+        if (NOTIFICATION in names) Openings.pushIn(intent)?.let { missed(NOTIFICATION, it) }
+        if (LINK in names) Openings.linkIn(intent)?.let { missed(LINK, idOf(it, activity)) }
+      }
+    }
+  }
+
+  private fun missed(name: String, id: String) {
+    // Unless it came since. An app can give its activity a later intent.
+    if (id != last?.id) saw(name, emptyMap(), System.currentTimeMillis(), mapOf("id" to id, "isPast" to true))
   }
 
   private fun opened(open: Open, mayBeOld: Boolean) {
@@ -198,10 +227,12 @@ internal class AutomaticEvents(
     private val first = AtomicReference<Any?>()
 
     /**
-     * That one asked in time what opened the app. The look at it waits for the
-     * main thread, so a reload can come first, and then the next one looks.
+     * Which of [LINK] and [NOTIFICATION] that one asked for in time to learn
+     * what opened the app, without those that were off at some time since. The
+     * look at it waits for the main thread, so a reload can come first, and
+     * then the next one looks.
      */
-    @Volatile private var looksBack = false
+    @Volatile private var sinceLaunch = emptySet<String>()
 
     /** Nothing of it is stored. */
     @Volatile private var last: Open? = null

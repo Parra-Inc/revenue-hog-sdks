@@ -9,6 +9,7 @@
  */
 import {
   markOf,
+  OPENS,
   type AutomaticEventGate,
   type AutomaticEventName,
   type Sighting,
@@ -24,7 +25,6 @@ import type { EventProperties } from './types';
 
 const NOTIFICATION = 'rh_notification_opened';
 const LINK = 'rh_opened_from_link';
-const BOTH = [NOTIFICATION, LINK] as const;
 
 /** The library can hear of a tap a moment after the app became active. */
 const LOOK_AGAIN_MS = 1000;
@@ -163,13 +163,13 @@ export class Openings {
   }
 
   /** The native module on Android saw what opened the app, which can be a while ago. */
-  seen({ name, properties = {}, at, id = '', mayBeOld = false }: Seen): Promise<void> {
+  seen({ name, properties = {}, at, id = '', mayBeOld = false, isPast }: Seen): Promise<void> {
     return this.run(async () => {
       const { gate } = this.deps;
       const sighting = { mark: markOf(name === LINK ? 'link' : 'notification', id), mayBeOld };
-      if (at < (this.process.onSince.get(name) ?? 0)) await gate.note(sighting.mark);
+      if (isPast || at < (this.process.onSince.get(name) ?? 0)) await gate.note(sighting.mark);
       else if (name !== LINK) await this.tapped(properties, at, sighting);
-      else if (this.isOld(sighting, properties)) await gate.note(sighting.mark);
+      else if (this.isOld(LINK, sighting, properties)) await gate.note(sighting.mark);
       else await this.expect({ properties, at, sighting });
     });
   }
@@ -181,21 +181,27 @@ export class Openings {
 
   /** The switches changed. What came while something was off stays uncounted. */
   switched(): Promise<void> {
-    const { gate, native, now } = this.deps;
+    const { gate, now } = this.deps;
     const { off, onSince } = this.process;
-    for (const name of BOTH) {
-      if (gate.forbids(name)) this.turnedOff(name);
-      else if (off.has(name)) onSince.set(name, now());
-    }
-    if (off.size === 0) return Promise.resolve();
-    // Nobody looks for a link the native module tells of, and only a look would take it out.
-    if (native.followsOpens && !gate.forbids(LINK)) off.delete(LINK);
+    if (off.size === 0 && !OPENS.some((name) => gate.forbids(name))) return Promise.resolve();
+    for (const name of off) if (!gate.forbids(name)) onSince.set(name, now());
+    this.followSwitches();
+    // By then it is known what came until now, and the next launch recognizes it.
+    if (this.isWanted) this.lookAgainSoon();
     return this.look(false);
   }
 
   /** What arrives now opens the app for the first time since its process began. */
   private isCold(at: number): boolean {
     return this.process.presence.isCold(at) && this.deps.native.isReload !== true;
+  }
+
+  /** Keeps `off` up to date. What is on again leaves it with the next look. */
+  private followSwitches(): void {
+    const { gate, native } = this.deps;
+    for (const name of OPENS) if (gate.forbids(name)) this.turnedOff(name);
+    // The native module tells of links, so nobody looks for one.
+    if (native.followsOpens && !gate.forbids(LINK)) this.process.off.delete(LINK);
   }
 
   private turnedOff(name: AutomaticEventName): void {
@@ -208,7 +214,7 @@ export class Openings {
   /** The last look also decides about the links that wait. */
   private look(isLast: boolean): Promise<void> {
     if (!this.isWanted) {
-      BOTH.forEach((name) => this.turnedOff(name));
+      OPENS.forEach((name) => this.turnedOff(name));
       return Promise.resolve();
     }
     // Taken now, because the work before it can take a while.
@@ -218,12 +224,14 @@ export class Openings {
     return this.run(async () => {
       const { gate } = this.deps;
       await gate.load();
+      this.followSwitches();
       await this.lookForTap(at, cold);
       // Android without an activity, up to React Native 0.76: one call may wait
       // for it, and the next one is refused. That would be the app's own.
       if (this.process.presence.isInFront) {
         this.lookForStart(at);
-        await gate.keepOpens();
+        // By now the native module has told what it knows.
+        if (isLast) await gate.keepOpens();
       }
       if (isLast) for (const link of this.process.waiting.splice(0)) await this.settle(link);
     });
@@ -241,9 +249,7 @@ export class Openings {
 
   /** What to do with something new: count it, only note it, or not even look. */
   private mode(name: AutomaticEventName): 'count' | 'note' | 'off' {
-    const { gate } = this.deps;
-    if (gate.forbids(name)) this.turnedOff(name);
-    if (!gate.allows(name)) return 'off';
+    if (!this.deps.gate.allows(name)) return 'off';
     return this.process.off.delete(name) ? 'note' : 'count';
   }
 
@@ -251,12 +257,17 @@ export class Openings {
    * Whether it opened the app some other time. An activity on Android keeps the
    * link or the push it was made with, also when the system ends the app or
    * updates it. In the first launch after an update from a version that kept no
-   * marks, nobody can tell an old one from a new one, and then neither counts.
+   * marks, or after one in which this was off, nobody can tell an old one from
+   * a new one, and then neither counts.
    */
-  private isOld({ mark, mayBeOld }: Sighting, { cold }: EventProperties): boolean {
+  private isOld(
+    name: AutomaticEventName,
+    { mark, mayBeOld }: Sighting,
+    { cold }: EventProperties
+  ): boolean {
     const { gate, os } = this.deps;
     if (!mayBeOld) return false;
-    return gate.knows(mark) || (os === 'android' && cold === true && gate.mayLackOpens);
+    return gate.knows(mark) || (os === 'android' && cold === true && gate.mayLack(name));
   }
 
   private async lookForTap(at: number, cold: boolean): Promise<void> {
@@ -297,7 +308,7 @@ export class Openings {
     this.lastTap = mark;
     // Also for one from before a reload, because the app may report that again as well.
     const isEcho = this.process.echoes.echoOf(NOTIFICATION, 'sdk', now()) !== undefined;
-    if (isEcho || !isOpen || this.isOld(sighting, properties)) return gate.note(mark);
+    if (isEcho || !isOpen || this.isOld(NOTIFICATION, sighting, properties)) return gate.note(mark);
     this.process.opened = { at, cold: properties.cold === true };
     record(NOTIFICATION, properties, at, sighting);
   }
@@ -328,7 +339,7 @@ export class Openings {
     const properties = address ? this.read(address, true) : undefined;
     if (!properties) return gate.startedWith();
     const sighting = { mark: markOf('link', address!), mayBeOld };
-    const isNews = !onlyNote && !this.isOld(sighting, properties);
+    const isNews = !onlyNote && !this.isOld(LINK, sighting, properties);
     await gate.startedWith(sighting.mark);
     if (isNews) await this.expect({ properties, at, sighting });
     else await gate.note(sighting.mark);

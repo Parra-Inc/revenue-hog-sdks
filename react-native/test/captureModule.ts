@@ -43,7 +43,7 @@ export function captureModule(events = deviceEvents()) {
       name: string,
       properties: object = {},
       at: number = Date.now(),
-      open: { id?: string; mayBeOld?: boolean } = {}
+      open: { id?: string; mayBeOld?: boolean; isPast?: boolean } = {}
     ) => events.emit(SEEN_EVENT, { name, properties, at, ...open }),
     /** The module found permissions that differ from what it knew. */
     found: (statuses: unknown) => events.emit(STATUSES_EVENT, statuses),

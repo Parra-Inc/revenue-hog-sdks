@@ -76,7 +76,7 @@ internal class Openings(
     /** [isForLibrary] when the link that opened the app went to an activity of a library, which then opened this one. */
     private fun lookBack(activity: Activity, open: ProcessStart?, isForLibrary: Boolean) {
         val own = activity.intent
-        val ownLink = own?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+        val ownLink = own?.let { linkIn(it) }
         if (open == null || open.link == ownLink) {
             arrived(activity, own, isFirst = true, mayBeOld = open?.isFollowed != true)
         } else if (open.link != null && open.isFollowed && !isForLibrary) {
@@ -156,17 +156,6 @@ internal class Openings(
         }
     }
 
-    /**
-     * Firebase puts the ID of a push it showed by itself into the intent.
-     * `extras` is a copy, so the app's own are still as they came when it
-     * reads them, unless a push or a link opened it: [sender] looks into those.
-     */
-    private fun pushIn(intent: Intent): String? = try {
-        intent.extras?.getString(FIREBASE_MESSAGE_ID)
-    } catch (_: Throwable) {
-        null // an extra of a class that this app does not have
-    }
-
     /** The app an intent came from. It can be made up, and then only keeps the sender's own link from being counted. */
     private fun sender(activity: Activity, intent: Intent): String? {
         val present = activity.intent
@@ -187,19 +176,33 @@ internal class Openings(
         }
     }
 
-    private companion object {
-        const val FIREBASE_MESSAGE_ID = "google.message_id"
-        const val SYSTEM_UI = "com.android.systemui"
-        const val UNKNOWN = "?"
+    companion object {
+        private const val FIREBASE_MESSAGE_ID = "google.message_id"
+        private const val SYSTEM_UI = "com.android.systemui"
+        private const val UNKNOWN = "?"
 
         /** The pushes that were opened in this process. */
-        val pushes = Latest(10)
+        private val pushes = Latest(10)
 
         /** The first activity of a process has one intent, however often JavaScript starts anew. */
-        val firstIsRead = AtomicBoolean()
+        private val firstIsRead = AtomicBoolean()
 
         /** The last intent. The same one can come in two ways, and to two React instances. Main thread only. */
-        var last: WeakReference<Intent>? = null
+        private var last: WeakReference<Intent>? = null
+
+        /**
+         * Firebase puts the ID of a push it showed by itself into the intent.
+         * `extras` is a copy, so the app's own are still as they came when it
+         * reads them, unless a push or a link opened it: [sender] looks into those.
+         */
+        fun pushIn(intent: Intent): String? = try {
+            intent.extras?.getString(FIREBASE_MESSAGE_ID)
+        } catch (_: Throwable) {
+            null // an extra of a class that this app does not have
+        }
+
+        /** The address of the link that is in the intent. */
+        fun linkIn(intent: Intent): String? = intent.dataString.takeIf { intent.action == Intent.ACTION_VIEW }
     }
 }
 

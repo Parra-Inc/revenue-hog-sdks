@@ -166,7 +166,7 @@ describe('AutomaticEventGate: the switch at run time', () => {
     expect(allowed(only)).toEqual([]);
     expect(await storage.getItem(KEY)).toBeNull();
     await stored;
-    expect(await storage.getItem(KEY)).toBe('{"off":true,"seen":[]}');
+    expect(await storage.getItem(KEY)).toBe('{"off":true,"kept":[]}');
   });
 
   it('is remembered by the next launch, until it is switched on again', async () => {
@@ -180,7 +180,7 @@ describe('AutomaticEventGate: the switch at run time', () => {
     const third = gate();
     await third.load();
     expect(allowed(third)).toEqual(STANDARD_NAMES);
-    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ seen: [] });
+    expect(JSON.parse((await storage.getItem(KEY))!)).not.toHaveProperty('off');
   });
 
   it('is seen by a second configure() that follows at once', async () => {
@@ -261,7 +261,7 @@ describe('AutomaticEventGate: the switches of the server', () => {
     expect(await only.serverSaid(['rh_shared', 'rh_session'])).toBe(true);
     expect(await only.serverSaid(['rh_session', 'rh_shared', 'rh_of_a_later_version'])).toBe(false);
     expect(writes).toBe(1);
-    expect(await base.getItem(KEY)).toBe('{"server":["rh_session","rh_shared"],"seen":[]}');
+    expect(JSON.parse((await base.getItem(KEY))!)).toMatchObject({ server: ['rh_session', 'rh_shared'] });
   });
 
   it('cannot switch on what the person switched off', async () => {
@@ -321,7 +321,7 @@ describe('AutomaticEventGate: limits', () => {
     const only = gate();
     await only.setEnabled(false);
     await only.admit('rh_shared', NOON);
-    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ off: true, seen: [] });
+    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ off: true, kept: [] });
   });
 });
 
@@ -329,6 +329,8 @@ describe('AutomaticEventGate: what opened the app before', () => {
   const TAP = markOf('notification', 'push-1');
   const LINK = markOf('link', 'https://example.com/a');
   const opened = 'rh_notification_opened';
+  const BOTH = [opened, 'rh_opened_from_link'] as const;
+  const lacking = (gate: AutomaticEventGate) => BOTH.filter((name) => gate.mayLack(name));
   /** Seen in a way that does not tell when it happened, as after a reload. */
   const maybeOld = (mark: string) => ({ mark, mayBeOld: true });
 
@@ -378,7 +380,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
     const only = gate();
     await only.load();
     await only.note(TAP);
-    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ seen: [TAP] });
+    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ seen: [TAP], kept: BOTH });
     expect(await gate().admit(opened, NOON, maybeOld(TAP))).toBe(false);
   });
 
@@ -458,22 +460,21 @@ describe('AutomaticEventGate: what opened the app before', () => {
       ['an update from 0.10.0, which wrote only the day', { [DAY]: '2026-12-23' }, true],
       ['an update from 0.11.0', { [DAY]: '2026-12-23', [KEY]: counts }, true],
       ['an update while the open of the day never got through', { [KEY]: counts }, true],
-      ['what 0.12.0 stored', { [DAY]: '2026-12-24', [KEY]: `{"seen":["${TAP}"]}` }, false],
-      ['the same without any open', { [DAY]: '2026-12-24', [KEY]: '{"off":true,"seen":[]}' }, false],
+      ['what 0.12.0 stored', { [DAY]: '2026-12-24', [KEY]: JSON.stringify({ seen: [TAP], kept: BOTH }) }, false],
       ['damaged', { [KEY]: '{"off":' }, true],
     ])('knows that some may be missing: %s', async (_what, stored, isMissing) => {
       const { gate, storage } = setup();
       for (const [key, value] of Object.entries(stored)) await storage.setItem(key, value);
       const only = gate();
       await only.load();
-      expect(only.mayLackOpens).toBe(isMissing);
+      expect(lacking(only)).toEqual(isMissing ? BOTH : []);
       // Once it has looked, the next launch lacks none.
       await only.keepOpens();
-      expect(only.mayLackOpens).toBe(isMissing);
+      expect(lacking(only)).toEqual(isMissing ? BOTH : []);
       await storage.setItem(DAY, '2026-12-25');
       const next = gate();
       await next.load();
-      expect(next.mayLackOpens).toBe(false);
+      expect(lacking(next)).toEqual([]);
     });
 
     it('a launch that never looked leaves that to the next one', async () => {
@@ -481,10 +482,10 @@ describe('AutomaticEventGate: what opened the app before', () => {
       await storage.setItem(KEY, counts);
       const background = gate();
       await background.admit('rh_shared', NOON);
-      expect(await storage.getItem(KEY)).toBe('{"day":"2026-12-24","counts":{"rh_shared":1}}');
+      expect(await storage.getItem(KEY)).toBe('{"day":"2026-12-24","counts":{"rh_shared":1},"kept":[]}');
       const next = gate();
       await next.load();
-      expect(next.mayLackOpens).toBe(true);
+      expect(lacking(next)).toEqual(BOTH);
     });
 
     it('a new install stays one, whatever is stored before anybody looks', async () => {
@@ -492,17 +493,17 @@ describe('AutomaticEventGate: what opened the app before', () => {
       await gate().admit('rh_shared', NOON);
       const next = gate();
       await next.load();
-      expect(next.mayLackOpens).toBe(false);
+      expect(lacking(next)).toEqual([]);
     });
 
     it('0.11.0 drops the list when it runs again, and then some may be missing once more', async () => {
       const { gate, storage } = setup();
       await gate().admit(opened, NOON, maybeOld(TAP));
-      const { seen: _, ...rest } = JSON.parse((await storage.getItem(KEY))!) as Record<string, unknown>;
+      const { seen: _, kept: __, ...rest } = JSON.parse((await storage.getItem(KEY))!) as Record<string, unknown>;
       await storage.setItem(KEY, JSON.stringify(rest));
       const again = gate();
       await again.load();
-      expect(again.mayLackOpens).toBe(true);
+      expect(lacking(again)).toEqual(BOTH);
       expect(again.knows(TAP)).toBe(false);
     });
 
@@ -544,7 +545,59 @@ describe('AutomaticEventGate: what opened the app before', () => {
       isFull = false;
       for (let i = 0; i < 3; i++) await only.keepOpens();
       expect(writes).toBe(2);
-      expect(await base.getItem(KEY)).toBe('{"seen":[]}');
+      expect(JSON.parse((await base.getItem(KEY))!)).toEqual({ kept: BOTH });
+    });
+  });
+
+  describe('of what was off', () => {
+    /** Everything is known, and then something changes. */
+    async function known(deps: Partial<GateDeps> = {}) {
+      const { gate, storage } = setup(deps);
+      const first = gate();
+      await first.load();
+      await first.keepOpens();
+      const next = async (more: Partial<GateDeps> = {}) => {
+        const one = gate(more);
+        await one.load();
+        return one;
+      };
+      return { first, next, storage };
+    }
+
+    it.each<[string, (gate: AutomaticEventGate) => Promise<unknown>, (gate: AutomaticEventGate) => Promise<unknown>, readonly string[]]>([
+      ['for the person', (gate) => gate.setEnabled(false), (gate) => gate.setEnabled(true), BOTH],
+      ['says the server', (gate) => gate.serverSaid(['*']), (gate) => gate.serverSaid([]), BOTH],
+      ['but only the links', (gate) => gate.serverSaid([BOTH[1]]), (gate) => gate.serverSaid([]), [BOTH[1]]],
+    ])('nobody noted what came, until somebody has looked: %s', async (_what, off, on, missing) => {
+      const { first, next } = await known();
+      await off(first);
+      expect(lacking(first)).toEqual([]); // it was known when this launch began
+      expect(lacking(await next())).toEqual(missing);
+      const again = await next();
+      await on(again);
+      expect(lacking(await next())).toEqual(missing);
+      await again.keepOpens();
+      expect(lacking(again)).toEqual(missing);
+      expect(lacking(await next())).toEqual([]);
+    });
+
+    it('the same for a version of the app that leaves a group out', async () => {
+      const { next } = await known();
+      const without = await next({ events: ['sessions', 'notifications'] });
+      await without.keepOpens();
+      expect(lacking(await next())).toEqual([BOTH[1]]);
+    });
+
+    it('stays unknown when the process ends right after the no', async () => {
+      const { first, next } = await known();
+      void first.setEnabled(false);
+      expect(lacking(await next())).toEqual(BOTH);
+    });
+
+    it('has nothing to do with the other groups', async () => {
+      const { first, next } = await known();
+      await first.serverSaid(['rh_session', 'rh_shared']);
+      expect(lacking(await next({ events: ['links', 'notifications', 'widgets'] }))).toEqual([]);
     });
   });
 

@@ -18,6 +18,7 @@ import type { AttestModule } from './attestation';
 import {
   CAPTURED,
   inTurn,
+  OPENS,
   SESSIONS,
   type AutomaticEventGate,
   type AutomaticSwitch,
@@ -33,8 +34,6 @@ export const STATUSES_EVENT = 'RevenueHogPermissionStatuses';
 export const APP_STATE_EVENT = 'RevenueHogAppState';
 
 const PERMISSION_ANSWERED = 'rh_permission_answered';
-/** What the module on Android tells about since 0.12.0. */
-const OPENS: readonly AutomaticSwitch[] = ['rh_notification_opened', 'rh_opened_from_link'];
 const STATUSES_KEY = 'rh_permission_statuses';
 
 /** What the module saw: an event, a part of the session totals, or on Android what opened the app. */
@@ -46,6 +45,8 @@ export interface Seen {
   id?: string;
   /** Of an open: nobody can tell whether it happened just now. */
   mayBeOld?: boolean;
+  /** Of an open: it came while it was off, so it never counts and only has to be recognized. */
+  isPast?: boolean;
 }
 
 export interface CaptureDeps {

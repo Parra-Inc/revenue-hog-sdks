@@ -72,6 +72,8 @@ export type SessionPart = (typeof NAMES)['widgets' | 'screens' | 'launchTime'][n
 export type AutomaticEventName = Exclude<AutomaticSwitch, typeof SESSIONS | SessionPart>;
 
 const PARTS: readonly string[] = [WIDGETS, SCREENS, LAUNCH_TIME];
+/** What can open the app. */
+export const OPENS: readonly AutomaticEventName[] = [...NAMES.notifications, ...NAMES.links];
 
 /**
  * What the native module looks out for. Sessions, screens and purchases are
@@ -167,11 +169,14 @@ interface GateState {
   /** The UTC day `counts` belongs to. */
   day?: string;
   counts?: Record<string, number>;
-  /**
-   * The notifications and links that opened the app last, as `markOf` writes
-   * them. Missing until a version has run that keeps them, the first is 0.12.0.
-   */
+  /** The notifications and links that opened the app last, as `markOf` writes them. */
   seen?: string[];
+  /**
+   * The names of `OPENS` that `seen` is complete for. One that was off is not
+   * among them until `keepOpens`, because nobody noted what came. Missing until
+   * a version has run that keeps them, the first is 0.12.0.
+   */
+  kept?: string[];
 }
 
 export interface GateDeps {
@@ -186,9 +191,11 @@ export interface GateDeps {
 }
 
 /**
- * Every read and write of what automatic events remember, one after the other.
- * Shared by all clients: `configure()` can run again while a choice made a
- * moment ago is still being written, and the new gate must not read past it.
+ * For everything that is read from storage, changed and written back, one after
+ * the other: what automatic events remember, the events that wait and the queue.
+ * Shared by all clients: `configure()` can run again while the client before it
+ * is still writing, and the new one must neither read past that nor write over
+ * it. Never called from inside itself.
  */
 let storageAccess: Promise<unknown> = Promise.resolve();
 
@@ -211,9 +218,10 @@ export class AutomaticEventGate {
   private state: GateState | undefined;
   private supported = false;
   private stopped = false;
-  /** Storage has the list of opens, an empty one at least. */
-  private keepsOpens = false;
-  private lacksOpens = false;
+  /** What storage has as `kept`. */
+  private storedKept: string | undefined;
+  /** The names that were not among `kept` when this launch began. */
+  private lacking: readonly string[] = [];
   private loading: Promise<void> | undefined;
   /** Set by a call in this process, which counts more than what storage still says. */
   private switched: boolean | undefined;
@@ -279,18 +287,22 @@ export class AutomaticEventGate {
   }
 
   /**
-   * Whether opens may be missing from the list, because a version of the SDK
-   * that does not keep them ran here until now. Holds for the whole launch.
+   * Whether an open of this `name` from before may be missing from the list: it
+   * was off when that came, or a version of the SDK ran here that keeps none.
+   * Holds for the whole launch.
    */
-  get mayLackOpens(): boolean {
-    return this.lacksOpens;
+  mayLack(name: AutomaticEventName): boolean {
+    return this.lacking.includes(name);
   }
 
-  /** What opened the app until now is known. From the next launch on the list lacks nothing. */
+  /**
+   * Everything that opened the app until now and could be seen again is known,
+   * for the names that are on. From the next launch on the list lacks nothing.
+   */
   async keepOpens(): Promise<void> {
-    if (!this.state || this.stopped || this.keepsOpens) return;
-    this.state.seen ??= [];
-    this.keepsOpens = await this.save();
+    if (!this.state || this.stopped) return;
+    this.state.kept = OPENS.filter((name) => this.allows(name));
+    if (this.state.kept.join() !== this.storedKept) await this.save();
   }
 
   /** Whether the notification or link behind `mark` is known, from this launch or an earlier one. */
@@ -321,6 +333,7 @@ export class AutomaticEventGate {
     this.switched = enabled;
     // Reading first keeps the rest of what was remembered.
     void this.load();
+    this.dropKept();
     await this.save();
   }
 
@@ -339,6 +352,7 @@ export class AutomaticEventGate {
     const next = [EVERYTHING, ...SWITCHES].filter((name) => list.includes(name));
     if (next.join() === (this.state.server ?? []).join()) return false;
     this.state.server = next;
+    this.dropKept();
     await this.save();
     return true;
   }
@@ -374,30 +388,43 @@ export class AutomaticEventGate {
       this.deps.supported(),
     ]);
     const state = decode(raw);
-    this.keepsOpens = state.seen !== undefined;
-    if (!state.seen && (this.configures('notifications') || this.configures('links'))) {
-      this.lacksOpens = raw !== null || (await storage.getItem(LAST_OPEN_KEY)) !== null;
-      if (!this.lacksOpens) state.seen = []; // a new install
+    this.storedKept = state.kept?.join();
+    if (!state.kept && OPENS.some((name) => this.configured.has(name))) {
+      const isNew = raw === null && (await storage.getItem(LAST_OPEN_KEY)) === null;
+      state.kept = isNew ? [...OPENS] : [];
     }
+    this.lacking = OPENS.filter((name) => !state.kept?.includes(name));
     this.state = state;
     this.supported = supported;
+    if (this.dropKept()) void this.save(); // its turn is after this one
+  }
+
+  /** From now on nobody notes what comes under the names that are off. Returns whether there is one. */
+  private dropKept(): boolean {
+    const { state } = this;
+    const kept = state?.kept?.filter((name) => this.allows(name));
+    if (!state || !kept || kept.length === state.kept?.length) return false;
+    state.kept = kept;
+    return true;
   }
 
   /** Writes the state as it is when its turn comes. Returns whether that worked. */
   private async save(): Promise<boolean> {
     if (this.stopped) return false;
     try {
-      await inTurn(() => {
-        const { off, server = [], day, counts = {}, seen } = this.state ?? {};
-        return this.deps.storage.setItem(
+      await inTurn(async () => {
+        const { off, server = [], day, counts = {}, seen = [], kept } = this.state ?? {};
+        await this.deps.storage.setItem(
           GATE_KEY,
           JSON.stringify({
             ...((this.switched === undefined ? off : !this.switched) ? { off: true } : {}),
             ...(server.length > 0 ? { server } : {}),
             ...(Object.keys(counts).length > 0 ? { day, counts } : {}),
-            ...(seen ? { seen } : {}),
+            ...(seen.length > 0 ? { seen } : {}),
+            ...(kept ? { kept } : {}),
           })
         );
+        this.storedKept = kept?.join();
       });
       return true;
     } catch {
@@ -434,12 +461,13 @@ function decode(raw: string | null): GateState {
   try {
     const parsed = JSON.parse(raw ?? '{}') as GateState | null;
     if (!parsed || typeof parsed !== 'object') return {};
-    const { off, server, day, counts, seen } = parsed;
+    const { off, server, day, counts, seen, kept } = parsed;
     return {
       off: off === true,
       server: texts(server),
       ...(typeof day === 'string' && counts && typeof counts === 'object' ? { day, counts } : {}),
-      ...(Array.isArray(seen) ? { seen: texts(seen) } : {}),
+      seen: texts(seen),
+      ...(Array.isArray(kept) ? { kept: texts(kept) } : {}),
     };
   } catch {
     return {};

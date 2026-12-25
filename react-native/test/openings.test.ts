@@ -1350,6 +1350,23 @@ describe('the switches', () => {
     expect(await app.opens()).toEqual(both);
   });
 
+  it.each(['ios', 'android'] as const)('the same when the no is from an earlier launch: %s', async (os) => {
+    const app = phone({ os });
+    await app.launch();
+    await app.client.setAutomaticEventsEnabled(false);
+    app.linking.start = 'myapp://a';
+    app.notifications.last = tap();
+    await app.launch();
+    await app.wait(30);
+    expect(app.linking.asked).toBe(1); // before the no
+    await app.client.setAutomaticEventsEnabled(true);
+    await app.leave();
+    await app.comeBack();
+    expect(await app.opens()).toEqual([]);
+    await openBoth(app);
+    expect(await app.opens()).toEqual(both);
+  });
+
   it('the same for an app that begins with a configure() without them', async () => {
     const app = phone();
     app.linking.start = 'myapp://a';

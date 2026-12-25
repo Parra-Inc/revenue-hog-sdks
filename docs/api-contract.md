@@ -48,7 +48,7 @@ POST /churn-survey/response
                            country? }
                          -> { ok, id }
 
-POST /events             { bundleId, platform?, environment?,
+POST /events             { bundleId, platform?, environment?, installSource?,
                            events: [{ name, appUserId, id?, properties?, at? }],
                            sessions?: [{ appUserId, day, key, sessions, cold,
                                          seconds, widgets?, launches?,
@@ -232,7 +232,8 @@ results and shown as a separate count.
 - `id` is made by the SDK when the event is recorded, at most 64 letters,
   digits and hyphens (0.11.0 and later). The server stores each one once.
 - `environment` is the same as on `/open`. Events from anything but
-  `Production` are kept apart in the dashboard.
+  `Production` are kept apart in the dashboard. React Native can't read it on
+  iOS and sends the `installSource` of `/open` instead (0.12.0 and later).
 - The reserved `onboarding_step` event takes `{ step, index, value? }`.
   `step` follows the name rules, `index` is an integer from 0 to 99, and
   `value` is cut to 48 characters. An optional `answer` (a string or a

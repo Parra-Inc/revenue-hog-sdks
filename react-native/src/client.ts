@@ -91,6 +91,7 @@ const MAX_PROPERTIES_PER_CALL = 20;
 const ADSERVICES_PATH = '/api/sdk/v1/adservices';
 const EVENT_BUFFER_KEY = 'rh_event_buffer';
 const ADSERVICES_SENT_KEY = 'rh_adservices_sent';
+const INSTALL_SOURCE_KEY = 'rh_install_source';
 const MAX_BATCH = 50;
 const BATCH_THRESHOLD = 20;
 const MAX_BUFFERED = 1000;
@@ -201,6 +202,8 @@ export class HogClient {
   private reenrolledAfter401 = false;
   private readonly runtimeContext: () => RuntimeContext;
   private readonly nativeContextWaitMs: number;
+  /** Where the app was installed from, as the last open found it. */
+  private installSource?: string;
   private readonly nativeModule: () => AttestModule | undefined;
   private readonly gate: AutomaticEventGate;
   private readonly sessions: SessionTracker;
@@ -765,6 +768,7 @@ export class HogClient {
         this.log.debug('open already sent today, skipped');
         return;
       }
+      const context = await this.openContext();
       const body = JSON.stringify({
         appUserId: await this.appUserId(),
         bundleId: this.device.bundleId ?? 'unknown',
@@ -774,11 +778,12 @@ export class HogClient {
         ...(this.device.locale ? { locale: this.device.locale } : {}),
         ...(this.device.appVersion ? { appVersion: this.device.appVersion } : {}),
         ...(this.paywallEnvironment() ? { environment: this.paywallEnvironment() } : {}),
-        ...(await this.openContext()),
+        ...context,
       });
       if (await this.deliver(OPEN_PATH, body, 2)) {
         await this.storage.setItem('rh_last_open_day', today);
       }
+      await this.keepInstallSource(context.installSource);
     });
   }
 
@@ -1032,6 +1037,7 @@ export class HogClient {
   private async flushEvents({ withSessions = true } = {}): Promise<boolean> {
     this.clearEventTimer();
     await this.gate.load();
+    await this.recallInstallSource();
     const loggedIn = await this.sendQueuedLogin();
     let sessions = withSessions && loggedIn ? await this.sessions.unsent() : [];
     const waiting = (await this.eventBuffer()) ?? [];
@@ -1071,12 +1077,32 @@ export class HogClient {
     return !(await isQueued());
   }
 
+  /**
+   * Only this tells a TestFlight build from one of the App Store. The open says
+   * it for its own user, and somebody who logs in later that day has none.
+   */
+  private async recallInstallSource(): Promise<void> {
+    try {
+      this.installSource ??= nonEmpty(await this.storage.getItem(INSTALL_SOURCE_KEY));
+    } catch {
+      // the server goes by the user then
+    }
+  }
+
+  private async keepInstallSource(source: string | undefined): Promise<void> {
+    await this.recallInstallSource();
+    if (!source || source === this.installSource) return;
+    this.installSource = source;
+    await this.storage.setItem(INSTALL_SOURCE_KEY, source);
+  }
+
   private eventsBody(events: BufferedEvent[], sessions: SessionTotals[] = []): string {
     const environment = this.paywallEnvironment();
     return JSON.stringify({
       bundleId: this.device.bundleId ?? 'unknown',
       platform: this.device.platform,
       ...(environment ? { environment } : {}),
+      ...(this.installSource ? { installSource: this.installSource } : {}),
       events,
       ...(sessions.length > 0 ? { sessions } : {}),
     });

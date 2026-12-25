@@ -1,11 +1,12 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   frameworkString,
   readNativeContext,
   sanitizeNativeContext,
   SDK_HEADER_VALUE,
 } from '../src/context';
+import { memoryStorage } from '../src/storage';
 import { SDK_VERSION } from '../src/version';
 import RevenueHog from '../src/index';
 import { fakeAttest, makeClient, mockFetch, type Recorded } from './helpers';
@@ -48,6 +49,74 @@ describe('sdk header', () => {
     const attest = transport.requests.filter((r) => r.url.includes('/attest'));
     expect(attest).toHaveLength(2);
     for (const request of attest) expect(request.headers['X-RevenueHog-SDK']).toBe(SDK_HEADER_VALUE);
+  });
+});
+
+describe('where the app was installed from', () => {
+  const EVENTS = '/api/sdk/v1/events';
+  const eventBody = (requests: Recorded[]) => requests.filter((r) => r.url.endsWith(EVENTS)).at(-1)?.body;
+  const installedFrom = (installSource: unknown) => {
+    const getDeviceContext = vi.fn(async () => ({ installSource, deviceClass: 'phone' }));
+    return Object.assign(fakeAttest(), { getDeviceContext, automaticEventsSupported: async () => true });
+  };
+
+  // A tester who signs in with another account has no open that day, and only
+  // the open said TestFlight.
+  it('goes along with the events after an open, also at the next launch', async () => {
+    const transport = mockFetch();
+    const storage = memoryStorage();
+    const attestModule = installedFrom('testflight');
+    const launch = () => makeClient(transport, { storage }, undefined, undefined, { attestModule }).client;
+    const first = launch();
+    await first.sendDailyOpen();
+    await first.track('first');
+    await first.flush();
+    expect(eventBody(transport.requests)).toMatchObject({ installSource: 'testflight' });
+    expect(eventBody(transport.requests)).not.toHaveProperty('deviceClass');
+    const second = launch();
+    await second.sendDailyOpen();
+    await second.track('second');
+    await second.flush();
+    expect(eventBody(transport.requests)).toMatchObject({
+      installSource: 'testflight',
+      events: [{ name: 'second' }],
+    });
+    // Once a day is enough: the native module also asks the App Store for it.
+    expect(attestModule.getDeviceContext).toHaveBeenCalledTimes(1);
+  });
+
+  it('changes when the next open finds another one', async () => {
+    const transport = mockFetch();
+    const storage = memoryStorage();
+    await storage.setItem('rh_install_source', 'testflight');
+    const { client } = makeClient(transport, { storage }, undefined, undefined, {
+      attestModule: installedFrom('app_store'),
+    });
+    await client.sendDailyOpen();
+    await client.track('first');
+    await client.flush();
+    expect(eventBody(transport.requests)).toMatchObject({ installSource: 'app_store' });
+    expect(await storage.getItem('rh_install_source')).toBe('app_store');
+  });
+
+  it('is left out where nobody knows it, and the events still go out', async () => {
+    const forgetful = memoryStorage();
+    const read = forgetful.getItem;
+    forgetful.getItem = async (key) => {
+      if (key === 'rh_install_source') throw new Error('locked');
+      return read(key);
+    };
+    for (const [storage, source] of [[memoryStorage(), undefined], [forgetful, undefined]] as const) {
+      const transport = mockFetch();
+      const { client } = makeClient(transport, { storage }, undefined, undefined, {
+        attestModule: installedFrom(source),
+      });
+      await client.sendDailyOpen();
+      await client.track('first');
+      await client.flush();
+      expect(eventBody(transport.requests)).toMatchObject({ events: [{ name: 'first' }] });
+      expect(eventBody(transport.requests)).not.toHaveProperty('installSource');
+    }
   });
 });
 

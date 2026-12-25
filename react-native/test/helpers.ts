@@ -45,6 +45,23 @@ export function mockFetch(script: ScriptedResponse[] = []): MockFetch {
   return { fetch: fetchFn, requests, script };
 }
 
+/** Storage that does not answer for `keys` until it is unlocked, as a secure store while the phone is locked. */
+export function lockedStorage(stored: Record<string, string>, ...keys: string[]) {
+  const inner = memoryStorage();
+  for (const [key, value] of Object.entries(stored)) void inner.setItem(key, value);
+  const phone = {
+    locked: true,
+    storage: {
+      ...inner,
+      getItem: async (key: string) => {
+        if (phone.locked && keys.includes(key)) throw new Error('locked');
+        return inner.getItem(key);
+      },
+    },
+  };
+  return phone;
+}
+
 export function makeClient(
   transport: MockFetch,
   overrides: Partial<RevenueHogConfig> = {},

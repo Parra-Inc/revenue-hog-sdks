@@ -26,6 +26,25 @@ export function memoryStorage(): StorageAdapter {
 }
 
 /**
+ * The JSON under `key`: null when there is none or it is damaged, and undefined
+ * when storage does not answer, as a secure store while the phone is locked.
+ * What is there must not be written over then.
+ */
+export async function readJson(storage: StorageAdapter, key: string): Promise<unknown> {
+  let stored: string | null;
+  try {
+    stored = await storage.getItem(key);
+  } catch {
+    return undefined;
+  }
+  try {
+    return JSON.parse(stored ?? 'null') as unknown;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Lazily picks up `@react-native-async-storage/async-storage` when the host
  * app has it installed. Literal require inside try/catch → Metro treats it
  * as an optional dependency and never fails the bundle.

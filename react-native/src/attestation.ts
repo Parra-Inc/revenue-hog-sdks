@@ -104,6 +104,9 @@ class ServerRejected extends Error {
   }
 }
 
+/** Storage did not answer. A secure store does not while the phone is locked. */
+class StorageSilent extends Error {}
+
 /** The stable `code` of a native module rejection, if it has one. */
 function errorCode(e: unknown): string | undefined {
   const code = e && typeof e === 'object' ? (e as { code?: unknown }).code : undefined;
@@ -128,8 +131,9 @@ export interface AttestationDeps {
 /**
  * One-time device enrollment: challenge, then App Attest (iOS) or Play
  * Integrity (Android), then a device token. Run once per install by
- * `HogClient`; every outcome is final for the session and `enroll` never
- * rejects.
+ * `HogClient`; every outcome is final for the session, except `pending`: then
+ * storage did not answer, and nothing was made in place of what may be there.
+ * `enroll` never rejects.
  */
 export class Attestation {
   constructor(private readonly deps: AttestationDeps) {}
@@ -138,6 +142,10 @@ export class Attestation {
     try {
       return await this.enrollNow();
     } catch (e) {
+      if (e instanceof StorageSilent) {
+        this.deps.log.debug('storage cannot be read, no device token for now');
+        return unattested('pending');
+      }
       this.deps.log.warn(`enrollment failed (${reasonOf(e)}), will retry next launch`);
       return unattested('enroll-failed');
     }
@@ -268,16 +276,16 @@ export class Attestation {
     return parsed as Record<string, unknown>;
   }
 
-  // Storage that fails must not stop enrollment: the outcome still holds
-  // for the session, it just is not there on the next launch.
-
   private async read(key: string): Promise<string | null> {
     try {
       return await this.deps.storage.getItem(key);
     } catch {
-      return null;
+      throw new StorageSilent();
     }
   }
+
+  // A write that fails must not stop enrollment: the outcome still holds
+  // for the session, it just is not there on the next launch.
 
   private async write(key: string, value: string): Promise<void> {
     try {

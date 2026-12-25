@@ -1,3 +1,4 @@
+import { readJson } from './storage';
 import type { PendingRequest, StorageAdapter } from './types';
 
 const KEY = 'rh_queue';
@@ -27,15 +28,11 @@ const isRequest = (item: unknown): item is PendingRequest => {
 export class PersistentQueue {
   constructor(private readonly storage: StorageAdapter) {}
 
-  async load(): Promise<PendingRequest[]> {
-    try {
-      const raw = await this.storage.getItem(KEY);
-      if (!raw) return [];
-      const parsed = JSON.parse(raw) as unknown;
-      return Array.isArray(parsed) ? parsed.filter(isRequest) : [];
-    } catch {
-      return [];
-    }
+  /** Undefined when storage does not answer. Nothing is written then: it would replace what is there. */
+  async load(): Promise<PendingRequest[] | undefined> {
+    const stored = await readJson(this.storage, KEY);
+    if (stored === undefined) return undefined;
+    return Array.isArray(stored) ? stored.filter(isRequest) : [];
   }
 
   /** Writes the queue. Returns whether the write landed. */
@@ -59,7 +56,7 @@ export class PersistentQueue {
    */
   async append(item: PendingRequest): Promise<boolean> {
     const items = await this.load();
-    if (items.length >= MAX_QUEUED && isEventBatch(item)) return false;
+    if (!items || (items.length >= MAX_QUEUED && isEventBatch(item))) return false;
     items.push(item);
     while (items.length > MAX_QUEUED) {
       const victim = items.findIndex(isEventBatch);
@@ -72,10 +69,11 @@ export class PersistentQueue {
    * Removes the head if it is still `item`. A flush only ever delivers the
    * head and nothing is put in front of it, so a different head means an
    * append over the cap evicted `item` while it was out for delivery. Returns
-   * false only when the removal could not be written.
+   * false when nobody can say that it is gone.
    */
   async removeHead(item: PendingRequest): Promise<boolean> {
     const items = await this.load();
+    if (!items) return false;
     if (!sameRequest(items[0], item)) return true;
     items.shift();
     if (!(await this.save(items))) return false;
@@ -83,12 +81,12 @@ export class PersistentQueue {
     // would be sent again, and again. A longer queue alone does not say that:
     // after a second configure() two clients can add to it.
     const now = await this.load();
-    return now.length <= items.length || !sameRequest(now[0], item);
+    return now !== undefined && (now.length <= items.length || !sameRequest(now[0], item));
   }
 
   /** Puts what `change` returns in the place of each request, and takes out those it returns null for. */
   async rewrite(change: (item: PendingRequest) => PendingRequest | null): Promise<void> {
-    const items = await this.load();
+    const items = (await this.load()) ?? [];
     const next = items.flatMap((item) => change(item) ?? []);
     if (next.length < items.length || next.some((item, i) => item !== items[i])) await this.save(next);
   }

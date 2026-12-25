@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { memoryStorage } from '../src/storage';
-import { makeClient, mockFetch } from './helpers';
+import { lockedStorage, makeClient, mockFetch } from './helpers';
 
 describe('HogClient', () => {
   it('identify posts the full payload, unattested where there is no native module', async () => {
@@ -201,5 +201,43 @@ describe('HogClient', () => {
       client.attributePurchase({ originalTransactionId: 't' })
     ).resolves.toBeUndefined();
     await expect(client.reset()).resolves.toBeUndefined();
+  });
+
+  // A secure store does not while the phone is locked. What it has must not be written over then.
+  describe('when storage does not answer', () => {
+    it('attributes a purchase, and still knows the earlier ones later', async () => {
+      const transport = mockFetch();
+      const phone = lockedStorage({ rh_sent_txns: '{"txn_1":"$anon_1"}' }, 'rh_sent_txns');
+      const { client } = makeClient(transport, {}, phone.storage);
+      const attributed = () =>
+        transport.requests
+          .filter(({ url }) => url.endsWith('/attribute'))
+          .map(({ body }) => [body.originalTransactionId, body.appUserId]);
+
+      await client.attributePurchase({ originalTransactionId: 'txn_2' });
+      expect(attributed()).toEqual([['txn_2', expect.stringMatching(/^\$anon_/)]]);
+
+      phone.locked = false;
+      await client.identify('user_42');
+      expect(attributed().slice(1)).toEqual([['txn_1', 'user_42']]);
+    });
+
+    it('sends a login although nobody can tell what waits in front of it', async () => {
+      const transport = mockFetch();
+      const phone = lockedStorage({}, 'rh_queue', 'rh_event_buffer');
+      const { client } = makeClient(transport, {}, phone.storage);
+      await client.identify('user_42');
+      expect(transport.requests.map(({ body }) => body.appUserId)).toEqual(['user_42']);
+    });
+
+    it('asks nobody twice why they cancelled', async () => {
+      const phone = lockedStorage({ rh_churn_handled: '["sub_1"]' }, 'rh_churn_handled');
+      const { client } = makeClient(mockFetch(), {}, phone.storage);
+      const cancelled = [{ originalId: 'sub_1', willAutoRenew: false }];
+      expect(await client.claimNewlyCancelled(cancelled)).toBeNull();
+      await client.markChurnHandled('sub_2');
+      phone.locked = false;
+      expect(await client.claimNewlyCancelled(cancelled)).toBeNull();
+    });
   });
 });

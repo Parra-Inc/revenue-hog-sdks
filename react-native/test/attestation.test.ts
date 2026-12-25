@@ -7,6 +7,7 @@ import type { StorageAdapter } from '../src/types';
 import {
   FAKE_ATTESTATION,
   fakeAttest,
+  lockedStorage,
   makeClient,
   mockFetch,
   nativeError,
@@ -355,21 +356,62 @@ describe('attestation: App Attest (iOS)', () => {
     expect(transport.requests.at(-1)?.headers['X-RevenueHog-Unattested']).toBe('enroll-failed');
   });
 
-  it('enrolls for the session even when storage explodes', async () => {
+  it('enrolls for the session even when nothing can be written', async () => {
     const transport = mockFetch([challenge(), token('dt_session')]);
-    const broken = {
-      getItem: () => Promise.reject(new Error('boom')),
-      setItem: () => Promise.reject(new Error('boom')),
-      removeItem: () => Promise.reject(new Error('boom')),
+    const full = {
+      getItem: async () => null,
+      setItem: () => Promise.reject(new Error('disk full')),
+      removeItem: () => Promise.reject(new Error('disk full')),
     };
-    const c = client(transport, { attestModule: fakeAttest() }, broken);
+    const c = client(transport, { attestModule: fakeAttest() }, full);
 
     c.ensureEnrollmentStarted();
     await vi.waitFor(() => expect(transport.requests).toHaveLength(2));
-    await c.paywall('pro', ['fb_monthly'], { forceVariant: 'b' });
+    await c.setAttributes({ plan: 'pro' });
 
     expect(paths(transport)).toEqual(['/api/sdk/v1/attest/challenge', '/api/sdk/v1/attest']);
     expect(transport.requests[1]?.body.keyId).toBe('key_1');
+  });
+
+  // A secure store does not answer while the phone is locked, and a silent push can start the app then.
+  describe('when storage does not answer', () => {
+    it('goes on without the device token, makes nothing new, and has it again once it is unlocked', async () => {
+      const transport = mockFetch();
+      const native = fakeAttest();
+      const phone = lockedStorage({ rh_device_token: 'dt_kept' }, 'rh_device_token');
+      const c = client(transport, { attestModule: native }, phone.storage);
+
+      c.ensureEnrollmentStarted();
+      await c.identify('user_42');
+      expect(paths(transport)).toEqual(['/api/sdk/v1/identify']);
+      expect(transport.requests[0]?.headers['X-RevenueHog-Unattested']).toBe('pending');
+
+      phone.locked = false;
+      await c.setAttributes({ plan: 'pro' });
+      expect(transport.requests.at(-1)?.headers.Authorization).toBe('Bearer dt_kept');
+      expect(native.generateKeyCalls).toBe(0);
+      expect(challengeCount(transport)).toBe(0);
+    });
+
+    it.each(['rh_attest_key_id', 'rh_attest_backoff_until'])(
+      'does not take %s for missing either',
+      async (key) => {
+        const transport = mockFetch();
+        const native = fakeAttest();
+        const phone = lockedStorage({ rh_attest_key_id: 'key_old' }, key);
+        const c = client(transport, { attestModule: native }, phone.storage);
+
+        await c.identify('user_42');
+        expect(paths(transport)).toEqual(['/api/sdk/v1/identify']);
+        expect(native.generateKeyCalls).toBe(0);
+
+        phone.locked = false;
+        transport.script.push(challenge(), token());
+        await c.setAttributes({ plan: 'pro' });
+        expect(native.attestKeyCalls.map(({ keyId }) => keyId)).toEqual(['key_old']);
+        expect(transport.requests.at(-1)?.headers.Authorization).toBe('Bearer dt_new');
+      }
+    );
   });
 });
 

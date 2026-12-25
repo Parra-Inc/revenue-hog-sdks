@@ -28,7 +28,7 @@ describe('PersistentQueue', () => {
     for (let i = 0; i < 105; i++) {
       await queue.append({ path: `/${i}`, body: '' });
     }
-    const items = await queue.load();
+    const items = (await queue.load())!;
     expect(items).toHaveLength(100);
     expect(items[0]?.path).toBe('/5');
     expect(items[99]?.path).toBe('/104');
@@ -42,7 +42,7 @@ describe('PersistentQueue', () => {
     }
     expect(await queue.append({ path: '/api/sdk/v1/identify', body: 'login' })).toBe(true);
 
-    const items = await queue.load();
+    const items = (await queue.load())!;
     expect(items).toHaveLength(100);
     expect(items[0]).toEqual({ path: '/api/sdk/v1/attribute', body: 'purchase' });
     expect(items[1]?.body).toBe('batch 1');
@@ -53,7 +53,7 @@ describe('PersistentQueue', () => {
     const queue = new PersistentQueue(memoryStorage());
     for (let i = 0; i < 100; i++) await queue.append({ path: `/${i}`, body: '' });
     expect(await queue.append({ path: EVENTS_PATH, body: 'late' })).toBe(false);
-    const items = await queue.load();
+    const items = (await queue.load())!;
     expect(items[0]?.path).toBe('/0');
     expect(items.some((i) => i.path === EVENTS_PATH)).toBe(false);
   });
@@ -74,6 +74,39 @@ describe('PersistentQueue', () => {
       throw new Error('disk full');
     };
     expect(await new PersistentQueue(storage).append({ path: '/a', body: '1' })).toBe(false);
+  });
+
+  it('is not replaced by a shorter one when it cannot be read', async () => {
+    const storage = memoryStorage();
+    const [first, second] = [
+      { path: '/a', body: '1' },
+      { path: '/b', body: '2' },
+    ] as const;
+    await new PersistentQueue(storage).append(first);
+    const queue = new PersistentQueue({
+      ...storage,
+      getItem: () => Promise.reject(new Error('locked')),
+    });
+    expect(await queue.load()).toBeUndefined();
+    expect(await queue.append(second)).toBe(false);
+    expect(await queue.removeHead(first)).toBe(false);
+    await queue.rewrite(() => null);
+    expect(await new PersistentQueue(storage).load()).toEqual([first]);
+  });
+
+  it('removeHead does not take a removal for done that it cannot check', async () => {
+    const storage = memoryStorage();
+    const item = { path: '/a', body: '1' };
+    await new PersistentQueue(storage).append(item);
+    let reads = 0;
+    const flaky = {
+      ...storage,
+      getItem: async (key: string) => {
+        if (++reads > 1) throw new Error('locked');
+        return storage.getItem(key);
+      },
+    };
+    expect(await new PersistentQueue(flaky).removeHead(item)).toBe(false);
   });
 
   it('returns [] for corrupt stored JSON', async () => {

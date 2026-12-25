@@ -27,7 +27,7 @@ import { EVENTS_PATH, MAX_QUEUED, PersistentQueue } from './queue';
 import { deviceEvents } from './reactNative';
 import { screenName } from './sessionRecords';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
-import { byteLength, detectAsyncStorage, memoryStorage } from './storage';
+import { byteLength, detectAsyncStorage, memoryStorage, readJson } from './storage';
 import { detectDevice, type DeviceContext } from './device';
 import {
   detectRuntimeContext,
@@ -321,7 +321,9 @@ export class HogClient {
       .enroll()
       .catch((): AttestationOutcome => ({ unattested: 'enroll-failed' }))
       .then((outcome) => {
-        this.attestationOutcome = outcome;
+        // Storage did not answer. It may when the next request asks.
+        if ('unattested' in outcome && outcome.unattested === 'pending') this.enrollment = undefined;
+        else this.attestationOutcome = outcome;
       });
   }
 
@@ -654,7 +656,7 @@ export class HogClient {
       // Already waiting in the queue: flushQueue sets the flag when it lands.
       // If the queue later drops it, the flag stays unset and a later call
       // sends the token again.
-      if ((await this.queue.load()).some((p) => p.path === ADSERVICES_PATH)) {
+      if ((await this.queue.load())?.some((p) => p.path === ADSERVICES_PATH)) {
         this.log.debug('AdServices token already queued, skipped');
         return;
       }
@@ -842,14 +844,17 @@ export class HogClient {
   async claimNewlyCancelled(
     renewals: { originalId: string; willAutoRenew: boolean }[]
   ): Promise<string | null> {
-    const result = newlyCancelled(renewals, await this.churnHandled());
+    const handled = await this.churnHandled();
+    if (!handled) return null; // better not to ask than to ask twice
+    const result = newlyCancelled(renewals, handled);
     await this.storage.setItem('rh_churn_handled', JSON.stringify(result.handled));
     return result.fresh[0] ?? null;
   }
 
   async markChurnHandled(originalId: string): Promise<void> {
-    const handled = new Set(await this.churnHandled());
-    handled.add(originalId);
+    const before = await this.churnHandled();
+    if (!before) return;
+    const handled = new Set(before).add(originalId);
     await this.storage.setItem('rh_churn_handled', JSON.stringify([...handled].sort()));
   }
 
@@ -968,6 +973,10 @@ export class HogClient {
     at: number
   ): Promise<void> {
     const buffer = await this.eventBuffer();
+    if (!buffer) {
+      this.log.warn(`${name} is lost: storage cannot be read`);
+      return;
+    }
     buffer.push({
       id: uuid(),
       name,
@@ -980,14 +989,12 @@ export class HogClient {
     else this.scheduleEventFlush();
   }
 
-  private async eventBuffer(): Promise<BufferedEvent[]> {
-    try {
-      const parsed = JSON.parse((await this.storage.getItem(EVENT_BUFFER_KEY)) ?? '[]') as unknown;
-      // One damaged entry must not hold up the others.
-      return Array.isArray(parsed) ? parsed.filter((event) => typeof event?.name === 'string') : [];
-    } catch {
-      return [];
-    }
+  /** Undefined when storage does not answer. Nothing is written then: it would replace what is there. */
+  private async eventBuffer(): Promise<BufferedEvent[] | undefined> {
+    const stored = await readJson(this.storage, EVENT_BUFFER_KEY);
+    if (stored === undefined) return undefined;
+    // One damaged entry must not hold up the others.
+    return Array.isArray(stored) ? stored.filter((event) => typeof event?.name === 'string') : [];
   }
 
   private async saveEventBuffer(events: BufferedEvent[]): Promise<void> {
@@ -1008,7 +1015,7 @@ export class HogClient {
     await this.gate.load();
     const loggedIn = await this.sendQueuedLogin();
     let sessions = withSessions && loggedIn ? await this.sessions.unsent() : [];
-    const waiting = await this.eventBuffer();
+    const waiting = (await this.eventBuffer()) ?? [];
     if (waiting.some((event) => !event.id)) {
       for (const event of waiting) event.id ??= uuid();
       // Stored first, so that they are the same when they are sent again.
@@ -1039,7 +1046,7 @@ export class HogClient {
    */
   private async sendQueuedLogin(): Promise<boolean> {
     const isQueued = async () =>
-      (await this.queue.load()).some((item) => item.path === IDENTIFY_PATH);
+      (await this.queue.load())?.some((item) => item.path === IDENTIFY_PATH) === true;
     if (!(await isQueued())) return true;
     await this.flushQueue();
     return !(await isQueued());
@@ -1060,7 +1067,9 @@ export class HogClient {
   private async unbuffer(events: BufferedEvent[]): Promise<void> {
     if (events.length === 0) return;
     const ids = new Set(events.map((event) => event.id));
-    await this.saveEventBuffer((await this.eventBuffer()).filter((event) => !ids.has(event.id)));
+    const left = (await this.eventBuffer())?.filter((event) => !ids.has(event.id));
+    // Left there they are sent again, and the server stores each id once.
+    if (left) await this.saveEventBuffer(left);
   }
 
   /** The app's own events always, automatic ones only while the switches allow them. */
@@ -1070,7 +1079,7 @@ export class HogClient {
 
   /** Throws away the automatic events that were not sent yet. What the app tracked itself stays. */
   private async dropAutomatic(): Promise<void> {
-    const waiting = await this.eventBuffer();
+    const waiting = (await this.eventBuffer()) ?? [];
     const own = waiting.filter((event) => !isAutomatic(event.name));
     if (own.length < waiting.length) await this.saveEventBuffer(own);
     await this.queue.rewrite((item) => {
@@ -1187,13 +1196,11 @@ export class HogClient {
     return fallbackPaywall(entitlement, fallback);
   }
 
-  private async churnHandled(): Promise<string[]> {
-    try {
-      const parsed = JSON.parse((await this.storage.getItem('rh_churn_handled')) ?? '[]') as unknown;
-      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
-    } catch {
-      return [];
-    }
+  /** Undefined when storage does not answer. */
+  private async churnHandled(): Promise<string[] | undefined> {
+    const stored = await readJson(this.storage, 'rh_churn_handled');
+    if (stored === undefined) return undefined;
+    return Array.isArray(stored) ? stored.filter((x): x is string => typeof x === 'string') : [];
   }
 
   private async fetchChurnSurvey(): Promise<Record<string, unknown> | null> {
@@ -1243,15 +1250,8 @@ export class HogClient {
   }
 
   private async paywallCache(): Promise<Record<string, CachedPaywall>> {
-    try {
-      const raw = await this.storage.getItem(PAYWALL_CACHE_KEY);
-      const parsed = raw ? (JSON.parse(raw) as unknown) : {};
-      return parsed && typeof parsed === 'object'
-        ? (parsed as Record<string, CachedPaywall>)
-        : {};
-    } catch {
-      return {};
-    }
+    const stored = await readJson(this.storage, PAYWALL_CACHE_KEY);
+    return stored && typeof stored === 'object' ? (stored as Record<string, CachedPaywall>) : {};
   }
 
   /**
@@ -1329,12 +1329,14 @@ export class HogClient {
     }
     const user = await this.appUserId();
     const sent = await this.sentTransactions();
-    if (sent[txn] === user) {
+    if (sent?.[txn] === user) {
       this.log.debug(`txn ${txn} already attributed to ${user} — skipped`);
       return;
     }
-    sent[txn] = user;
-    await this.storage.setItem('rh_sent_txns', JSON.stringify(sent));
+    if (sent) {
+      sent[txn] = user;
+      await this.storage.setItem('rh_sent_txns', JSON.stringify(sent));
+    }
     const payload: AttributePayload = {
       appUserId: user,
       bundleId: this.device.bundleId ?? 'unknown',
@@ -1346,21 +1348,16 @@ export class HogClient {
     await this.send(ATTRIBUTE_PATH, payload);
   }
 
-  private async sentTransactions(): Promise<Record<string, string>> {
-    try {
-      const raw = await this.storage.getItem('rh_sent_txns');
-      const parsed = raw ? (JSON.parse(raw) as unknown) : {};
-      return parsed && typeof parsed === 'object'
-        ? (parsed as Record<string, string>)
-        : {};
-    } catch {
-      return {};
-    }
+  /** Undefined when storage does not answer. */
+  private async sentTransactions(): Promise<Record<string, string> | undefined> {
+    const stored = await readJson(this.storage, 'rh_sent_txns');
+    if (stored === undefined) return undefined;
+    return stored && typeof stored === 'object' ? (stored as Record<string, string>) : {};
   }
 
   private async reattributeSentTransactions(userId: string): Promise<void> {
     const sent = await this.sentTransactions();
-    for (const [txn, sentAs] of Object.entries(sent)) {
+    for (const [txn, sentAs] of Object.entries(sent ?? {})) {
       if (sentAs !== userId) {
         await this.attributeNow({ originalTransactionId: txn });
       }
@@ -1382,7 +1379,7 @@ export class HogClient {
    */
   private async sendBehindQueue(path: string, payload: unknown): Promise<void> {
     await this.flushQueue();
-    if ((await this.queue.load()).length > 0) {
+    if ((await this.queue.load())?.length) {
       await this.enqueue(path, JSON.stringify(payload));
       return;
     }
@@ -1408,7 +1405,7 @@ export class HogClient {
    */
   private async flushQueue(): Promise<void> {
     for (let left = MAX_QUEUED; left > 0; left--) {
-      const item = (await this.queue.load())[0];
+      const item = (await this.queue.load())?.[0];
       if (!item) return;
       this.log.debug(`flushing queued ${item.path}`);
       const body = await this.currentBody(item);
@@ -1438,7 +1435,7 @@ export class HogClient {
     if (item.path !== ATTRIBUTE_PATH) return item.body;
     try {
       const payload = JSON.parse(item.body) as AttributePayload;
-      const owner = (await this.sentTransactions())[payload.originalTransactionId];
+      const owner = (await this.sentTransactions())?.[payload.originalTransactionId];
       if (!owner || owner === payload.appUserId) return item.body;
       return JSON.stringify({ ...payload, appUserId: owner });
     } catch {

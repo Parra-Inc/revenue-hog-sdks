@@ -5,7 +5,7 @@ import { newOpeningProcess } from '../src/openings';
 import { newSessionProcess } from '../src/sessions';
 import { memoryStorage } from '../src/storage';
 import type { RevenueHogConfig, StorageAdapter } from '../src/types';
-import { fakeAttest, makeClient, mockFetch, type MockFetch } from './helpers';
+import { fakeAttest, lockedStorage, makeClient, mockFetch, type MockFetch } from './helpers';
 
 const NOON = Date.UTC(2026, 11, 24, 12, 0, 0);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
@@ -235,6 +235,39 @@ describe('stored values that are damaged', () => {
       await app.client.flush();
       expect(app.transport.requests).toHaveLength(100);
     }
+  });
+
+  describe('a list that cannot be read is not replaced by a shorter one', () => {
+    const old = { id: 'a', name: 'step', at: NOON, appUserId: 'user_1' };
+
+    it('by a new event, by a flush, or when automatic events are switched off', async () => {
+      const locked = lockedStorage({ rh_event_buffer: JSON.stringify([old]) }, 'rh_event_buffer');
+      const app = phone(mockFetch(), {}, {}, locked.storage);
+      await app.client.track('late');
+      await app.client.flush();
+      await app.client.setAutomaticEventsEnabled(false);
+      expect(app.batches()).toEqual([]);
+      locked.locked = false;
+      await app.client.track('own');
+      await app.client.flush();
+      expect(app.names()).toEqual(['step', 'own']);
+    });
+
+    it('after a batch was sent, which then goes out once more with the same id', async () => {
+      const locked = lockedStorage({ rh_event_buffer: JSON.stringify([old]) }, 'rh_event_buffer');
+      locked.locked = false;
+      const transport = mockFetch();
+      const app = phone(
+        { ...transport, fetch: (url, init) => ((locked.locked = true), transport.fetch(url, init)) },
+        {},
+        {},
+        locked.storage
+      );
+      await app.client.flush();
+      locked.locked = false;
+      await app.client.flush();
+      expect(app.batches().map(({ events }) => events)).toEqual([[old], [old]]);
+    });
   });
 
   it('one damaged event does not hold up the others', async () => {

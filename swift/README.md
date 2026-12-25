@@ -316,7 +316,8 @@ RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembere
   `enableMethodWrapping: false` it leaves them alone. Then a prompt that did
   not appear, links to the review and subscriptions pages, sharing, sign-ins,
   ways out and UIKit's screens are not recorded, and what opened the app takes
-  a line of your code.
+  a line of your code. Say it in the first `configure()`: what is wrapped
+  stays wrapped until the app is closed.
 - **At run time.** `setAutomaticEventsEnabled(false)` is remembered across
   launches and throws away what was not sent yet. `true` does not bring back
   what your options leave out.

@@ -36,7 +36,8 @@ internal data class SessionTotals(
  * often as it takes. The server keeps the highest numbers of each key, so a
  * total that arrives twice counts once, and a lost one is made up for by the
  * next. The same records hold the widgets in use, the time launches took and
- * the screens people saw.
+ * the screens people saw. Widgets and screens can go down again, so there the
+ * server believes the copy with more sessions, or with more seconds in them.
  *
  * One instance lives as long as the process, because the session under way
  * does. The totals live in [store]. Two threads use it, so every function

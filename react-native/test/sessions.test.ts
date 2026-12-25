@@ -786,6 +786,22 @@ describe('SessionTracker: widgets and launch time', () => {
     ]);
   });
 
+  it('a launch time that is told after the app was left brings no session back', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    app.wait(1);
+    await app.leave();
+    await app.tracker.launched(700);
+    expect(await app.tracker.unsent()).toMatchObject([{ sessions: 1, seconds: 1 }]);
+    app.wait(3599);
+    await app.comeBack();
+    app.wait(60);
+    await app.leave();
+    expect(await app.tracker.unsent()).toMatchObject([
+      { sessions: 2, cold: 1, seconds: 61, launches: 1, launchMs: 700 },
+    ]);
+  });
+
   it('adds up the launches of a day, and leaves out what is no launch time', async () => {
     const app = phone();
     await app.tracker.appState('active');

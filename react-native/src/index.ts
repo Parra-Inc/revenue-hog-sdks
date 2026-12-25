@@ -391,7 +391,8 @@ export const RevenueHog = {
    * Record how a sign-in ended. On iOS the SDK sees Sign in with Apple, passkeys
    * and the system's web sign-in by itself, which is what most sign-in libraries
    * use; everywhere else it needs this call. One it saw in the past 30 seconds is
-   * not counted again.
+   * not counted again. When it could not tell with whom, it takes `provider` from
+   * here.
    */
   signInFinished(provider: SignInProvider, result: SignInResult): Promise<void> {
     return withClient('signInFinished', (c) => c.signInFinished(provider, result));

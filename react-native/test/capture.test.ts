@@ -721,6 +721,59 @@ describe('through the client', () => {
       expect(events()).toHaveLength(4);
     });
 
+    // Auth0, Supabase and Cognito show a page of their own first. The SDK knows
+    // nothing more about it, and the app does.
+    it('behind a sign-in service takes the name from the app', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      native.see(SIGN_IN, { provider: 'other', result: 'finished', seconds: 3.5 }, NOON - 10_000);
+      native.see(SIGN_IN, { provider: 'apple', result: 'finished' }, NOON - 9000);
+      void client.signInFinished('google', 'finished');
+      await client.flush();
+      expect(events().map(({ at, properties }) => [at, properties])).toEqual([
+        [NOON - 10_000, { provider: 'google', result: 'finished', seconds: 3.5 }],
+        [NOON - 9000, { provider: 'apple', result: 'finished' }],
+      ]);
+    });
+
+    it('of a provider with a name is taken before one without', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      native.see(SIGN_IN, { provider: 'other', result: 'cancelled' }, NOON - 2000);
+      native.see(SIGN_IN, { provider: 'apple', result: 'cancelled' }, NOON - 1000);
+      void client.signInFinished('apple', 'cancelled');
+      void client.signInFinished('apple', 'finished'); // another result is another sign-in
+      await client.flush();
+      expect(events().map(({ properties }) => properties)).toEqual([
+        { provider: 'other', result: 'cancelled' },
+        { provider: 'apple', result: 'cancelled' },
+        { provider: 'apple', result: 'finished' },
+      ]);
+    });
+
+    it('that the app told first is not counted again when the SDK cannot tell with whom', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      void client.signInFinished('github', 'failed');
+      native.see(SIGN_IN, { provider: 'other', result: 'failed' }, NOON + 1000);
+      native.see(SIGN_IN, { provider: 'other', result: 'failed' }, NOON + 2000); // that answered for one
+      await client.flush();
+      expect(events().map(({ properties }) => properties)).toEqual([
+        { provider: 'github', result: 'failed' },
+        { provider: 'other', result: 'failed' },
+      ]);
+    });
+
+    it('that was sent keeps its name', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      native.see(SIGN_IN, { provider: 'other', result: 'finished' }, NOON);
+      await client.flush();
+      void client.signInFinished('google', 'finished');
+      await client.flush();
+      expect(events().map(({ properties }) => properties)).toEqual([{ provider: 'other', result: 'finished' }]);
+    });
+
     it('that ended while they were off is not taken for the next one', async () => {
       const { client, events, native } = phone();
       await client.startCapture();

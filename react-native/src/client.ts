@@ -112,6 +112,7 @@ const SIGN_IN_PROVIDERS: readonly SignInProvider[] = [
   'other',
 ];
 const SIGN_IN_RESULTS: readonly SignInResult[] = ['finished', 'cancelled', 'failed'];
+const SIGN_IN = 'rh_sign_in_finished';
 
 export interface ClientSeams {
   device?: DeviceContext;
@@ -492,7 +493,7 @@ export class HogClient {
     const { name, properties = {}, at } = seen;
     if (name === WIDGETS) void this.sessions.widgets(properties.count);
     else if (name === LAUNCH_TIME) void this.sessions.launched(properties.ms);
-    else if (name === 'rh_sign_in_finished') void this.signInEnded(properties, 'sdk', at);
+    else if (name === SIGN_IN) void this.signInEnded(properties, 'sdk', at);
     else if (name === 'rh_notification_opened' || name === 'rh_opened_from_link') {
       void this.openings.seen(seen);
     } else void this.recordAutomatic(name as AutomaticEventName, properties, at);
@@ -577,10 +578,26 @@ export class HogClient {
     by: 'sdk' | 'app',
     at: number
   ): Promise<void> {
-    if (this.gate.forbids('rh_sign_in_finished')) return Promise.resolve();
-    const { provider, result } = properties;
-    if (this.signIns.isEcho(`${provider}/${result}`, by, at)) return Promise.resolve();
-    return this.recordAutomatic('rh_sign_in_finished', properties, at);
+    if (this.gate.forbids(SIGN_IN)) return Promise.resolve();
+    // Behind the page of a sign-in service, for example, the SDK cannot tell who it was.
+    const provider = properties.provider === 'other' ? undefined : String(properties.provider);
+    const told = this.signIns.echoOf(String(properties.result), by, at, provider);
+    if (!told) return this.recordAutomatic(SIGN_IN, properties, at);
+    // The app knows.
+    return by === 'app' && provider && !told.about ? this.nameSignIn(told.at, provider) : Promise.resolve();
+  }
+
+  /** Only one that is still waiting. Once it is sent, it stays as it is. */
+  private nameSignIn(at: number, provider: string): Promise<void> {
+    return this.run(async () => {
+      const waiting = (await this.eventBuffer()) ?? [];
+      const one = waiting.find(
+        (event) => event.name === SIGN_IN && event.at === at && event.properties?.provider === 'other'
+      );
+      if (!one) return;
+      one.properties = { ...one.properties, provider };
+      await this.saveEventBuffer(waiting);
+    });
   }
 
   /** A notification opened the app, says the app. */

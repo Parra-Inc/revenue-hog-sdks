@@ -148,7 +148,7 @@ export class Openings {
       if (!gate.allows(NOTIFICATION)) return;
       // The library may have it as well, and knows more about it.
       await this.lookForTap(at, cold);
-      if (this.process.echoes.isEcho(NOTIFICATION, 'app', at)) return;
+      if (this.process.echoes.echoOf(NOTIFICATION, 'app', at)) return;
       record(
         NOTIFICATION,
         {
@@ -272,7 +272,7 @@ export class Openings {
     if (mark === this.lastTap) return;
     this.lastTap = mark;
     // Also for one from before a reload, because the app may report that again as well.
-    const isEcho = this.process.echoes.isEcho(NOTIFICATION, 'sdk', now());
+    const isEcho = this.process.echoes.echoOf(NOTIFICATION, 'sdk', now()) !== undefined;
     if (mayBeOld && gate.knows(mark)) return;
     if (isEcho || !isOpen) return gate.note(mark);
     this.process.opened = { at, cold: properties.cold === true };

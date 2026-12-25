@@ -78,27 +78,41 @@ describe('Presence', () => {
 });
 
 describe('Echoes', () => {
+  const heard = (echoes: Echoes, what: string, by: 'sdk' | 'app', seconds: number, about?: string) =>
+    echoes.echoOf(what, by, at(seconds), about) !== undefined;
+
   it('the two sides count once, whoever is first', () => {
     const echoes = new Echoes();
-    expect(echoes.isEcho('google/finished', 'sdk', at(0))).toBe(false);
-    expect(echoes.isEcho('google/finished', 'app', at(30))).toBe(true);
-    expect(echoes.isEcho('apple/failed', 'app', at(40))).toBe(false);
-    expect(echoes.isEcho('apple/failed', 'sdk', at(41))).toBe(true);
+    expect(heard(echoes, 'finished', 'sdk', 0, 'google')).toBe(false);
+    expect(heard(echoes, 'finished', 'app', 30, 'google')).toBe(true);
+    expect(heard(echoes, 'failed', 'app', 40, 'apple')).toBe(false);
+    expect(heard(echoes, 'failed', 'sdk', 41, 'apple')).toBe(true);
   });
 
   it('answers one for one', () => {
     const echoes = new Echoes();
-    expect(echoes.isEcho('a', 'sdk', at(0))).toBe(false);
-    expect(echoes.isEcho('a', 'sdk', at(1))).toBe(false);
-    expect(echoes.isEcho('a', 'app', at(2))).toBe(true);
-    expect(echoes.isEcho('a', 'app', at(3))).toBe(true);
-    expect(echoes.isEcho('a', 'app', at(4))).toBe(false);
+    expect(heard(echoes, 'a', 'sdk', 0)).toBe(false);
+    expect(heard(echoes, 'a', 'sdk', 1)).toBe(false);
+    expect(heard(echoes, 'a', 'app', 2)).toBe(true);
+    expect(heard(echoes, 'a', 'app', 3)).toBe(true);
+    expect(heard(echoes, 'a', 'app', 4)).toBe(false);
   });
 
   it('knows nothing of others, and nothing after 30 seconds', () => {
     const echoes = new Echoes();
-    expect(echoes.isEcho('a', 'sdk', at(0))).toBe(false);
-    expect(echoes.isEcho('b', 'app', at(1))).toBe(false);
-    expect(echoes.isEcho('a', 'app', at(31))).toBe(false);
+    expect(heard(echoes, 'a', 'sdk', 0, 'x')).toBe(false);
+    expect(heard(echoes, 'b', 'app', 1, 'x')).toBe(false);
+    expect(heard(echoes, 'a', 'app', 2, 'y')).toBe(false);
+    expect(heard(echoes, 'a', 'app', 31, 'x')).toBe(false);
+  });
+
+  it('what names nobody fits everybody, after the one that fits exactly', () => {
+    const echoes = new Echoes();
+    echoes.echoOf('a', 'sdk', at(0));
+    echoes.echoOf('a', 'sdk', at(1), 'x');
+    expect(echoes.echoOf('a', 'app', at(2), 'x')).toMatchObject({ about: 'x', at: at(1) });
+    expect(echoes.echoOf('a', 'app', at(3), 'y')).toEqual({ what: 'a', about: undefined, by: 'sdk', at: at(0) });
+    expect(heard(echoes, 'a', 'app', 4, 'x')).toBe(false);
+    expect(heard(echoes, 'a', 'sdk', 5)).toBe(true);
   });
 });

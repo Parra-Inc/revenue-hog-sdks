@@ -358,6 +358,27 @@ final class CopyWatchTests: XCTestCase {
     }
 }
 
+final class ScreenshotWatchTests: XCTestCase {
+    private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: 1_000_000 + seconds) }
+
+    /// Seen on an iPhone with iOS 27.2.1: one screenshot, two notices.
+    func testTwoNoticesAtTheSameMomentAreOneScreenshot() {
+        var watch = ScreenshotWatch()
+        XCTAssertTrue(watch.taken(at: at(0)))
+        XCTAssertFalse(watch.taken(at: at(0)))
+        XCTAssertFalse(watch.taken(at: at(0.5)))
+    }
+
+    func testTheNextScreenshotCounts() {
+        var watch = ScreenshotWatch()
+        XCTAssertTrue(watch.taken(at: at(0)))
+        XCTAssertTrue(watch.taken(at: at(0.8)))
+        XCTAssertFalse(watch.taken(at: at(0.81)))
+        // The clock was set back.
+        XCTAssertTrue(watch.taken(at: at(-60)))
+    }
+}
+
 final class LaunchTimeTests: XCTestCase {
     private let start = Date(timeIntervalSince1970: 1_000_000)
 

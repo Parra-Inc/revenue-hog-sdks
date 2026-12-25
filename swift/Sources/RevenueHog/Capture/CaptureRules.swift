@@ -80,6 +80,21 @@ struct CopyWatch {
     }
 }
 
+/// Counts screenshots. The system can tell of the same one twice, at the same
+/// moment.
+struct ScreenshotWatch {
+    /// Nobody takes two screenshots this close together.
+    static let sameScreenshot: TimeInterval = 0.5
+    private var last: Date?
+
+    /// Whether a notice is a new screenshot.
+    mutating func taken(at: Date) -> Bool {
+        if let last, abs(at.timeIntervalSince(last)) <= Self.sameScreenshot { return false }
+        last = at
+        return true
+    }
+}
+
 /// The places of the App Store the capture recognises in a link. The link
 /// itself is never kept or sent.
 enum StoreLink: Equatable {

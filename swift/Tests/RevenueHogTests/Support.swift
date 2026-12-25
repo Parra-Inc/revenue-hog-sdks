@@ -228,28 +228,47 @@ final class FakeAttestService: AttestService, @unchecked Sendable {
 /// and tells it what the test wants to have happened.
 final class FakeCapture: AutomaticCapturing, @unchecked Sendable {
     private let lock = NSLock()
+    private var prepared: Set<String>?
     private var watched: Set<String>?
     private var wrapping: Bool?
+    private var pages: [String] = []
     private var before: [String: String] = [:]
+    private var stopped = 0
     private var saveStatuses: (@Sendable ([String: String]) -> Void)?
+    private var note: AutomaticCapture.Note?
     private var report: AutomaticCapture.Report?
 
+    /// The names it was prepared for, before it was started.
+    var preparedNames: Set<String>? { lock.lock(); defer { lock.unlock() }; return prepared }
     /// The names it was asked for. Nil while it is stopped.
     var names: Set<String>? { lock.lock(); defer { lock.unlock() }; return watched }
     var methodWrapping: Bool? { lock.lock(); defer { lock.unlock() }; return wrapping }
+    var ownPages: [String] { lock.lock(); defer { lock.unlock() }; return pages }
     /// The permission statuses it was started with.
     var statuses: [String: String] { lock.lock(); defer { lock.unlock() }; return before }
+    /// How often it was stopped.
+    var stops: Int { lock.lock(); defer { lock.unlock() }; return stopped }
+
+    func prepare(names: Set<String>, methodWrapping: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        prepared = names
+        wrapping = methodWrapping
+    }
 
     func start(
-        names: Set<String>, methodWrapping: Bool, statuses: [String: String],
-        saveStatuses: @escaping @Sendable ([String: String]) -> Void, report: @escaping AutomaticCapture.Report
+        names: Set<String>, methodWrapping: Bool, ownPages: [String], statuses: [String: String],
+        saveStatuses: @escaping @Sendable ([String: String]) -> Void,
+        note: @escaping AutomaticCapture.Note, report: @escaping AutomaticCapture.Report
     ) {
         lock.lock()
         defer { lock.unlock() }
         watched = names
         wrapping = methodWrapping
+        pages = ownPages
         before = statuses
         self.saveStatuses = saveStatuses
+        self.note = note
         self.report = report
     }
 
@@ -257,8 +276,17 @@ final class FakeCapture: AutomaticCapturing, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         watched = nil
+        stopped += 1
         saveStatuses = nil
+        note = nil
         report = nil
+    }
+
+    func notes(_ fact: DailyFact, at: Date) {
+        lock.lock()
+        let note = note
+        lock.unlock()
+        note?(fact, at)
     }
 
     func happens(_ name: String, _ properties: [String: any Sendable] = [:], at: Date) {

@@ -51,9 +51,10 @@ public struct Options: Sendable {
     /// When `true` (default) the SDK records a short list of events by itself
     /// on iPhone and iPad: what became of the rating prompt, how often and how
     /// long people use the app, answers to permission questions, purchases
-    /// that were started and given up, shares and screenshots. The README
-    /// lists them all. `false` switches all of them off, and
-    /// `RevenueHog.setAutomaticEventsEnabled(true)` does not bring them back.
+    /// that were started and given up, sign-ins, what opened the app and what
+    /// people left it for. The README lists them all. `false` switches all of
+    /// them off, and `RevenueHog.setAutomaticEventsEnabled(true)` does not
+    /// bring them back.
     ///
     /// An app for children, or one that needs consent for analytics, has to
     /// switch them off here, or call
@@ -62,15 +63,28 @@ public struct Options: Sendable {
     public var enableAutomaticEvents: Bool
 
     /// Which groups of automatic events are recorded, `AutomaticEvent.standard`
-    /// by default.
+    /// by default. Add the ones that are off with
+    /// `AutomaticEvent.standard.union([.screens])`.
     public var automaticEvents: Set<AutomaticEvent>
 
-    /// When `true` (default) the SDK wraps three public methods, because no
+    /// When `true` (default) the SDK wraps a few public methods, because no
     /// notification reports what they do: asking for a rating, opening a link,
-    /// and the share sheet coming up. `false` leaves them alone. Then a rating
-    /// prompt that did not appear, links to the "write a review" and
-    /// subscriptions pages, and sharing are not recorded.
+    /// the share sheet and the App Store sheet coming up, a sign-in, and how a
+    /// notification or a link opens the app. `false` leaves them alone. Then a
+    /// rating prompt that did not appear, sharing and the ways out of the app
+    /// are not recorded. Sign-ins, screens, and opens from notifications and
+    /// links need their one line in the app then.
     public var enableMethodWrapping: Bool
+
+    /// Your own pages outside of the app, to tell them apart when people leave
+    /// for them: `["example.com/terms", "help.example.com"]`. The longest entry
+    /// that fits a link is recorded with it. Of every other link only its kind
+    /// is.
+    ///
+    /// An entry is a host, or a host with the start of a path, without
+    /// `https://`: at most 80 lowercase letters, digits, dots, slashes,
+    /// underscores and hyphens. At most 50 entries.
+    public var ownPages: [String]
 
     public init(
         baseURL: URL = URL(string: "https://revenuehog.dev")!,
@@ -81,7 +95,8 @@ public struct Options: Sendable {
         enableInTests: Bool = false,
         enableAutomaticEvents: Bool = true,
         automaticEvents: Set<AutomaticEvent> = AutomaticEvent.standard,
-        enableMethodWrapping: Bool = true
+        enableMethodWrapping: Bool = true,
+        ownPages: [String] = []
     ) {
         self.baseURL = baseURL
         self.enableAutoAttribution = enableAutoAttribution
@@ -92,6 +107,7 @@ public struct Options: Sendable {
         self.enableAutomaticEvents = enableAutomaticEvents
         self.automaticEvents = automaticEvents
         self.enableMethodWrapping = enableMethodWrapping
+        self.ownPages = ownPages
     }
 }
 

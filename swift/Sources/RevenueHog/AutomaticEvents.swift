@@ -22,18 +22,56 @@ public enum AutomaticEvent: String, CaseIterable, Sendable {
     case sharing
     /// Someone took a screenshot. Never what is on it.
     case screenshots
+    /// Someone opened the app from a notification, or with a button on one.
+    /// Never what the notification says.
+    case notifications
+    /// Someone opened the app from a link outside of it. The domain and the
+    /// campaign tags are kept, and nothing else of the link.
+    case links
+    /// A sign-in was finished, cancelled or failed, and who it was with.
+    /// Never who signed in.
+    case signIn
+    /// The ways out of the app: Settings, an App Store page, a website or
+    /// another app. No address is sent but the ones in `Options.ownPages`.
+    case leaving
+    /// Someone deleted the app and came back.
+    case reinstalls
+    /// How many of the app's widgets are in use, as part of the daily totals.
+    /// Needs `sessions`.
+    case widgets
+    /// Which screens people see and which one they leave the app from, as part
+    /// of the daily totals. Needs `sessions`. Off until an app asks for it.
+    case screens
+    /// How long the app takes to start, as part of the daily totals. Needs
+    /// `sessions`. Off until an app asks for it, which then names Performance
+    /// Data in its privacy answers.
+    case launchTime
+    /// The app crashed, hung or ran out of memory, and in which version. Off
+    /// until an app asks for it, which then names Crash Data in its privacy
+    /// answers.
+    case stability
+    /// Someone copied something in the app. Never what. Off until an app asks
+    /// for it.
+    case copies
 
-    /// What is on when an app does not choose. All of them today. A group that
-    /// is added later can start out switched off.
-    public static let standard: Set<AutomaticEvent> = Set(allCases)
+    /// What is on when an app does not choose: every group but `screens`,
+    /// `launchTime`, `stability` and `copies`.
+    public static let standard: Set<AutomaticEvent> =
+        Set(allCases).subtracting([.screens, .launchTime, .stability, .copies])
 }
 
 extension AutomaticEvent {
     /// Sessions go out as totals and not as events. This name stands for them
     /// in the server's list.
     static let session = "rh_session"
+    // Parts of these totals, which have names of their own in that list.
+    static let widgetCount = "rh_widgets"
+    static let screenViews = "rh_screens"
+    static let launchDuration = "rh_launch_time"
     /// Every automatic event, in the server's list.
     static let everything = "*"
+
+    static let signInFinished = "rh_sign_in_finished"
 
     /// The names on the wire, from docs/automatic-events.md.
     var names: [String] {
@@ -53,6 +91,16 @@ extension AutomaticEvent {
         case .manageSubscription: return ["rh_manage_subscription_opened"]
         case .sharing: return ["rh_shared"]
         case .screenshots: return ["rh_screenshot_taken"]
+        case .notifications: return ["rh_notification_opened"]
+        case .links: return ["rh_opened_from_link"]
+        case .signIn: return [Self.signInFinished]
+        case .leaving: return ["rh_settings_opened", "rh_app_store_page_opened", "rh_outside_link_opened"]
+        case .reinstalls: return ["rh_app_reinstalled"]
+        case .widgets: return [Self.widgetCount]
+        case .screens: return [Self.screenViews]
+        case .launchTime: return [Self.launchDuration]
+        case .stability: return ["rh_app_crashed", "rh_app_hung", "rh_app_out_of_memory"]
+        case .copies: return ["rh_content_copied"]
         }
     }
 }
@@ -76,13 +124,19 @@ struct AutomaticGate: Equatable {
 
     var names: Set<String> {
         guard switchedOn, !off.contains(AutomaticEvent.everything) else { return [] }
-        return Set(groups.flatMap(\.names)).subtracting(off)
+        let names = Set(groups.flatMap(\.names)).subtracting(off)
+        // These travel in the daily totals, so without totals there are none.
+        return names.contains(AutomaticEvent.session) ? names : names.subtracting(Self.partsOfTotals)
     }
+
+    private static let partsOfTotals = [
+        AutomaticEvent.widgetCount, AutomaticEvent.screenViews, AutomaticEvent.launchDuration,
+    ]
 
     func allows(_ name: String) -> Bool { names.contains(name) }
 
-    /// The ones `AutomaticCapture` looks out for. Sessions and purchases are
-    /// followed without it.
+    /// The ones `AutomaticCapture` looks out for, and the parts of the totals
+    /// it knows. Sessions and purchases are followed without it.
     var captured: Set<String> {
         names.subtracting(AutomaticEvent.sessions.names + AutomaticEvent.purchases.names)
     }
@@ -98,20 +152,25 @@ struct AutomaticGate: Equatable {
 struct AutomaticLimits: Codable, Equatable {
     /// Of one name, per install and UTC day.
     static let perDay = 50
-    /// A page that is opened again this soon was opened once.
+    /// A page that is opened again this soon was opened once, and an open that
+    /// is told twice this soon was one.
     static let sameVisit: TimeInterval = 5
-    private static let visits: Set<String> = ["rh_manage_subscription_opened", "rh_review_page_opened"]
+    private static let visits: Set<String> = [
+        "rh_manage_subscription_opened", "rh_review_page_opened", "rh_settings_opened",
+        "rh_app_store_page_opened", "rh_notification_opened", "rh_opened_from_link",
+    ]
 
     private var day = ""
     private var counts: [String: Int] = [:]
     private var lastVisit: [String: Date] = [:]
 
-    /// Whether one more may be recorded, which is then counted.
-    mutating func admit(_ name: String, at: Date) -> Bool {
+    /// Whether one more may be recorded, which is then counted. `now` is for
+    /// what happened before today and is only told now, like a crash.
+    mutating func admit(_ name: String, at: Date, now: Date? = nil) -> Bool {
         if Self.visits.contains(name) {
             if let last = lastVisit[name], abs(at.timeIntervalSince(last)) < Self.sameVisit { return false }
         }
-        let today = HogClient.utcDay(at)
+        let today = HogClient.utcDay(now ?? at)
         if day != today {
             day = today
             counts = [:]
@@ -128,11 +187,14 @@ struct AutomaticLimits: Codable, Equatable {
 /// What the client needs from `AutomaticCapture`, so tests can stand in for
 /// the system.
 protocol AutomaticCapturing: Sendable {
+    func prepare(names: Set<String>, methodWrapping: Bool)
     func start(
         names: Set<String>,
         methodWrapping: Bool,
+        ownPages: [String],
         statuses: [String: String],
         saveStatuses: @escaping @Sendable ([String: String]) -> Void,
+        note: @escaping AutomaticCapture.Note,
         report: @escaping AutomaticCapture.Report
     )
     func stop()
@@ -168,6 +230,16 @@ final class Mailbox: Sendable {
 extension HogClient {
     // MARK: - Automatic events
 
+    /// Called in the middle of `configure()`, while the app waits. A link that
+    /// starts the app arrives before `startAutomaticEvents` gets a turn, and
+    /// the launch is over soon after. Only on the main thread, where both
+    /// happen.
+    nonisolated func prepareCapture() {
+        let names = gateAtStart.captured
+        guard Thread.isMainThread, !names.isEmpty else { return }
+        capture.prepare(names: names, methodWrapping: options.enableMethodWrapping)
+    }
+
     /// Called once from `configure()`, ahead of every other signal: takes out
     /// what may not be sent any more, starts to watch the system, and counts
     /// the session if the app is already on screen. `previous` is the client
@@ -175,7 +247,12 @@ extension HogClient {
     func startAutomaticEvents(replacing previous: HogClient? = nil) async {
         if let previous {
             await previous.mailbox.settle()
-            await previous.retire()
+            // This client starts the capture again in a moment. Stopping it in
+            // between would lose what it has just seen.
+            await previous.retire(stopsCapture: false)
+        }
+        for page in OwnPages(options.ownPages).ignored {
+            log.warn("ownPages: \"\(page)\" is no page, or one too many")
         }
         prepareAutomaticEvents()
         watchTheSystem()
@@ -193,9 +270,9 @@ extension HogClient {
 
     /// Lets go of the system for good: another client takes over, or the SDK
     /// turned itself off.
-    func retire() {
+    func retire(stopsCapture: Bool = true) {
         isRetired = true
-        capture.stop()
+        if stopsCapture { capture.stop() }
         #if canImport(StoreKit)
         PaymentQueueWatch.shared.stop()
         #endif
@@ -244,15 +321,27 @@ extension HogClient {
         capture.start(
             names: gate.captured,
             methodWrapping: options.enableMethodWrapping,
+            ownPages: options.ownPages,
             statuses: storage.permissionStatuses,
             saveStatuses: { [weak self] statuses in
                 mailbox.post { [weak self] in await self?.keepPermissionStatuses(statuses) }
             },
+            note: { [weak self] fact, at in
+                mailbox.post { [weak self] in await self?.noteForTotals(fact, at: at) }
+            },
             report: { [weak self] name, properties, at in
                 let properties = properties.compactMapValues(PropertyValue.init(captured:))
-                mailbox.post { [weak self] in await self?.recordAutomatic(name, properties, at: at) }
+                mailbox.post { [weak self] in await self?.recordCaptured(name, properties, at: at) }
             }
         )
+    }
+
+    private func recordCaptured(_ name: String, _ properties: [String: PropertyValue], at: Date) {
+        if name == AutomaticEvent.signInFinished {
+            signInFinished(properties, at: at, from: .system)
+        } else {
+            recordAutomatic(name, properties, at: at)
+        }
     }
 
     private func watchPaymentQueue() {
@@ -278,7 +367,7 @@ extension HogClient {
     func recordAutomatic(_ name: String, _ properties: [String: PropertyValue] = [:], at: Date) {
         guard gate.allows(name) else { return }
         var limits = storage.automaticLimits
-        guard limits.admit(name, at: at) else {
+        guard limits.admit(name, at: at, now: now()) else {
             log.debug("\(name) not recorded, there were too many")
             return
         }
@@ -311,7 +400,9 @@ extension HogClient {
             return PendingRequest(path: item.path, body: body)
         }
         if !gate.allows(AutomaticEvent.session) { forgetSessions() }
+        forgetPartsOfSessions()
         if !gate.allowsPurchases { purchases = PurchaseMemory() }
+        if !gate.allows(AutomaticEvent.signInFinished) { signIns = EchoMemory() }
         // Read again from scratch when they are switched back on: an answer
         // from the time in between is not news any more.
         if !gate.allows("rh_permission_answered"), !storage.permissionStatuses.isEmpty {

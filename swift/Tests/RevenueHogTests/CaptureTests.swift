@@ -286,11 +286,30 @@ final class StoreLinkTests: XCTestCase {
         }
     }
 
-    func testEveryOtherLinkIsNobodysBusiness() {
+    func testEveryOtherPageOfTheStore() {
         for text in [
             "https://apps.apple.com/app/id1234567890",
             "https://apps.apple.com/app/id1234567890?action=read",
             "https://apps.apple.com/account",
+            "https://apps.apple.com/us/developer/some-name/id1234567890",
+            "itms-apps://apps.apple.com/app/id1234567890",
+            "itms-appss://apps.apple.com/story/id1234567890",
+            "itms-apps://search.itunes.apple.com/WebObjects/MZSearch.woa/wa/search?term=x",
+            "https://itunes.apple.com/us/app/some-name/id1234567890?mt=8",
+            "https://itunes.apple.com/app-bundle/id1234567890",
+            "http://itunes.apple.com/WebObjects/MZStore.woa/wa/viewSoftware?id=1234567890",
+        ] {
+            XCTAssertEqual(link(text), .page, text)
+        }
+    }
+
+    func testEveryOtherLinkIsNoneOfTheStore() {
+        for text in [
+            // Music and films are at the same address.
+            "https://itunes.apple.com/us/album/some-name/id1234567890",
+            "itms://itunes.apple.com/us/movie/some-name/id1234567890",
+            "https://www.apple.com/app-store/",
+            "https://example.com/app/id1234567890",
             "https://example.com/account/subscriptions",
             "https://example.com/?action=write-review",
             "https://apps.apple.com.example.com/account/subscriptions",
@@ -316,5 +335,180 @@ final class ShareTargetsTests: XCTestCase {
 
     func testNoChoiceHasNoName() {
         XCTAssertNil(targets.name(for: nil))
+    }
+}
+
+final class CopyWatchTests: XCTestCase {
+    private func at(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: 1_000_000 + seconds) }
+
+    func testTwoNoticesWithinASecondAreOneCopy() {
+        var watch = CopyWatch()
+        XCTAssertTrue(watch.changed(at: at(10), activeSince: at(0)))
+        XCTAssertFalse(watch.changed(at: at(10.01), activeSince: at(0)))
+        XCTAssertFalse(watch.changed(at: at(11), activeSince: at(0)))
+        XCTAssertTrue(watch.changed(at: at(11.1), activeSince: at(0)))
+    }
+
+    /// The system tells of those when the app comes back.
+    func testACopyInAnotherAppDoesNotCount() {
+        var watch = CopyWatch()
+        XCTAssertFalse(watch.changed(at: at(10), activeSince: nil))
+        XCTAssertFalse(watch.changed(at: at(10.2), activeSince: at(10)))
+        XCTAssertTrue(watch.changed(at: at(12), activeSince: at(10)))
+    }
+}
+
+final class LaunchTimeTests: XCTestCase {
+    private let start = Date(timeIntervalSince1970: 1_000_000)
+
+    func testMilliseconds() {
+        XCTAssertEqual(LaunchTime.milliseconds(from: start, to: start + 0.8404), 840)
+        XCTAssertEqual(LaunchTime.milliseconds(from: start, to: start + 20), 20_000)
+    }
+
+    /// Started ahead of time by the system, or a clock that was set back.
+    func testATimeThatCannotBeTrueIsLeftOut() {
+        XCTAssertNil(LaunchTime.milliseconds(from: start, to: start + 20.1))
+        XCTAssertNil(LaunchTime.milliseconds(from: start, to: start - 1))
+        XCTAssertNil(LaunchTime.milliseconds(from: start, to: .distantPast))
+    }
+
+    func testTheStartOfThisProcess() throws {
+        let start = try XCTUnwrap(LaunchTime.processStart)
+        XCTAssertLessThan(start, Date())
+        XCTAssertLessThan(Date().timeIntervalSince(start), 86_400)
+        XCTAssertEqual(LaunchTime.processStart, start)
+    }
+
+    func testAProcessIsLaunchedOnce() {
+        _ = LaunchTime.once()
+        XCTAssertNil(LaunchTime.once(at: LaunchTime.processStart! + 1))
+    }
+}
+
+final class WidgetWatchTests: XCTestCase {
+    func testTheFirstDropToNothingIsNotBelieved() {
+        var watch = WidgetWatch()
+        XCTAssertEqual([2, 0, 2, 3, 0, 0, 0, 1].map { watch.looked($0) }, [2, 2, 2, 3, 3, 0, 0, 1])
+    }
+
+    /// Most apps have a widget nobody uses.
+    func testNothingFromTheStartIsNothing() {
+        var watch = WidgetWatch()
+        XCTAssertEqual(watch.looked(0), 0)
+        XCTAssertEqual(watch, WidgetWatch(count: 0, isZeroNew: false))
+        XCTAssertEqual(watch.looked(0), 0)
+    }
+
+    /// The two looks can be in two launches.
+    func testTheDoubtIsKept() {
+        var watch = WidgetWatch(count: 2, isZeroNew: true)
+        XCTAssertEqual(watch.looked(0), 0)
+        watch = WidgetWatch(count: 2, isZeroNew: true)
+        XCTAssertEqual(watch.looked(2), 2)
+        XCTAssertFalse(watch.isZeroNew)
+    }
+}
+
+final class ReinstallWatchTests: XCTestCase {
+    /// A phone with one app on it.
+    private final class Phone {
+        /// Nil while it is locked.
+        var keychain: Bool? = false
+        var marks: [Bool?] = [false, false]
+        /// For a storage that is full.
+        var takesMarks = [true, true]
+
+        func delete() { marks = [false, false] }
+
+        func launch() -> Bool {
+            ReinstallWatch(
+                item: .init(isThere: { self.keychain }, leave: { self.keychain = true }),
+                marks: marks.indices.map { index in
+                    .init(isThere: { self.marks[index] }, leave: { if self.takesMarks[index] { self.marks[index] = true } })
+                }
+            ).look()
+        }
+    }
+
+    private let phone = Phone()
+
+    func testTheWholeCycle() {
+        XCTAssertFalse(phone.launch())
+        XCTAssertEqual(phone.keychain, true)
+        XCTAssertEqual(phone.marks, [true, true])
+        XCTAssertFalse(phone.launch())
+        phone.delete()
+        XCTAssertTrue(phone.launch())
+        // Once per time.
+        XCTAssertFalse(phone.launch())
+        phone.delete()
+        XCTAssertTrue(phone.launch())
+    }
+
+    /// An update from a version that left nothing, and a new phone that got
+    /// the files of the old one.
+    func testWithoutTheItemNothingIsKnown() {
+        phone.marks = [true, true]
+        XCTAssertFalse(phone.launch())
+        XCTAssertEqual(phone.keychain, true)
+        XCTAssertFalse(phone.launch())
+    }
+
+    func testOneMarkIsEnough() {
+        XCTAssertFalse(phone.launch())
+        for index in [0, 1] {
+            phone.marks[index] = false
+            XCTAssertFalse(phone.launch())
+            XCTAssertEqual(phone.marks, [true, true])
+        }
+    }
+
+    func testALockedKeychainTellsNothing() {
+        XCTAssertFalse(phone.launch())
+        phone.delete()
+        phone.keychain = nil
+        XCTAssertFalse(phone.launch())
+        // And nothing was left that would hide it later.
+        XCTAssertEqual(phone.marks, [false, false])
+        phone.keychain = true
+        XCTAssertTrue(phone.launch())
+    }
+
+    func testAMarkThatCannotBeReadTellsNothing() {
+        phone.keychain = true
+        phone.marks = [false, nil]
+        XCTAssertFalse(phone.launch())
+        XCTAssertEqual(phone.marks, [false, nil])
+    }
+
+    /// Else each launch would look like another start.
+    func testAFullPhoneTellsNothing() {
+        phone.takesMarks = [true, false]
+        XCTAssertFalse(phone.launch())
+        XCTAssertEqual(phone.keychain, false)
+        phone.keychain = true
+        phone.delete()
+        XCTAssertFalse(phone.launch())
+        XCTAssertFalse(phone.launch())
+    }
+}
+
+final class TroubleTests: XCTestCase {
+    func testOnlyTheVersionAndTheTimeItTook() {
+        XCTAssertEqual(Trouble.crash(version: "2.1.0"), Trouble(name: "rh_app_crashed", version: "2.1.0"))
+        XCTAssertEqual(Trouble.outOfMemory(version: nil), Trouble(name: "rh_app_out_of_memory"))
+        XCTAssertEqual(
+            Trouble.hang(version: "2.1.0", seconds: 3.27), Trouble(name: "rh_app_hung", version: "2.1.0", seconds: 3.3)
+        )
+    }
+
+    func testWhatTheServerWouldNotTakeIsLeftOut() {
+        XCTAssertEqual(Trouble.crash(version: "").version, nil)
+        XCTAssertEqual(Trouble.crash(version: String(repeating: "1", count: 40)).version?.count, 40)
+        XCTAssertEqual(Trouble.crash(version: String(repeating: "1", count: 41)).version, nil)
+        XCTAssertEqual(Trouble.crash(version: "1.0 β").version, nil)
+        XCTAssertEqual(Trouble.hang(version: nil, seconds: 4_000).seconds, 600)
+        for odd in [-1, Double.nan, .infinity] { XCTAssertNil(Trouble.hang(version: nil, seconds: odd).seconds) }
     }
 }

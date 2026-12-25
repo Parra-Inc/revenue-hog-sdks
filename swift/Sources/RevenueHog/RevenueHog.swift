@@ -29,6 +29,10 @@ public enum RevenueHog {
     /// Sets up the SDK. Call once, as early as possible. Safe to call
     /// again (reconfigures); safe to never call (everything else no-ops).
     ///
+    /// Anywhere later than in the `init` of the `App` or in
+    /// `application(_:didFinishLaunchingWithOptions:)`, the notification or
+    /// the link that started the app is missed.
+    ///
     /// In a unit test, a UI test or an Xcode preview the SDK stays off and
     /// sends nothing, unless `Options.enableInTests` says otherwise.
     public static func configure(options: Options = Options()) {
@@ -57,6 +61,7 @@ public enum RevenueHog {
         offReason = nil
         let client = HogClient(options: options)
         self.client = client
+        client.prepareCapture()
         client.mailbox.post { await client.startAutomaticEvents(replacing: previous) }
         observers = Lifecycle.observe(for: client)
         Task.detached(priority: .utility) { EntitlementCheck.run(log: log) }

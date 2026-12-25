@@ -8,17 +8,43 @@ final class AutomaticGateTests: XCTestCase {
         AutomaticGate(options: options, supported: supported, switchedOn: switchedOn, off: off)
     }
 
-    /// Every name in docs/automatic-events.md.
+    /// Every name in docs/automatic-events.md that is on by default.
     private let all: Set<String> = [
         "rh_review_prompt_shown", "rh_review_prompt_closed", "rh_review_prompt_not_shown", "rh_review_page_opened",
         "rh_session", "rh_permission_answered", "rh_purchase_started", "rh_purchase_cancelled", "rh_purchase_failed",
         "rh_restore_finished", "rh_manage_subscription_opened", "rh_shared", "rh_screenshot_taken",
+        "rh_notification_opened", "rh_opened_from_link", "rh_sign_in_finished", "rh_settings_opened",
+        "rh_app_store_page_opened", "rh_outside_link_opened", "rh_app_reinstalled", "rh_widgets",
+    ]
+    /// And the ones an app has to ask for.
+    private let onRequest: Set<String> = [
+        "rh_screens", "rh_launch_time", "rh_app_crashed", "rh_app_hung", "rh_app_out_of_memory", "rh_content_copied",
     ]
 
-    func testEverythingIsOnByDefault() {
+    func testAllButFourGroupsAreOnByDefault() {
         XCTAssertEqual(gate().names, all)
-        XCTAssertEqual(AutomaticEvent.standard, Set(AutomaticEvent.allCases))
+        XCTAssertEqual(
+            AutomaticEvent.standard.symmetricDifference(AutomaticEvent.allCases),
+            [.screens, .launchTime, .stability, .copies]
+        )
         XCTAssertTrue(Options().enableMethodWrapping)
+        XCTAssertEqual(Options().ownPages, [])
+    }
+
+    func testTheOthersAreOnWhenAnAppAsksForThem() {
+        let more = Options(automaticEvents: AutomaticEvent.standard.union([.screens, .copies]))
+        XCTAssertEqual(gate(more).names, all.union(["rh_screens", "rh_content_copied"]))
+        XCTAssertEqual(gate(Options(automaticEvents: Set(AutomaticEvent.allCases))).names, all.union(onRequest))
+    }
+
+    /// They travel in the daily totals.
+    func testThePartsOfTheTotalsNeedTheTotals() {
+        let parts: Set<AutomaticEvent> = [.widgets, .screens, .launchTime]
+        XCTAssertEqual(gate(Options(automaticEvents: parts)).names, [])
+        let options = Options(automaticEvents: parts.union([.sessions]))
+        XCTAssertEqual(gate(options).names, ["rh_session", "rh_widgets", "rh_screens", "rh_launch_time"])
+        XCTAssertEqual(gate(options, off: ["rh_session"]).names, [])
+        XCTAssertEqual(gate(options, off: ["rh_widgets", "rh_launch_time"]).names, ["rh_session", "rh_screens"])
     }
 
     func testEachSwitchCanSayNo() {
@@ -27,7 +53,7 @@ final class AutomaticGateTests: XCTestCase {
         XCTAssertEqual(gate(Options(enableAutomaticEvents: false)).names, [])
         XCTAssertEqual(gate(off: ["*"]).names, [])
         XCTAssertEqual(gate(Options(automaticEvents: [.screenshots, .sessions])).names, ["rh_screenshot_taken", "rh_session"])
-        XCTAssertEqual(gate(off: ["rh_shared", "rh_session", "rh_unheard_of"]).names, all.subtracting(["rh_shared", "rh_session"]))
+        XCTAssertEqual(gate(off: ["rh_shared", "rh_unheard_of"]).names, all.subtracting(["rh_shared"]))
     }
 
     /// The options decide what there is, so the run time switch cannot bring
@@ -40,10 +66,9 @@ final class AutomaticGateTests: XCTestCase {
 
     func testTheCaptureHearsNothingOfSessionsAndPurchases() {
         XCTAssertEqual(gate(Options(automaticEvents: [.sessions, .purchases])).captured, [])
-        XCTAssertEqual(gate().captured, [
-            "rh_review_prompt_shown", "rh_review_prompt_closed", "rh_review_prompt_not_shown", "rh_review_page_opened",
-            "rh_permission_answered", "rh_manage_subscription_opened", "rh_shared", "rh_screenshot_taken",
-        ])
+        XCTAssertEqual(gate().captured, all.subtracting([
+            "rh_session", "rh_purchase_started", "rh_purchase_cancelled", "rh_purchase_failed", "rh_restore_finished",
+        ]))
     }
 }
 
@@ -77,8 +102,21 @@ final class AutomaticLimitsTests: XCTestCase {
         XCTAssertTrue(limits.admit("rh_review_page_opened", at: noon.addingTimeInterval(-3_600)))
     }
 
+    /// What went wrong yesterday is told today, one by one and in any order.
+    func testWhatIsToldLateCountsForToday() {
+        var limits = AutomaticLimits()
+        let tomorrow = noon.addingTimeInterval(86_400)
+        for _ in 0..<49 { XCTAssertTrue(limits.admit("rh_app_hung", at: tomorrow, now: tomorrow)) }
+        XCTAssertTrue(limits.admit("rh_app_hung", at: noon, now: tomorrow))
+        XCTAssertFalse(limits.admit("rh_app_hung", at: noon, now: tomorrow))
+        XCTAssertFalse(limits.admit("rh_app_hung", at: tomorrow, now: tomorrow))
+    }
+
     func testAPageOpenedTwiceAtOnceCountsOnce() {
-        for name in ["rh_manage_subscription_opened", "rh_review_page_opened"] {
+        for name in [
+            "rh_manage_subscription_opened", "rh_review_page_opened", "rh_settings_opened",
+            "rh_app_store_page_opened", "rh_notification_opened", "rh_opened_from_link",
+        ] {
             var limits = AutomaticLimits()
             XCTAssertTrue(limits.admit(name, at: noon))
             XCTAssertFalse(limits.admit(name, at: noon.addingTimeInterval(0.2)))
@@ -88,9 +126,11 @@ final class AutomaticLimitsTests: XCTestCase {
         var limits = AutomaticLimits()
         XCTAssertTrue(limits.admit("rh_manage_subscription_opened", at: noon))
         XCTAssertTrue(limits.admit("rh_review_page_opened", at: noon))
-        // Only pages can be opened twice for one visit.
-        XCTAssertTrue(limits.admit("rh_shared", at: noon))
-        XCTAssertTrue(limits.admit("rh_shared", at: noon))
+        // Only these can be the same one twice.
+        for name in ["rh_shared", "rh_outside_link_opened", "rh_sign_in_finished"] {
+            XCTAssertTrue(limits.admit(name, at: noon))
+            XCTAssertTrue(limits.admit(name, at: noon))
+        }
     }
 }
 
@@ -224,9 +264,72 @@ final class AutomaticEventsTests: XCTestCase {
         let second = makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.sharing]))
         await second.startAutomaticEvents(replacing: first)
         XCTAssertEqual(capture.names, ["rh_shared"])
+        // A stop in between would lose the link that opened the app.
+        XCTAssertEqual(capture.stops, 0)
         // Whatever the first one still hears, the system belongs to the second.
         await first.noteAutomaticOff(in: Data(#"{"automaticOff":["rh_shared"]}"#.utf8))
         XCTAssertEqual(capture.names, ["rh_shared"])
+    }
+
+    /// The new options can leave everything out, and a test switches the whole
+    /// SDK off.
+    func testTheLastOneToLetGoStopsTheCapture() async {
+        let first = makeClient(MockTransport())
+        await first.startAutomaticEvents()
+        let second = makeClient(MockTransport(), options: Options(logLevel: .silent, enableAutomaticEvents: false))
+        await second.startAutomaticEvents(replacing: first)
+        XCTAssertNil(capture.names)
+
+        let third = makeClient(MockTransport())
+        await third.startAutomaticEvents(replacing: second)
+        XCTAssertNotNil(capture.names)
+        await third.retire()
+        XCTAssertNil(capture.names)
+    }
+
+    /// The link that starts the app arrives while `configure()` still runs.
+    @MainActor
+    func testTheCaptureLooksBeforeAnybodyListens() async {
+        let client = makeClient(MockTransport(), options: Options(
+            logLevel: .silent, automaticEvents: [.links, .sessions, .launchTime], enableMethodWrapping: false,
+            ownPages: ["example.com/terms"]
+        ))
+        client.prepareCapture()
+        XCTAssertEqual(capture.preparedNames, ["rh_opened_from_link", "rh_launch_time"])
+        XCTAssertEqual(capture.methodWrapping, false)
+        XCTAssertNil(capture.names)
+        await client.startAutomaticEvents()
+        XCTAssertEqual(capture.names, ["rh_opened_from_link", "rh_launch_time"])
+        XCTAssertEqual(capture.ownPages, ["example.com/terms"])
+    }
+
+    /// It knows what the server and the person said at an earlier launch.
+    @MainActor
+    func testNothingIsPreparedForWhatIsOff() {
+        storage.automaticOff = ["rh_opened_from_link"]
+        makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.links])).prepareCapture()
+        XCTAssertNil(capture.preparedNames)
+        storage.automaticOff = []
+        storage.automaticEventsEnabled = false
+        makeClient(MockTransport()).prepareCapture()
+        XCTAssertNil(capture.preparedNames)
+    }
+
+    /// Only the main thread sees the first scene come.
+    func testNothingIsPreparedOffTheMainThread() async {
+        await Task.detached { [self] in makeClient(MockTransport()).prepareCapture() }.value
+        XCTAssertNil(capture.preparedNames)
+    }
+
+    /// A crash of yesterday, told by today's launch.
+    func testSomethingFromYesterdayKeepsItsTime() async {
+        let client = makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.stability]))
+        await client.startAutomaticEvents()
+        let yesterday = clock.value - 86_400
+        capture.happens("rh_app_hung", ["version": "2.1.0", "seconds": 3.2], at: yesterday)
+        await client.mailbox.settle()
+        XCTAssertEqual(storage.eventBuffer.map(\.at), [Int64(yesterday.timeIntervalSince1970 * 1000)])
+        XCTAssertEqual(storage.eventBuffer.first?.properties, ["version": .string("2.1.0"), "seconds": .double(3.2)])
     }
 
     // MARK: - The app's switch

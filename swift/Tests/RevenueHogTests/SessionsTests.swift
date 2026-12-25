@@ -187,6 +187,99 @@ final class SessionLedgerTests: XCTestCase {
         XCTAssertEqual(numbers(record), [1_000, 1_000, 86_400])
     }
 
+    // MARK: Widgets and launches
+
+    func testTheNewestNumberOfWidgets() {
+        ledger.noteWidgets(3)
+        XCTAssertTrue(ledger.records.isEmpty)
+        ledger.came(at: at(0), user: "u")
+        XCTAssertNil(ledger.records.first?.totals.widgets)
+        ledger.noteWidgets(3)
+        ledger.noteWidgets(1)
+        XCTAssertEqual(ledger.records.first?.totals.widgets, 1)
+        ledger.noteWidgets(0)
+        XCTAssertEqual(ledger.records.first?.totals.widgets, 0)
+        ledger.noteWidgets(500)
+        XCTAssertEqual(ledger.records.first?.totals.widgets, 99)
+        // The answer can come when the app was just left.
+        ledger.left(at: at(5))
+        ledger.noteWidgets(2)
+        XCTAssertEqual(ledger.records.first?.totals.widgets, 2)
+    }
+
+    func testLaunchesAddUp() {
+        ledger.came(at: at(0), user: "u")
+        XCTAssertNil(ledger.records.first?.totals.launches)
+        ledger.noteLaunch(milliseconds: 840)
+        ledger.noteLaunch(milliseconds: 1_160)
+        // Nothing the server would throw the whole part away for.
+        ledger.noteLaunch(milliseconds: 20_001)
+        ledger.noteLaunch(milliseconds: -1)
+        XCTAssertEqual(ledger.records.first?.totals.launches, 2)
+        XCTAssertEqual(ledger.records.first?.totals.launchMs, 2_000)
+    }
+
+    /// The widgets are still there, and the launch was the first user's.
+    func testAnotherUserKeepsTheWidgetsAndNotTheLaunch() {
+        ledger.came(at: at(0), user: "user_1")
+        ledger.noteWidgets(2)
+        ledger.noteLaunch(milliseconds: 840)
+        ledger.changeUser(to: "user_2", at: at(40))
+        XCTAssertEqual(ledger.records.map(\.totals.widgets), [2, 2])
+        XCTAssertEqual(ledger.records.map(\.totals.launches), [1, nil])
+        XCTAssertEqual(ledger.records.map(\.totals.launchMs), [840, nil])
+        ledger.rename("user_2", to: "user_3")
+        XCTAssertEqual(ledger.records.map(\.totals.widgets), [2, 2])
+    }
+
+    func testARecordGoesOutAgainWhenAnyPartChanged() {
+        ledger.came(at: at(0), user: "u")
+        ledger.left(at: at(10))
+        func send() -> SessionTotals? {
+            let waiting = ledger.waiting(at: at(10))
+            ledger.accept(waiting, at: at(10))
+            return waiting.first
+        }
+        XCTAssertNotNil(send())
+        XCTAssertNil(send())
+        ledger.noteWidgets(1)
+        XCTAssertEqual(send()?.widgets, 1)
+        ledger.noteWidgets(1)
+        XCTAssertNil(send())
+        ledger.noteWidgets(0)
+        XCTAssertEqual(send()?.widgets, 0)
+        ledger.noteLaunch(milliseconds: 500)
+        XCTAssertEqual(send()?.launchMs, 500)
+        XCTAssertNil(send())
+    }
+
+    /// And so does one that grew while it was on its way.
+    func testAPartThatChangedOnTheWayGoesOutAgain() {
+        ledger.came(at: at(0), user: "u")
+        ledger.noteWidgets(1)
+        let sent = ledger.waiting(at: at(10))
+        ledger.noteWidgets(2)
+        ledger.accept(sent, at: at(10))
+        XCTAssertEqual(ledger.waiting(at: at(10)).map(\.widgets), [2])
+    }
+
+    /// What is switched off is taken out, and that alone sends nothing again.
+    func testAPartThatIsSwitchedOffIsForgotten() {
+        ledger.came(at: at(0), user: "u")
+        ledger.left(at: at(10))
+        ledger.noteWidgets(1)
+        ledger.noteLaunch(milliseconds: 500)
+        ledger.accept(ledger.waiting(at: at(10)), at: at(10))
+        ledger.keepOnly(widgets: true, launches: false, screens: false)
+        XCTAssertEqual(ledger.records.map(\.totals.widgets), [1])
+        XCTAssertEqual(ledger.records.map(\.totals.launches), [nil])
+        XCTAssertEqual(ledger.records.map(\.totals.launchMs), [nil])
+        XCTAssertEqual(ledger.waiting(at: at(10)), [])
+        ledger.keepOnly(widgets: false, launches: false, screens: false)
+        XCTAssertEqual(ledger.records.map(\.totals.widgets), [nil])
+        XCTAssertEqual(ledger.waiting(at: at(10)), [])
+    }
+
     func testAKeyIsSixteenHexCharacters() {
         let keys = (0..<200).map { _ in SessionLedger.newKey() }
         XCTAssertEqual(Set(keys).count, 200)
@@ -242,15 +335,138 @@ final class SessionsTests: XCTestCase {
             #""sessions":-1,"cold":0,"seconds":1"#,
             #""sessions":3,"cold":-1,"seconds":1"#,
             #""sessions":3,"cold":1,"seconds":-1"#,
+            #""sessions":3,"cold":1,"seconds":1,"widgets":100"#,
+            #""sessions":3,"cold":1,"seconds":1,"launches":9223372036854775807,"launchMs":1"#,
+            #""sessions":3,"cold":1,"seconds":1,"launches":1,"launchMs":20001"#,
+            #""sessions":3,"cold":1,"seconds":1,"launchMs":1"#,
+            #""sessions":3,"cold":1,"seconds":1,"screens":{"Home":[9223372036854775807,0]}"#,
+            #""sessions":3,"cold":1,"seconds":1,"screens":{"Home":[1,2]}"#,
+            #""sessions":3,"cold":1,"seconds":1,"screens":{"Home":[1]}"#,
         ] {
             let client = makeClient(MockTransport())
             let user = await client.appUserId
             store.set(#"[{"appUserId":"\#(user)","day":"2026-12-24","key":"damaged","isClosed":false,\#(numbers)}]"#, forKey: "rh_sessions")
-            process.value = (nil, false)
+            process.value = .init()
             await client.cameToForeground(at: clock.value)
             XCTAssertEqual(kept.map(\.sessions), [1], numbers)
             XCTAssertNotEqual(kept.first?.key, "damaged", numbers)
         }
+    }
+
+    /// As 0.11.0 wrote them, before it was updated in the middle of the day.
+    func testTotalsFromTheVersionBeforeGoOn() async {
+        let transport = MockTransport()
+        let client = makeClient(transport, options: Options(
+            baseURL: URL(string: "https://example.test")!, logLevel: .silent,
+            automaticEvents: AutomaticEvent.standard.union([.screens])
+        ))
+        let user = await client.appUserId
+        let taken = #""accepted":{"sessions":2,"cold":1,"seconds":70}"#
+        store.set(
+            #"[{"appUserId":"\#(user)","day":"2026-12-24","key":"9f2c61ab04d7e35b","sessions":2,"cold":1,"seconds":70.4,"isClosed":false,\#(taken)}]"#,
+            forKey: "rh_sessions"
+        )
+        XCTAssertEqual(kept.map(\.isAccepted), [true])
+        // Nothing is sent just because of the update.
+        await client.flushAll()
+        XCTAssertEqual(batches(transport).count, 0)
+
+        await client.startAutomaticEvents()
+        await client.noteForTotals(.widgets(2), at: clock.value)
+        await client.screenAppeared("Home", id: nil, isAutomatic: false, at: clock.value)
+        clock.value += 10
+        await client.wentToBackground(at: clock.value)
+        await client.flushAll()
+        let totals = sessions(batches(transport).first)
+        XCTAssertEqual(totals.map { $0["key"] as? String }, ["9f2c61ab04d7e35b"])
+        XCTAssertEqual(totals.first?["sessions"] as? Int, 3)
+        XCTAssertEqual(totals.first?["seconds"] as? Int, 80)
+        XCTAssertEqual(totals.first?["widgets"] as? Int, 2)
+        XCTAssertEqual(totals.first?["screens"] as? [String: [Int]], ["Home": [1, 1]])
+        XCTAssertEqual(kept.map(\.isAccepted), [true])
+    }
+
+    /// The whole record as it goes over the wire.
+    func testMoreInTheSameRecord() async {
+        let transport = MockTransport()
+        let capture = FakeCapture()
+        let clock = clock
+        let client = TestSupport.makeClient(
+            transport: transport, store: store, queueDirectory: directory, now: { clock.value },
+            options: Options(
+                baseURL: URL(string: "https://example.test")!, logLevel: .silent,
+                automaticEvents: [.sessions, .widgets, .launchTime, .screens]
+            ),
+            isForeground: { false }, capture: capture, recordsAutomaticEvents: true, sessionProcess: process
+        )
+        await client.startAutomaticEvents()
+        XCTAssertEqual(capture.names, ["rh_widgets", "rh_launch_time", "rh_screens"])
+        capture.notes(.screen("Home", id: "1"), at: clock.value)
+        // The launch is told before anybody counted the session it belongs to.
+        capture.notes(.launch(milliseconds: 840), at: clock.value)
+        await client.mailbox.settle()
+        await client.cameToForeground(at: clock.value)
+        capture.notes(.widgets(2), at: clock.value)
+        capture.notes(.screen("Paywall", id: "2"), at: clock.value + 5)
+        capture.notes(.screenClosed(id: "2"), at: clock.value + 9)
+        await client.mailbox.settle()
+        clock.value += 10
+        await client.wentToBackground(at: clock.value)
+        await client.flushAll()
+
+        let totals = sessions(batches(transport).first).first ?? [:]
+        XCTAssertEqual(Set(totals.keys), [
+            "appUserId", "day", "key", "sessions", "cold", "seconds", "widgets", "launches", "launchMs", "screens",
+        ])
+        XCTAssertEqual(totals["sessions"] as? Int, 1)
+        XCTAssertEqual(totals["widgets"] as? Int, 2)
+        XCTAssertEqual(totals["launches"] as? Int, 1)
+        XCTAssertEqual(totals["launchMs"] as? Int, 840)
+        XCTAssertEqual(totals["screens"] as? [String: [Int]], ["Home": [1, 1], "Paywall": [1, 0]])
+    }
+
+    /// Each part has a name of its own in the server's list.
+    func testTheServerSwitchesOnePartOff() async {
+        let client = makeClient(MockTransport(), options: Options(
+            logLevel: .silent, automaticEvents: [.sessions, .widgets, .launchTime, .screens]
+        ))
+        await client.startAutomaticEvents()
+        func fill() async {
+            await client.noteForTotals(.widgets(2), at: clock.value)
+            await client.noteForTotals(.launch(milliseconds: 840), at: clock.value)
+            await client.screenAppeared("Home", id: nil, isAutomatic: false, at: clock.value)
+        }
+        await fill()
+        await client.noteAutomaticOff(in: Data(#"{"automaticOff":["rh_launch_time","rh_screens"]}"#.utf8))
+        XCTAssertEqual(kept.map(\.widgets), [2])
+        XCTAssertEqual(kept.map(\.launches), [nil])
+        XCTAssertEqual(kept.map(\.screens), [nil])
+        await fill()
+        XCTAssertEqual(kept.map(\.launches), [nil])
+        XCTAssertEqual(kept.map(\.screens), [nil])
+        await client.noteAutomaticOff(in: Data(#"{"automaticOff":["rh_widgets"]}"#.utf8))
+        XCTAssertEqual(kept.map(\.widgets), [nil])
+        XCTAssertEqual(kept.map(\.sessions), [1])
+        await fill()
+        XCTAssertEqual(kept.map(\.widgets), [nil])
+        XCTAssertEqual(kept.map(\.launches), [1])
+        XCTAssertEqual(kept.first?.screens, ["Home": .init(views: 1)])
+    }
+
+    /// Nothing of it is asked for by the options of this launch.
+    func testPartsThatAnUpdateLeavesOutAreForgotten() async {
+        let every = Options(logLevel: .silent, automaticEvents: [.sessions, .widgets, .launchTime, .screens])
+        let first = makeClient(MockTransport(), options: every)
+        await first.startAutomaticEvents()
+        await first.noteForTotals(.widgets(2), at: clock.value)
+        await first.screenAppeared("Home", id: nil, isAutomatic: false, at: clock.value)
+
+        process = SessionProcess()
+        let second = makeClient(MockTransport(), options: Options(logLevel: .silent, automaticEvents: [.sessions]))
+        await second.startAutomaticEvents()
+        XCTAssertEqual(kept.map(\.sessions), [2])
+        XCTAssertEqual(kept.map(\.widgets), [nil])
+        XCTAssertEqual(kept.map(\.screens), [nil])
     }
 
     /// More seconds than a day has are possible: a screen that is never off.

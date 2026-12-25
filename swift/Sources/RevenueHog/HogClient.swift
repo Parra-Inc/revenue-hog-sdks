@@ -94,14 +94,16 @@ actor HogClient {
     /// Whether the last flush of events left a login in the request queue.
     var loginWaits = false
 
-    // What the SDK records by itself: AutomaticEvents.swift, Sessions.swift
-    // and Purchases.swift extend this actor.
+    // What the SDK records by itself: AutomaticEvents.swift, Sessions.swift,
+    // Screens.swift, SignIns.swift and Purchases.swift extend this actor.
 
     /// What the system says about the app, in the order it happened.
     let mailbox = Mailbox()
     /// Watches the system. Injectable, because tests have none to watch.
     let capture: AutomaticCapturing
     var gate: AutomaticGate
+    /// What `gate` was in the beginning, for `prepareCapture()`.
+    let gateAtStart: AutomaticGate
     /// True once another client took over.
     var isRetired = false
     var isOnScreen = false
@@ -110,6 +112,7 @@ actor HogClient {
     /// have. Nil until somebody looked.
     var sessionsLeftOver: Bool?
     var purchases = PurchaseMemory()
+    var signIns = EchoMemory<SignInSource>()
 
     init(
         options: Options,
@@ -150,12 +153,14 @@ actor HogClient {
         self.transport = transport
         let storage = Storage(store: store, secure: secureStore)
         self.storage = storage
-        self.gate = AutomaticGate(
+        let gate = AutomaticGate(
             options: options,
             supported: recordsAutomaticEvents,
             switchedOn: storage.automaticEventsEnabled,
             off: storage.automaticOff
         )
+        self.gate = gate
+        self.gateAtStart = gate
         self.device = device
         self.backoff = backoff
         self.enrollmentWait = enrollmentWait

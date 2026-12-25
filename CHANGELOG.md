@@ -3,6 +3,20 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.12.0 (not released yet)
+
+### Added
+- All SDKs: more automatic events, on by default: opens from a notification and
+  from a link (with the site and the campaign tags), sign-ins that finished, were
+  cancelled or failed, and how many of the app's widgets are in use. On iPhone and
+  iPad also the ways out of the app (Settings, the App Store, other sites) and
+  people who deleted the app and came back.
+- All SDKs: four groups that stay off until an app asks for them: `screens`,
+  `launchTime`, `stability` (crashes, hangs, out of memory) and `copies`.
+- All SDKs: `screen(name)`, `signInFinished` and `notificationOpened` for what no
+  SDK can see by itself. Swift and React Native: `ownPages` in the options, to
+  tell the app's own pages apart, for example the terms.
+
 ## 0.11.0 (2026-12-24)
 
 ### Added

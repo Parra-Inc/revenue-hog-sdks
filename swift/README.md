@@ -33,11 +33,11 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.11.0")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.12.0")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
-[changelog](../CHANGELOG.md) is not in the latest tag yet. If no version 0.11.0
+[changelog](../CHANGELOG.md) is not in the latest tag yet. If no version 0.12.0
 is found, it has not been tagged yet: use `branch: "main"` until it is.
 
 Then add the **App Attest capability** to your app target

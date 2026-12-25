@@ -51,7 +51,8 @@ POST /churn-survey/response
 POST /events             { bundleId, platform?, environment?,
                            events: [{ name, appUserId, id?, properties?, at? }],
                            sessions?: [{ appUserId, day, key, sessions, cold,
-                                         seconds }] }
+                                         seconds, widgets?, launches?,
+                                         launchMs?, screens? }] }
                          -> { ok, stored, sessionsStored?, dropped?,
                               rejectedNames?, automaticOff? }
 POST /properties         { appUserId, bundleId, platform?,
@@ -185,7 +186,7 @@ A request whose response was lost may be sent again. What happens then:
 | `/open` | Counted once per user per UTC day |
 | `/adservices` | Ignored after the first for an install |
 | `/churn-survey/response` | Ignored when it carries the same `responseId` |
-| `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. |
+| `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. Of `widgets` and `screens` the newest copy wins. |
 | `/properties` | Merged. The last write for a key wins. |
 | `/feedback` | Stored again |
 | `/paywall/impression` | Counted again |
@@ -251,8 +252,14 @@ is dropped with the reason `switched_off`.
   underscores. `sessions` is 1 to 1,000, `cold` at most `sessions`, `seconds` 0
   to 86,400. A record outside these is dropped. `events` may be empty when
   `sessions` is not.
+- Four fields of a record are optional (0.12.0 and later), and one that is not
+  usable is removed while the record is kept. `widgets` is 0 to 99. `launches` is
+  1 to 1,000 and comes with `launchMs`, which is at most 20,000 for each of them.
+  `screens` is an object of at most 30 names, each 1 to 60 characters, with
+  `[views, exits]`: whole numbers up to 10,000, and no more exits than views.
 - `automaticOff` is a list of names the SDK must stop recording, `rh_session`
-  for sessions, `*` for all of them. Left out, nothing changes.
+  for sessions, `rh_widgets`, `rh_screens` and `rh_launch_time` for these parts
+  of them, `*` for all of them. Left out, nothing changes.
 
 **Properties.**
 

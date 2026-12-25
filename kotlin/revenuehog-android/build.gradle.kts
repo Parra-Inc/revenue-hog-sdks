@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "com.revenuehog"
-version = "0.11.0"
+version = "0.12.0"
 
 android {
     namespace = "com.revenuehog.android"

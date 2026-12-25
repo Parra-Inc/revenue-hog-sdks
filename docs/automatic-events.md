@@ -6,6 +6,10 @@ out, how people answered permission questions, how often and how long they use
 the app. This page is the contract for all three SDKs and the server. The wire
 format is in [api-contract.md](api-contract.md).
 
+0.12.0 adds what happens around the app: opens from notifications and links,
+widgets, sign-ins, reinstalls, and the ways out. It also adds four groups that
+stay off until an app asks for them: screens, launch time, stability and copies.
+
 Automatic names start with `rh_`. They do not count toward the 32 names an app
 can use with `track`, and `track` cannot send them.
 
@@ -27,6 +31,29 @@ can use with `track`, and `track` cannot send them.
 | `sharing` | `rh_shared` | `completed`, `to`? |
 | `screenshots` | `rh_screenshot_taken` | none |
 
+From 0.12.0 on:
+
+| Group | Event | Properties |
+|---|---|---|
+| `notifications` | `rh_notification_opened` | `cold`, `button`?, `remote`? |
+| `links` | `rh_opened_from_link` | `cold`, `kind`, `host`?, `source`?, `campaign`? |
+| `signIn` | `rh_sign_in_finished` | `provider`, `result`, `seconds`? |
+| `leaving` | `rh_settings_opened` | none |
+| | `rh_app_store_page_opened` | none |
+| | `rh_outside_link_opened` | `kind`, `page`? |
+| `reinstalls` | `rh_app_reinstalled` | none |
+| `widgets` | how many are in use, in the daily totals | |
+| `screens` (off) | views and exits, in the daily totals | |
+| `launchTime` (off) | launches and their time, in the daily totals | |
+| `stability` (off) | `rh_app_crashed` | `version`? |
+| | `rh_app_hung` | `version`?, `seconds`? |
+| | `rh_app_out_of_memory` | `version`? |
+| `copies` (off) | `rh_content_copied` | none |
+
+Groups marked "off" are recorded only when the app asks for them. The others
+are on. `widgets`, `screens` and `launchTime` travel with the sessions, so they
+need `sessions` too.
+
 Values:
 
 - `seconds`: a number from 0 to 600 with at most one decimal.
@@ -43,6 +70,30 @@ Values:
 - `ok` and `completed`: booleans.
 - `to`: `messages`, `mail`, `copy`, `airdrop`, `save` or `other`. Left out when
   the sheet was closed without a choice.
+- `cold`: whether the app was not running before, so that this open started it.
+- `button`: `true` when a button on the notification was used, `false` when the
+  notification itself was tapped.
+- `remote`: `true` for a push from a server, `false` for a notification the app
+  scheduled itself. Left out when that is not known.
+- `kind` of `rh_opened_from_link`: `web` for an https link that opens the app
+  (a universal link, an App Link), `app` for a link with the app's own scheme,
+  `widget` for a tap on the app's own widget where the system says so.
+- `host`: the domain of a `web` link in lowercase, at most 100 characters. These
+  are the app's own domains. Never for `app`.
+- `source` and `campaign`: `utm_source` and `utm_campaign` of the link, 1 to 40
+  letters, digits, spaces, dots, underscores, hyphens or plus signs. Left out
+  when they hold anything else.
+- `provider`: `google`, `apple`, `facebook`, `microsoft`, `github`, `x`,
+  `discord`, `passkey` or `other`. `other` is never named.
+- `result`: `finished`, `cancelled` or `failed`. `finished` means that the
+  provider sent the person back, not that the app let them in.
+- `seconds` of `rh_sign_in_finished`: from the start of the sign-in to its end.
+  Of `rh_app_hung`: how long the app stood still. Both 0 to 600 with one decimal.
+- `kind` of `rh_outside_link_opened`: `web`, `mail`, `phone` (calls and
+  messages) or `app` (any other scheme).
+- `page`: the entry of `ownPages` in the options that fits the link. No other
+  address is ever sent.
+- `version`: the version of the app it happened in, at most 40 characters.
 
 A finished purchase is never sent. The server learns it from the store, and two
 sources would count it twice. A purchase that waits for approval (Ask to Buy)
@@ -63,6 +114,16 @@ is not a failure and is not sent either.
 | Manage subscription opened | links automatic, needs method wrapping; Apple's own sheet one line | iOS the same, Android one line | one line |
 | Shared | automatic, needs method wrapping | iOS only, the same | no |
 | Screenshot | automatic | iOS only | no |
+| Notification opened | automatic with a notification delegate, needs method wrapping | automatic with `expo-notifications`, else one line | pushes that Firebase shows itself, else one line |
+| Opened from a link | automatic, needs method wrapping and scenes | automatic | automatic |
+| Sign-in finished | Apple's own sheet, passkeys and web sign-ins, needs method wrapping, else one line | iOS the same, Android one line | one line |
+| Settings, store page, outside link | automatic, needs method wrapping | iOS only, the same | no |
+| Reinstalled | automatic | iOS only | no |
+| Widgets | automatic | automatic | automatic |
+| Screens | UIKit automatic with method wrapping, SwiftUI one line | one line | activities automatic, else one line |
+| Launch time | automatic | automatic | automatic |
+| Crashed, hung, out of memory | automatic | automatic | automatic, from Android 11 on |
+| Copied | automatic | automatic | automatic |
 
 Play Billing's response codes: 12 is `network`, 3 `not_allowed`, 4
 `product_unavailable`, 7 `already_owned`, 5 and 8 `app_setup`, -3, -2, -1, 2 and
@@ -82,12 +143,21 @@ The same names in all three SDKs:
 ```swift
 Options(enableAutomaticEvents: false)                  // nothing automatic
 Options(automaticEvents: [.reviewPrompt, .sessions])   // only these groups
+Options(automaticEvents: AutomaticEvent.standard.union([.screens]))   // one more
 Options(enableMethodWrapping: false)                   // keeps what needs no wrapping
+Options(ownPages: ["example.com/terms", "help.example.com"])          // pages to tell apart
 RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembered
 ```
 
-- Everything on this page is on by default. The default set has a name
-  (`AutomaticEvent.standard`), so a later group can be added switched off.
+- What is on by default has a name: `AutomaticEvent.standard`. It holds every
+  group but `screens`, `launchTime`, `stability` and `copies`.
+- A server switch can only take away. A group the app did not ask for stays off,
+  whatever the dashboard says.
+- `ownPages` exists in Swift and React Native. An entry is a host, or a host with
+  the start of a path, without `https://`. The longest entry that fits is sent as
+  `page`: "example.com/terms" fits https://example.com/terms and
+  https://www.example.com/terms/eu?lang=en. At most 50 entries of at most 80
+  characters: lowercase letters, digits, dots, slashes, underscores and hyphens.
 - `enableMethodWrapping` exists in Swift and React Native. Android has nothing
   to wrap.
 - `setAutomaticEventsEnabled(false)` is kept across launches until it is called
@@ -98,10 +168,11 @@ RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembere
   bring back what the options leave out.
 - The server can switch events off too, for one SDK version or for one app. It
   sends `automaticOff` with the answers to `/open` and `/events`: a list of
-  event names, `rh_session` for the daily totals, or `*` for everything. The
-  SDK remembers the last list it was sent, and throws away what is waiting
-  under a name on it. An answer without the field changes nothing, and an empty
-  list switches everything back on.
+  event names, `rh_session` for the daily totals, or `*` for everything. Three
+  parts of the totals have names of their own: `rh_widgets`, `rh_screens` and
+  `rh_launch_time`. The SDK remembers the last list it was sent, and throws away
+  what is waiting under a name on it. An answer without the field changes
+  nothing, and an empty list switches everything back on.
 - An event is recorded only when all of these allow it. The helper calls below
   record nothing when it is off, and they still do their other work:
   `RevenueHog.purchase(product)` always buys.
@@ -122,6 +193,11 @@ RevenueHog.purchaseCancelled("pro_yearly")
 RevenueHog.purchaseFailed("pro_yearly", error: error)
 RevenueHog.restoreFinished(ok: true)
 RevenueHog.manageSubscriptionOpened()                             // before manageSubscriptionsSheet
+
+RevenueHog.screen("Paywall")                                      // or .hogScreen("Paywall") on a view
+RevenueHog.signInFinished(.google, .finished)                     // for a sign-in the SDK cannot see
+RevenueHog.notificationOpened(response)                           // only without method wrapping
+RevenueHog.openedFromLink(url)                                    // only without method wrapping
 ```
 
 Kotlin:
@@ -133,11 +209,22 @@ RevenueHog.purchaseCancelled("pro_yearly")                        // only withou
 RevenueHog.purchaseFailed("pro_yearly", responseCode)             // only without billingListener
 RevenueHog.restoreFinished(true)
 RevenueHog.manageSubscriptionOpened()
+
+RevenueHog.screen("Paywall")                                      // Compose and fragments
+RevenueHog.signInFinished(SignInProvider.GOOGLE, SignInResult.FINISHED)
+RevenueHog.notificationOpened()                                   // where a notification of yours opens the app
+RevenueHog.openedFromLink(uri)                                    // only for activities without AndroidX
 ```
 
-React Native has the same functions as Kotlin, with camelCase arguments.
+React Native has the same functions as Kotlin, with camelCase arguments:
+`screen('Paywall')`, `signInFinished('google', 'finished')` and
+`notificationOpened({ remote: true })`. Links need no line there.
 `reviewPromptRequested()` does nothing on iOS, where the prompt is seen without
-it, so the call can stay in shared code.
+it, so the call can stay in shared code. `notificationOpened()` does nothing for
+a tap the SDK has read from `expo-notifications` already.
+
+A sign-in the SDK saw by itself and the app reports too, or the other way round,
+with the same provider and result within 30 seconds, counts once.
 
 `purchase`, `purchaseCancelled` and `purchaseFailed` fill in the product of the
 last `purchaseStarted` in the past 30 minutes when none is given.
@@ -220,6 +307,32 @@ totals:
   Go, a build from before 0.11.0) it is `AppState`, which on Android calls a
   purchase sheet or a permission question "background".
 
+### More in the same record
+
+From 0.12.0 on a record can carry what else is known about that day:
+
+```json
+{ "appUserId": "user_42", "day": "2026-12-24", "key": "9f2c61ab04d7e35b",
+  "sessions": 3, "cold": 1, "seconds": 812,
+  "widgets": 2, "launches": 1, "launchMs": 840,
+  "screens": { "Paywall": [2, 1], "Home": [5, 0] } }
+```
+
+All four are optional, and each is left out when its group is off.
+
+- `widgets`: how many of the app's widgets are in use on this device now, 0 to
+  99. Left out in an app that has no widgets: not known is not zero. The server
+  keeps the newest number, not the highest.
+- `launches` and `launchMs`: the launches that were measured, and the
+  milliseconds they took together.
+- `screens`: for each screen how often it was shown, and how often the app was
+  left from it. At most 30 names of 1 to 60 characters. Names after that are not
+  counted that day. The server takes the whole object from the copy of the record
+  with the most `seconds`, so one of the numbers may also go down again.
+- A record goes out again when any of these changed, like one with new sessions.
+- When the user changes, the new record starts with the same `widgets`, with the
+  screen that is showing as its first view, and without launches.
+
 ## The rating prompt
 
 What can be known: it appeared, it was closed after so many seconds, or the app
@@ -268,25 +381,230 @@ and whether the person sent them. The SDK never guesses it from the time.
   `READ_MEDIA_VISUAL_USER_SELECTED`. Without it Android says "granted", and it
   is `allowed`.
 
+## Notifications
+
+An open is a tap on a notification, or on one of its buttons that brings the app
+to the front. Swiping one away is not an open.
+
+- **Swift.** The method that hears of a tap belongs to the app's notification
+  delegate, so it is wrapped there: `userNotificationCenter(_:didReceive:)`, on
+  the class that defines it, once per class. The delegate is looked up when the
+  app has finished launching and each time it becomes active, because an app may
+  set another one. It is never set or replaced, and no method is added to a class
+  that has none: iOS asks a delegate what it can do. The response and the
+  completion handler pass through untouched.
+- An app without a notification delegate, or with one that does not have the
+  method, records nothing here. iOS tells nobody else about a tap.
+- `configure()` has to run while the app launches, or the tap that started it is
+  missed. It is `cold` when the app had not been active yet in this process.
+- A button counts when the app is in the foreground within 5 seconds. One and
+  the same response counts once, also when a subclass passes it to its parent.
+- **React Native.** Read from `expo-notifications`, whichever version: the last
+  response, at the start, whenever the app becomes active, and once more a second
+  later. The SDK adds no listener. In older versions the first listener gets the
+  tap that started the app, and the app's own would miss it. Each response counts
+  once per process, also after the JavaScript was reloaded. Other libraries need
+  `notificationOpened()` in the app's own handler. Firebase's
+  `getInitialNotification` is never called, because it answers only once.
+- **Android.** A push that Firebase shows by itself opens the app with
+  `google.message_id` in the intent. One the app builds itself looks like any
+  other start, so it needs `notificationOpened()`.
+- Nothing of the notification is read: no text, no data, no category.
+
+## Links
+
+Opens from outside: a universal link or App Link, or a link with the app's own
+scheme, for example from a mail, a website, a QR code or another app.
+
+- **Swift.** Cold: the options a scene is created with, by wrapping the public
+  initializer of `UIScene`. Warm: `scene(_:openURLContexts:)` and
+  `scene(_:continue:)` on the class of the scene's delegate, which SwiftUI apps
+  have too. `configure()` has to run before the first scene is created: in the
+  `init` of the `App`, or in `didFinishLaunchingWithOptions`. An app without the
+  scene life cycle is left out.
+- **React Native.** `Linking.getInitialURL()` once per process, and the `url`
+  event.
+- **Android.** The `VIEW` intent an activity is created with, unless it comes
+  from the list of recent apps or a saved state, and the later ones through
+  AndroidX's `addOnNewIntentListener`, where the activity has it.
+
+What does not count:
+
+- A link that arrives while the app is already in use. A warm link counts only
+  when it brings the app to the front: the app is not active when it arrives, or
+  has been for at most 2 seconds. That leaves out links the app opens to itself.
+- The way back from a sign-in. It is known by the scheme (`fb` and digits,
+  `com.googleusercontent.apps.`, `msauth.`, `db-`) or by the names of its
+  parameters: `code` or `error` together with `state`, `access_token`,
+  `id_token`, `oauth_token`, `oauth_verifier` or `SAMLResponse`.
+- The way back from a page the app itself opened less than 10 minutes ago, where
+  the SDK sees that: a checkout in the browser, for example.
+- The link of a notification that was just opened, within 5 seconds.
+- On Android a `content:` or `file:` address, and an intent from the app itself,
+  which is how a tap on its own notification or widget looks.
+
+What is sent is the kind, the domain of a `web` link and the two campaign tags.
+On Android the domain is left out below Android 12 and when it is not one the app
+declares as its own, because an app that opens every web address, a browser for
+example, would tell where people go. The rest of the link never leaves the
+device.
+
+## Sign-ins
+
+On iPhone and iPad two system sheets are watched:
+
+- `ASWebAuthenticationSession`: both public initializers, for the completion
+  handler, and `start()`, for the time. Google's, Facebook's and most other
+  sign-in SDKs use it. The provider comes from the host of the address it opens:
+  `accounts.google.com`, `appleid.apple.com`, `facebook.com`,
+  `login.microsoftonline.com`, `login.live.com`, `github.com`, `x.com`,
+  `twitter.com` and `discord.com`, with what comes before a dot. Any other host is
+  `other`, and is not sent: on some networks it would name the server a person is
+  on.
+- `ASAuthorizationController`: `performRequests()` and
+  `performRequests(options:)`, then the two methods of its delegate, on the class
+  that defines them. Only for Sign in with Apple and for passkeys, not for saved
+  passwords and not for making a new passkey. A request that only appears when a
+  credential is at hand, and the one behind AutoFill, count when they succeed. A
+  cancel of those means that nothing was there.
+
+`cancelled` is the system's own error for it. Every other error is `failed`. The
+class is looked up by name, and only when the framework is loaded, so an app
+without a sign-in does not link it. A sign-in in a web view, in
+`SFSafariViewController`, in another app or on Android is not seen and needs
+`signInFinished`.
+
+Neither the name, the mail address, a token nor the address is ever read.
+
+## Leaving the app
+
+On iPhone and iPad, from the wrapped method that opens links, and from
+`SKStoreProductViewController`:
+
+- `rh_settings_opened`: the app's page in Settings, or its notification settings.
+- `rh_app_store_page_opened`: any App Store link that is neither "write a review"
+  nor "manage subscriptions", and Apple's store sheet inside the app. Ad networks
+  use that sheet too, so in an app with ads this counts those taps.
+- `rh_outside_link_opened`: everything else, except the app's own schemes.
+
+A link counts when the app stops being active within 3 seconds after it was
+opened, and of several in that time only the last one: many apps try another app
+first and the website when that fails. The two events of the first version, the
+review page and the subscriptions page, count as before.
+
+A page inside the app is not a way out: `SFSafariViewController` and web views
+are not seen.
+
+## Widgets
+
+- iPhone and iPad: `WidgetCenter.getCurrentConfigurations`, only in an app that
+  ships a widget extension. Android: the widgets of the app's own providers.
+- Asked at the start of a session, and after a minute in one, off the main
+  thread. A failed answer changes nothing.
+- The first drop to 0 is not believed. It counts when the next look says 0 too.
+
+## Reinstalls
+
+iPhone and iPad only. Deleting an app keeps its Keychain and takes everything
+else. The SDK leaves an item of its own in the Keychain, named after the bundle
+ID and tied to this device, and a mark in its own storage and in Application
+Support. At a launch with the item but neither of the marks, the app was deleted
+and is back.
+
+- Looked at once per launch, only while the app is on screen and the Keychain can
+  be read. Any error means that nothing is known, and nothing is recorded.
+- The first launch with 0.12.0 leaves the marks and records nothing. So only
+  someone who had this version before is seen coming back.
+- Nothing is read that another app could have written, also when apps of one team
+  share a Keychain group.
+- `setAutomaticEventsEnabled(false)` leaves the marks alone. They hold no data
+  about the person.
+
+## Screens
+
+Off until the app asks for them.
+
+- `screen(name)` says which screen is showing. The same name twice in a row is one
+  view, unless the app was left in between.
+- UIKit does it by itself, by wrapping `viewDidAppear(_:)`: only for classes from
+  the app's own bundle, only for whole screens (not for a view controller inside
+  another one, except in a navigation, tab, split or page controller), and never
+  for those containers. The name is the class name. When the app also calls
+  `screen(name)` within half a second, that name wins.
+- Android does the same with activities. An app with a single activity uses
+  `screen(name)`.
+- A new session begins with a view of the screen that is showing. When the app
+  goes to the background, that screen gets an exit. Coming back within 30 seconds
+  takes the exit back, because the session goes on.
+- Names are the app's own. They have to be fixed words: never a title a person
+  typed, a name or an ID.
+
+## Launch time
+
+Off until the app asks for it. Measured from the start of the process to the
+moment the app is first active, on React Native to the call of `configure()`,
+which is after the JavaScript was loaded.
+
+- Only when the process was started to show the app, not for a push, a background
+  task or a widget.
+- Launches over 20 seconds are left out. iOS starts some processes ahead of time,
+  and those would look like very slow ones.
+
+## Stability
+
+Off until the app asks for it. It tells that something went wrong and in which
+version, not where in the code: it does not replace a crash reporter.
+
+- iPhone and iPad: MetricKit, which works beside any crash reporter. A crash or a
+  hang arrives with the next launch, out of memory once a day.
+- Android 11 and later: `getHistoricalProcessExitReasons`, for the app's main
+  process. A crash in Kotlin, Java or native code is `rh_app_crashed`, "App not
+  responding" is `rh_app_hung`, and being ended for memory while it was visible
+  is `rh_app_out_of_memory`. The first look only remembers where it is.
+- The event has the time it happened, when the system tells it. The user is the
+  one who is known now.
+- No stack trace, no message and no device log is read.
+
+## Copies
+
+Off until the app asks for them. That something was copied inside the app, from
+the notification the system posts to the app itself. The clipboard is never read,
+so iOS shows no paste banner. Two notices within a second are one copy.
+
 ## Rules for the code
 
 1. Public API only. No private class, method, notification or key, and no such
    name as text in the binary.
 2. Use a public notification or observer when there is one. Wrap a method only
    when there is none.
-3. Only three methods are wrapped, all from Apple's public headers, each once
-   per process on the narrowest class:
-   `+[SKStoreReviewController requestReviewInScene:]`,
-   `-[UIApplication openURL:options:completionHandler:]` and
-   `-[UIActivityViewController viewDidAppear:]`. The original is always called,
-   first, with the same arguments, on the same thread.
+3. Only methods from Apple's public headers are wrapped, each once per process on
+   the narrowest class, and only when the group that needs it is on:
+   - `+[SKStoreReviewController requestReviewInScene:]`
+   - `-[UIApplication openURL:options:completionHandler:]`
+   - `-[UIActivityViewController viewDidAppear:]`
+   - `-[UIScene initWithSession:connectionOptions:]`
+   - `-[SKStoreProductViewController viewDidAppear:]`
+   - both initializers of `ASWebAuthenticationSession`, and `start`
+   - `performRequests` and `performRequestsWithOptions:` of
+     `ASAuthorizationController`
+   - `-[UIViewController viewDidAppear:]`, only with `screens`
+   - on the class of the app's own delegate, when it has them: the one method of
+     the notification delegate, the two of the scene delegate and the two of the
+     authorization controller's delegate that are named above
+
+   The original is always called with the same arguments on the same thread, and
+   its result is returned. It runs first, except where the arguments are gone
+   afterwards. A block or an object that is only passed on is not retained,
+   copied or converted on the way.
 4. Never replace a delegate, and never keep a payment from the app. The SDK
    never joins StoreKit 1's payment queue: with a second observer in it, a
    purchase that arrives while the app's own observer is away for a moment is
    lost to the app. It only reads the queue, and only while the app has an
    observer. A restore does not show there, so it needs its one line.
 5. Never read content: what is shared, the clipboard, notification text, typed
-   text or full links. A link is only compared with the store's own addresses.
+   text or full links. A link the app opens is only compared with the store's own
+   addresses and the app's `ownPages`. Of a link that opens the app only the
+   parts named under "Links" are kept.
 6. The name of another company's extension is never sent: it would show which
    apps are installed.
 7. Our own work happens afterwards and off the main thread. Two looks are too
@@ -294,14 +612,28 @@ and whether the person sent them. The SDK never guesses it from the time.
    first takes a third of a millisecond, each later one a few microseconds.
 8. Nothing throws, and nothing changes what the app sees.
 9. Limits: at most 50 of one name per install and UTC day. The same
-   `rh_manage_subscription_opened` or `rh_review_page_opened` within 5 seconds
-   counts once.
+   `rh_manage_subscription_opened`, `rh_review_page_opened`,
+   `rh_settings_opened`, `rh_app_store_page_opened`, `rh_notification_opened` or
+   `rh_opened_from_link` within 5 seconds counts once.
+10. A name on the server's list, or a group that is off, at launch means that its
+    method is not wrapped at all. A hook that misbehaves can be stopped for
+    everyone without an app update, from their next launch on.
 
 ## Privacy
 
 Every event here is Product Interaction in Apple's App Privacy answers and App
 interactions in Google's Data safety form, linked to the user, for analytics,
 with no tracking. An app that uses `track` declares that already.
+
+Two groups that are off by default are something else. An app that asks for them
+adds this to its answers and to its own privacy manifest:
+
+| Group | Apple | Google |
+|---|---|---|
+| `stability` | Crash Data | Crash logs |
+| `launchTime` | Performance Data | Diagnostics |
+
+The SDK's own manifest leaves both out, because most apps never switch them on.
 
 An app for children has to switch automatic events off:
 `enableAutomaticEvents: false`.

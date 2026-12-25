@@ -6,6 +6,7 @@ import android.app.Application
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.content.SharedPreferences
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -76,6 +77,8 @@ object RevenueHog {
     @Volatile
     private var watchers: Watchers? = null
 
+    private val presence = Presence()
+
     @Volatile
     private var launch: Launch? = null
 
@@ -121,23 +124,39 @@ object RevenueHog {
 
     private fun moved(change: StartedActivities.Change) {
         when (change) {
-            StartedActivities.Change.FOREGROUND -> client?.enteredForeground()
-            StartedActivities.Change.BACKGROUND -> client?.enteredBackground()
+            StartedActivities.Change.FOREGROUND -> {
+                presence.appeared(SystemClock.elapsedRealtime())
+                client?.enteredForeground()
+            }
+            StartedActivities.Change.BACKGROUND -> {
+                presence.left()
+                client?.enteredBackground()
+            }
             StartedActivities.Change.NONE -> {}
         }
     }
 
     /** What sees automatic events for one client, without the app's help. Any thread may call it. */
-    private class Watchers(val capture: AutomaticCapture) {
+    private class Watchers(val capture: AutomaticCapture, private val activityWatches: List<ActivityWatch>) {
         private var isClosed = false
+
+        /** These have to see the first activity being created, so nobody waits for the switch to be read. */
+        @Synchronized
+        fun startEarly() {
+            if (!isClosed) activityWatches.forEach { it.start() }
+        }
 
         @Synchronized
         fun start() {
+            startEarly()
             if (!isClosed) capture.start()
         }
 
         @Synchronized
-        fun stop(forget: Boolean = true) = capture.stop(forget)
+        fun stop(forget: Boolean = true) {
+            activityWatches.forEach { it.stop() }
+            capture.stop(forget)
+        }
 
         /**
          * Another client takes over. What this one knew stays, for the next to
@@ -181,6 +200,8 @@ object RevenueHog {
                     created.enteredForeground()
                 } else if (Build.VERSION.SDK_INT >= 29 && WindowInspector.getGlobalWindowViews().any(::isVisibleActivity)) {
                     moved(activities.assumeShown())
+                    // For how long nobody knows, but nothing that comes now opened it.
+                    presence.appeared(0)
                 }
             }
         }
@@ -287,9 +308,15 @@ object RevenueHog {
                 elapsed = { SystemClock.elapsedRealtime() },
                 sessions = sessions ?: Sessions(store, { System.currentTimeMillis() }).also { sessions = it },
                 onAutomaticEvents = { enabled -> if (enabled) watching?.start() else watching?.stop() },
+                app = OwnApp(
+                    app.packageName.orEmpty(),
+                    launcherClass = { AndroidContext.launcherClass(app) },
+                    linkDomains = { AndroidContext.linkDomains(app) },
+                ),
             )
             watchers = watching
             client = created
+            watching?.startEarly()
             autoTrigger = options.enableChurnSurveyAutoTrigger
             earlySwitch?.let { created.setAutomaticEventsEnabled(it) }
             earlySwitch = null
@@ -325,7 +352,11 @@ object RevenueHog {
             },
             report = { name, properties, at -> client?.recordCaptured(name, properties, at) },
         )
-        return Watchers(capture)
+        val opens = AutomaticEvent.NOTIFICATIONS in groups || AutomaticEvent.LINKS in groups
+        return Watchers(
+            capture,
+            listOfNotNull(if (opens) Openings(app, presence, { SystemClock.elapsedRealtime() }) { client } else null),
+        )
     }
 
     /** Whether something of the app has been on screen in this process. Before Android 10 nobody can ask. */
@@ -487,6 +518,46 @@ object RevenueHog {
     @JvmStatic
     fun manageSubscriptionOpened() {
         withClient("manageSubscriptionOpened") { it.recordAutomatic(AutomaticGate.SUBSCRIPTION_OPENED) }
+    }
+
+    /** A sign-in ended. Android tells nobody about sign-ins, so the app has to. */
+    @JvmStatic
+    fun signInFinished(provider: SignInProvider, result: SignInResult) {
+        withClient("signInFinished") {
+            it.recordAutomatic("rh_sign_in_finished", mapOf("provider" to provider.wire, "result" to result.wire))
+        }
+    }
+
+    /**
+     * Somebody opened the app from a notification that it built itself. Call
+     * it where the activity gets the intent of the notification, in `onCreate`
+     * or `onNewIntent`. A push that Firebase shows by itself is seen without
+     * it, and a second report within 5 seconds does not count.
+     *
+     * Say what you know: [remote] is `true` for a push from a server and
+     * `false` for one the app scheduled itself, and [button] is `true` when it
+     * was opened with one of its buttons.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun notificationOpened(remote: Boolean? = null, button: Boolean? = null) {
+        withClient("notificationOpened") {
+            it.notificationOpened(presence.isCold(SystemClock.elapsedRealtime()), remote, button)
+        }
+    }
+
+    /**
+     * A link opened the app. Only an activity that does not come from AndroidX
+     * needs it, and only in its `onNewIntent`: pass `intent.data`. Everything
+     * else is seen without it. Of the link only the domain is kept, when it is
+     * one of the app's own, and `utm_source` and `utm_campaign`.
+     */
+    @JvmStatic
+    fun openedFromLink(uri: Uri?) {
+        withClient("openedFromLink") {
+            val tick = SystemClock.elapsedRealtime()
+            if (uri != null && !presence.isInUse(tick)) it.openedFromLink(uri.toString(), presence.isCold(tick))
+        }
     }
 
     /**

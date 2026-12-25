@@ -41,6 +41,10 @@ android {
     }
 }
 
+// Play Integrity names an old AndroidX, which the app replaces with its own.
+// Without this the SDK would have to compile against the old one too.
+androidComponents.onVariants { it.compileConfiguration.disableConsistentResolution() }
+
 dependencies {
     // The only runtime dependency. Play Integrity is how an install proves
     // itself to the server (device attestation), and Google ships that API
@@ -48,6 +52,8 @@ dependencies {
     // comes with the Android platform. A host app may exclude it: the SDK
     // checks for the classes at runtime and then runs unattested.
     implementation("com.google.android.play:integrity:1.6.0")
+    // Not a dependency: NewIntents uses it in apps that bring it.
+    compileOnly("androidx.core:core:1.13.1") { isTransitive = false }
     // Test deps below are JVM-only.
     testImplementation("junit:junit:4.13.2")
     // the mockable android.jar stubs org.json; unit tests need the real one

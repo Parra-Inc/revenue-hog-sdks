@@ -163,6 +163,7 @@ internal object TestSupport {
         stateExecutor: Executor = executor,
         elapsed: () -> Long = now,
         onAutomaticEvents: (Boolean) -> Unit = { },
+        app: OwnApp = OwnApp(),
     ): HogClient = HogClient(
         options = Options(
             baseUrl = "https://example.test",
@@ -188,5 +189,6 @@ internal object TestSupport {
         stateExecutor = stateExecutor,
         elapsed = elapsed,
         onAutomaticEvents = onAutomaticEvents,
+        app = app,
     )
 }

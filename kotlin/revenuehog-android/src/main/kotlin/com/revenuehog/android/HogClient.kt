@@ -66,6 +66,8 @@ internal class HogClient(
     private val sessions: Sessions = Sessions(store, now),
     /** Hears at the start whether automatic events are on, and each time the app switches them. */
     private val onAutomaticEvents: (Boolean) -> Unit = { },
+    /** Which classes and domains are the app's own. */
+    val app: OwnApp = OwnApp(),
 ) {
     /** Every request, attestation included, carries the SDK header. */
     private val transport: Transport = SdkHeaderTransport(transport)
@@ -287,6 +289,33 @@ internal class HogClient(
             AutomaticGate.WIDGETS -> runState { sessions.widgets(properties["count"] as Int) }
             AutomaticGate.LAUNCH_TIME -> runState { sessions.launched(properties["ms"] as Long) }
             else -> recordAutomatic(name, properties, at)
+        }
+    }
+
+    /** Somebody opened the app from a notification. Null stands for what is not known. */
+    fun notificationOpened(cold: Boolean, remote: Boolean?, button: Boolean?) =
+        recordAutomatic(AutomaticGate.NOTIFICATION_OPENED, mapOf("cold" to cold, "button" to button, "remote" to remote))
+
+    /**
+     * A link opened the app. [LinkRules] says what is kept of it. [activity] is
+     * the class that got it, where the SDK saw that: libraries bring activities
+     * of their own for the way back from a payment or a sign-in, and what those
+     * get is no open from outside.
+     */
+    fun openedFromLink(address: String, cold: Boolean, activity: String? = null) {
+        val at = now()
+        automaticTask { tick ->
+            if (!automatic.allows(AutomaticGate.LINK_OPENED)) return@automaticTask
+            if (activity != null && !app.wrote(activity)) return@automaticTask
+            val link = LinkRules.read(address) ?: return@automaticTask
+            val properties = mapOf(
+                "cold" to cold,
+                "kind" to link.kind,
+                "host" to link.host?.let(app::domainOf)?.takeIf { it.length <= MAX_HOST },
+                "source" to link.source,
+                "campaign" to link.campaign,
+            )
+            record(AutomaticGate.LINK_OPENED, properties, at, tick)
         }
     }
 
@@ -1182,6 +1211,9 @@ internal class HogClient(
 
         /** How long a started purchase lends its product to an outcome that names none. */
         const val PURCHASE_WINDOW_MS = 30 * 60_000L
+
+        /** The server takes no longer domain. */
+        const val MAX_HOST = 100
         const val PAYWALL_TIMEOUT_MS = 2_500
     }
 }

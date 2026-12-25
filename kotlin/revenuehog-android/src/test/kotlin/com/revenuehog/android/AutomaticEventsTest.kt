@@ -21,10 +21,11 @@ class AutomaticEventsTest {
         groups: Set<AutomaticEvent> = AutomaticEvent.STANDARD,
         eventFlushDelayMs: Long = -1,
         onAutomaticEvents: (Boolean) -> Unit = { },
+        app: OwnApp = OwnApp(),
     ) = TestSupport.makeClient(
         transport, store,
         now = { clock }, debuggable = debuggable, enableAutomaticEvents = enabled, automaticEvents = groups,
-        eventFlushDelayMs = eventFlushDelayMs, onAutomaticEvents = onAutomaticEvents,
+        eventFlushDelayMs = eventFlushDelayMs, onAutomaticEvents = onAutomaticEvents, app = app,
     )
 
     private fun JSONObject.list(key: String): List<JSONObject> {
@@ -683,6 +684,102 @@ class AutomaticEventsTest {
         }
         assertTrue(transport.requests.isEmpty())
         assertNull(store.get("rh_sessions"))
+    }
+
+    // ── opens from outside ──────────────────────────────────────────────────
+
+    private val acme = OwnApp("com.acme.notes", linkDomains = { listOf("acme.com", "*.acme.link") })
+
+    /** What [work] records in an app that opens links to acme.com. */
+    private fun opened(work: HogClient.() -> Unit): List<String> {
+        val transport = FakeTransport()
+        client(transport, app = acme).apply(work).flush()
+        return transport.events().map { event ->
+            val properties = event.getJSONObject("properties")
+            event.getString("name") + properties.keySet().sorted().joinToString("") { " $it=${properties.get(it)}" }
+        }
+    }
+
+    @Test
+    fun `a notification says what is known about it`() {
+        assertEquals(
+            listOf(
+                "rh_notification_opened button=false cold=true remote=true",
+                "rh_notification_opened cold=false",
+                "rh_notification_opened button=true cold=false remote=false",
+            ),
+            opened {
+                notificationOpened(cold = true, remote = true, button = false)
+                notificationOpened(cold = true, remote = null, button = null)
+                clock += 5_000
+                notificationOpened(cold = false, remote = null, button = null)
+                clock += 5_000
+                notificationOpened(cold = false, remote = false, button = true)
+            },
+        )
+    }
+
+    @Test
+    fun `a link says its domain only when it is the app's own`() {
+        assertEquals(
+            listOf(
+                "rh_opened_from_link campaign=spring cold=true host=acme.com kind=web source=mail",
+                "rh_opened_from_link cold=false host=acme.link kind=web",
+                "rh_opened_from_link cold=false kind=web",
+                "rh_opened_from_link cold=false kind=app source=qr",
+            ),
+            opened {
+                for ((i, address) in listOf(
+                    "https://acme.com/orders/81?utm_source=mail&utm_campaign=spring",
+                    "https://globex.acme.link/a",
+                    "https://example.com/private",
+                    "acme://orders/81?utm_source=qr",
+                ).withIndex()) {
+                    openedFromLink(address, cold = i == 0)
+                    clock += 5_000
+                }
+            },
+        )
+    }
+
+    @Test
+    fun `links that are no open from outside are not recorded`() {
+        assertEquals(
+            listOf("rh_notification_opened cold=true"),
+            opened {
+                openedFromLink("acme://auth?code=1&state=2", cold = false, activity = "com.acme.notes.MainActivity")
+                openedFromLink("content://media/1", cold = true)
+                openedFromLink("acme://paid", cold = false, activity = "com.stripe.android.StripeBrowserLauncherActivity")
+                notificationOpened(cold = true, remote = null, button = null)
+                openedFromLink("https://acme.com/orders/81", cold = true, activity = "com.acme.notes.MainActivity")
+            },
+        )
+        assertEquals(
+            listOf("rh_opened_from_link cold=true host=acme.com kind=web"),
+            opened { openedFromLink("https://acme.com", cold = true, activity = "com.acme.notes.LinkActivity") },
+        )
+    }
+
+    @Test
+    fun `nobody looks at a link when links are off`() {
+        var asked = 0
+        val app = OwnApp("com.acme.notes", linkDomains = { asked++; emptyList() })
+        val transport = FakeTransport()
+        client(transport, groups = AutomaticEvent.STANDARD - AutomaticEvent.LINKS, app = app).apply {
+            openedFromLink("https://acme.com", cold = true)
+            flush()
+        }
+        assertTrue(transport.requests.isEmpty())
+        assertEquals(0, asked)
+    }
+
+    @Test
+    fun `sign-ins have the names the server knows`() {
+        assertEquals(
+            listOf("google", "apple", "facebook", "microsoft", "github", "x", "discord", "passkey", "other"),
+            SignInProvider.values().map { it.wire },
+        )
+        assertEquals(listOf("finished", "cancelled", "failed"), SignInResult.values().map { it.wire })
     }
 
     // ── purchases ───────────────────────────────────────────────────────────

@@ -18,3 +18,8 @@
 # references and would fail the build on the missing classes.
 -dontwarn com.google.android.play.core.integrity.**
 -dontwarn com.google.android.gms.tasks.**
+
+# One class of the SDK listens to AndroidX's activities. In an app without
+# AndroidX it does nothing, and R8 would fail the build on what it misses.
+-dontwarn androidx.core.app.OnNewIntentProvider
+-dontwarn androidx.core.util.Consumer

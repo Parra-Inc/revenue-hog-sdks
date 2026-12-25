@@ -2,9 +2,7 @@ package com.revenuehog.android.capture
 
 import com.revenuehog.android.capture.AutomaticCapture.Group
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The small rules of the capture. The larger ones have tests of their own. */
@@ -42,25 +40,40 @@ class CaptureTest {
     // ── launches ────────────────────────────────────────────────────────────
 
     private val name = "com.example.app"
-    private fun start(type: Int, reason: Int, process: String? = name) = ProcessStart(process, type, reason)
+    private val began = 60_000L
+
+    private fun start(type: Int, reason: Int, process: String? = name, asked: Long? = began - 40) =
+        ProcessStart(process, type, reason, asked)
+
+    private fun wasToShow(vararg starts: ProcessStart) = ProcessStart.wasToShow(starts.asList(), name, began)
 
     @Test
     fun `the icon, the recent apps, a link and a notification start an app to show it`() {
-        val shown = (0..13).filter { ProcessStart.wasToShow(listOf(start(ProcessStart.COLD, it)), name) == true }
-        assertEquals(listOf(6, 7, 11), shown)
+        assertEquals(listOf(6, 7, 11), (0..13).filter { wasToShow(start(ProcessStart.COLD, it)) == true })
     }
 
     @Test
     fun `later starts of the same process say nothing about the first`() {
-        assertFalse(ProcessStart.wasToShow(listOf(start(3, 6), start(2, 11), start(1, 3), start(1, 6)), name)!!)
-        assertTrue(ProcessStart.wasToShow(listOf(start(3, 5), start(1, 6), start(1, 3)), name)!!)
+        val later = began + 5_000
+        assertEquals(false, wasToShow(start(3, 6, asked = later), start(2, 11, asked = later), start(1, 3)))
+        assertEquals(true, wasToShow(start(3, 5, asked = later), start(1, 6)))
+    }
+
+    @Test
+    fun `starts of earlier processes do not count, wherever they stand`() {
+        val earlier = start(1, 3, asked = began - 20_000)
+        val beforeTheRestartOfThePhone = start(1, 3, asked = began + 900_000)
+        assertEquals(true, wasToShow(beforeTheRestartOfThePhone, start(1, 6), earlier))
+        assertNull(wasToShow(beforeTheRestartOfThePhone, earlier))
+        assertEquals(true, wasToShow(start(1, 6), start(1, 3, asked = began - 5_000)))
     }
 
     @Test
     fun `other processes of the app are left out, and without a record nobody knows`() {
         val other = start(1, 3, "$name:sync")
-        assertTrue(ProcessStart.wasToShow(listOf(other, start(1, 6)), name)!!)
-        assertNull(ProcessStart.wasToShow(listOf(other, start(1, 6, process = null)), name))
-        assertNull(ProcessStart.wasToShow(emptyList(), name))
+        assertEquals(true, wasToShow(other, start(1, 6)))
+        assertNull(wasToShow(other, start(1, 6, process = null)))
+        assertNull(wasToShow(start(1, 6, asked = null)))
+        assertNull(wasToShow())
     }
 }

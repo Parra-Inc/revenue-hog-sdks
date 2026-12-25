@@ -52,8 +52,9 @@ dependencies {
     // comes with the Android platform. A host app may exclude it: the SDK
     // checks for the classes at runtime and then runs unattested.
     implementation("com.google.android.play:integrity:1.6.0")
-    // Not a dependency: NewIntents uses it in apps that bring it.
-    compileOnly("androidx.core:core:1.13.1") { isTransitive = false }
+    // Not a dependency: NewIntents uses it in apps that bring it. The first
+    // version with OnNewIntentProvider, so that nothing newer is used by mistake.
+    compileOnly("androidx.core:core:1.8.0") { isTransitive = false }
     // Test deps below are JVM-only.
     testImplementation("junit:junit:4.13.2")
     // the mockable android.jar stubs org.json; unit tests need the real one

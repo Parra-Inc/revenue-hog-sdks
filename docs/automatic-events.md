@@ -120,7 +120,7 @@ is not a failure and is not sent either.
 | Reinstalled | automatic | iOS only | no |
 | Widgets | automatic | automatic | automatic |
 | Screens | UIKit automatic with method wrapping, SwiftUI one line | one line | activities automatic, else one line |
-| Launch time | automatic | automatic | automatic |
+| Launch time | automatic | automatic, on Android from Android 15 on | automatic |
 | Crashed, hung, out of memory | automatic | automatic | automatic, from Android 11 on |
 | Copied | automatic | automatic | automatic |
 
@@ -413,7 +413,8 @@ to the front. Swiping one away is not an open.
   `getInitialNotification` is never called, because it answers only once.
 - **Android.** A push that Firebase shows by itself opens the app with
   `google.message_id` in the intent. One the app builds itself looks like any
-  other start, so it needs `notificationOpened()`.
+  other start, so it needs `notificationOpened()`. `configure()` has to run in
+  `Application.onCreate()`, or the push that started the app is missed.
 - Nothing of the notification is read: no text, no data, no category.
 
 ## Links
@@ -427,17 +428,23 @@ scheme, for example from a mail, a website, a QR code or another app.
   have too. `configure()` has to run before the first scene is created: in the
   `init` of the `App`, or in `didFinishLaunchingWithOptions`. An app without the
   scene life cycle is left out.
-- **React Native.** `Linking.getInitialURL()` once per process, and the `url`
-  event.
+- **React Native.** On iOS `Linking.getInitialURL()` once per process, and the
+  `url` event. On Android the native module, with the code of the Kotlin SDK: the
+  intent of the activity that is there, once per process, on Android 15 and later
+  the link the system remembers for this start, and the later intents. Without the
+  native module `Linking` does it there too.
 - **Android.** The `VIEW` intent an activity is created with, unless it comes
   from the list of recent apps or a saved state, and the later ones through
-  AndroidX's `addOnNewIntentListener`, where the activity has it.
+  AndroidX's `addOnNewIntentListener`, where the activity has it. `configure()`
+  has to run in `Application.onCreate()`, or the link that started the app is
+  missed.
 
 What does not count:
 
 - A link that arrives while the app is already in use. A warm link counts only
-  when it brings the app to the front: the app is not active when it arrives, or
-  has been for at most 2 seconds. That leaves out links the app opens to itself.
+  when it brings the app to the front: the app is not active when it arrives (on
+  Android and in React Native: not on screen), or has been for at most 2 seconds.
+  That leaves out links the app opens to itself.
 - The way back from a sign-in. It is known by the scheme (`fb` and digits,
   `com.googleusercontent.apps.`, `msauth.`, `db-`) or by the names of its
   parameters: `code` or `error` together with `state`, `access_token`,
@@ -449,7 +456,10 @@ What does not count:
 - The addresses of Expo's development tools: the schemes `exp`, `exps` and
   `exp+...`, and the host `expo-development-client`.
 - On Android a `content:` or `file:` address, and an intent from the app itself,
-  which is how a tap on its own notification or widget looks.
+  which is how a tap on its own notification or widget looks. Also a link that
+  goes to an activity of a library, because payment and sign-in libraries bring
+  their own for the way back, and an activity the system opens again by itself,
+  for example after an update of an app that was in front.
 - On iPhone and iPad a tap on the app's own widget, where the system says that it
   was one: the widget has no link, or one that starts with https. A link with the
   app's own scheme in a widget looks like any other and counts as `app`. In React
@@ -458,9 +468,10 @@ What does not count:
 
 What is sent is the kind, the domain of a `web` link and the two campaign tags.
 On Android the domain is left out below Android 12 and when it is not one the app
-declares as its own, because an app that opens every web address, a browser for
-example, would tell where people go. The rest of the link never leaves the
-device.
+declares as its own. For `*.acme.com` it is `acme.com`, because what stands before
+it can name a customer. An app that opens every web address, such as a browser,
+sends only `cold` and `kind` of a `web` link: the rest would tell where people go.
+Nothing else of a link ever leaves the device.
 
 ## Sign-ins
 
@@ -538,7 +549,7 @@ and is back.
 Off until the app asks for them.
 
 - `screen(name)` says which screen is showing. The same name twice in a row is one
-  view, unless the app was left in between.
+  view, unless a new session began in between.
 - UIKit does it by itself, by wrapping `viewDidAppear(_:)`: only for classes from
   the app's own bundle, only for whole screens (not for a view controller inside
   another one, except in a navigation, tab, split or page controller), and never
@@ -559,7 +570,9 @@ moment the app is first active, on React Native to the call of `configure()`,
 which is after the JavaScript was loaded.
 
 - Only when the process was started to show the app, not for a push, a background
-  task or a widget.
+  task or a widget. Android 15 and later tell what a process was started for.
+  Before that it is only known when `configure()` runs in
+  `Application.onCreate()`, so not in React Native.
 - Launches over 20 seconds are left out. iOS starts some processes ahead of time,
   and those would look like very slow ones.
 
@@ -573,7 +586,9 @@ version, not where in the code: it does not replace a crash reporter.
 - Android 11 and later: `getHistoricalProcessExitReasons`, for the app's main
   process. A crash in Kotlin, Java or native code is `rh_app_crashed`, "App not
   responding" is `rh_app_hung`, and being ended for memory while it was visible
-  is `rh_app_out_of_memory`. The first look only remembers where it is.
+  is `rh_app_out_of_memory`. The first look only remembers where it is. One end
+  counts per process, and none that is older than 7 days. A crash or a hang in the
+  background counts too. Android does not say how long a hang took.
 - The event has the time it happened, when the system tells it. The user is the
   one who is known now.
 - No stack trace, no message and no device log is read.

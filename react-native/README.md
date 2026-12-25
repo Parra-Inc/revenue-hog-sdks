@@ -17,8 +17,9 @@ This SDK adds what the stores cannot tell a server:
 - paywall products you change or A/B test from the dashboard, without an
   app update
 - a churn survey, funnel events and in-app feedback
-- sessions, cancelled purchases, answers to permission questions and the
-  rating prompt, [recorded for you](#automatic-events)
+- sessions, opens from notifications and links, sign-ins, cancelled
+  purchases, answers to permission questions and the rating prompt,
+  [recorded for you](#automatic-events)
 
 It takes one line at startup. See
 [With and without the SDK](#with-and-without-the-sdk) for the full split,
@@ -63,6 +64,7 @@ Optional packages, detected when present and never required:
 - `react-native-iap` or `expo-iap` enables automatic purchase attribution,
   records cancelled and failed purchases, and brings the Android churn
   survey trigger.
+- `expo-notifications` tells when a notification opened the app.
 
 ## Quickstart
 
@@ -222,6 +224,9 @@ storage adapter, so it changes on reinstall.
 | `RevenueHog.purchaseCancelled(productId?)`, `purchaseFailed(productId?, error?)` | What became of the purchase. Only for purchases made without `react-native-iap` and `expo-iap`. |
 | `RevenueHog.restoreFinished(ok)` | A restore was tried, and whether it worked. |
 | `RevenueHog.manageSubscriptionOpened()` | Call it when you open Google Play's subscription page or Apple's own subscription sheet. |
+| `RevenueHog.signInFinished(provider, result)` | A sign-in ended. `provider` is `'google'`, `'apple'`, `'facebook'`, `'microsoft'`, `'github'`, `'x'`, `'discord'`, `'passkey'` or `'other'`, and `result` is `'finished'`, `'cancelled'` or `'failed'`. |
+| `RevenueHog.notificationOpened({ remote? }?)` | A notification opened the app. Only for apps without `expo-notifications`. `remote` is `true` for a push from a server and `false` for one your app scheduled. |
+| `RevenueHog.screen(name)` | Says which [screen](#screens) is showing. Counted only with `'screens'` in `automaticEvents`. |
 | `RevenueHog.sendFeedback({ kind, message, rating?, data?, metadata? })` | Sends in-app feedback with device context. Resolves `{ status: 'sent', id? }`, `{ status: 'queued' }` (offline or rate limited, delivered later) or `{ status: 'rejected', reason }` (invalid input, refused by the server, or could not be saved). Never rejects. |
 | `RevenueHog.paywall(entitlement, fallback, { forceVariant? }?)` | Resolves the ordered products a paywall should offer, as a `Paywall`. Never rejects: it falls back to the list you pass. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
@@ -246,6 +251,7 @@ RevenueHog.configure({
   enableAutomaticEvents: true,    // default (see Automatic events)
   automaticEvents: AutomaticEvent.standard, // default, the groups to record
   enableMethodWrapping: true,     // default, iOS only (see Automatic events)
+  ownPages: ['example.com'],      // iOS only: pages of yours to tell apart (see Automatic events)
   enableInTests: false,           // default (see Tests)
 });
 ```
@@ -304,8 +310,9 @@ test that way.
 ### Storage
 
 The SDK keeps the anonymous ID, the install ID, the device token, the
-offline queue, unsent events, session totals, the switches of automatic
-events, how each permission stood last and its once-only markers in storage.
+offline queue, unsent events, session totals with the screens in them, the
+switches of automatic events, how each permission stood last and its
+once-only markers in storage.
 `StorageAdapter` is `{ getItem, setItem, removeItem }` returning promises,
 the AsyncStorage shape, so an MMKV wrapper works. `memoryStorage()` is
 exported for tests.
@@ -423,8 +430,10 @@ needs no ATT prompt.
 ## Automatic events
 
 The SDK records a short list of things by itself. It uses public iOS and
-Android API only and never reads any content: not what someone shares, not
-their photos, contacts or notifications.
+Android API only and never reads any content: not what someone shares or
+copies, not what a notification says, and not their photos or contacts. The
+[contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/automatic-events.md)
+lists every event with its values.
 
 | Group | What is recorded | iOS | Android |
 |---|---|---|---|
@@ -435,24 +444,51 @@ their photos, contacts or notifications.
 | `manageSubscription` | Someone went to manage their subscription | Links are automatic. One line for Apple's own sheet. | One line |
 | `sharing` | Something was shared or not, and which way: messages, mail, copy, AirDrop, save or other | Automatic | Not recorded |
 | `screenshots` | Someone took a screenshot | Automatic | Not recorded |
+| `notifications` | Someone opened the app from a notification, and whether that was a push from a server or one your app scheduled | Automatic with `expo-notifications`. One line for other libraries. | The same |
+| `links` | A link opened the app, a universal link, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. | Automatic | Automatic |
+| `signIn` | A sign-in finished, was cancelled or failed, and with which provider. Never who it was. | Sign in with Apple, passkeys and the system's web sign-in are automatic. One line for the others. | One line |
+| `leaving` | Someone left for the app's page in Settings, the App Store or a link. Of a link only whether it was a page, a mail, a call or another app, and which of your `ownPages`. | Automatic | Not recorded |
+| `reinstalls` | Someone deleted the app and is back | Automatic | Not recorded |
+| `widgets` | How many of your widgets are in use | Automatic | Automatic |
+
+Four more groups stay off until you ask for them:
+
+| Group | What is recorded | iOS | Android |
+|---|---|---|---|
+| `screens` | Which screens people see, and which one they leave the app from | [One line](#screens) | The same |
+| `launchTime` | How long the app takes to start | Automatic | Automatic |
+| `stability` | That the app crashed, stopped responding or ran out of memory, and in which version. Not where in your code, so keep your crash reporter. | Automatic | Automatic, from Android 11 on |
+| `copies` | That something was copied in the app, never what | Automatic | Automatic |
+
+```ts
+RevenueHog.configure({ automaticEvents: [...AutomaticEvent.standard, 'screens', 'stability'] });
+```
+
+The lines for what the SDK cannot see by itself:
 
 ```ts
 RevenueHog.reviewPromptRequested();       // Android: right before you ask for the rating prompt
 RevenueHog.purchaseStarted('pro_yearly'); // right before you start a purchase
 RevenueHog.restoreFinished(true);         // when a restore is done, false when it failed
 RevenueHog.manageSubscriptionOpened();    // when you open Google Play's page or Apple's own sheet
+RevenueHog.signInFinished('google', 'finished'); // or 'cancelled', or 'failed'
 
 // Only for purchases made without react-native-iap and expo-iap:
 RevenueHog.purchaseCancelled('pro_yearly');
 RevenueHog.purchaseFailed('pro_yearly', error);
+
+// Only for notifications without expo-notifications, where your app hears of the tap:
+RevenueHog.notificationOpened({ remote: true }); // false for one your app scheduled
 ```
 
-**What needs a new build.** `sessions`, `purchases` and
-`manageSubscriptionOpened()` work in the build you have. Everything else
-needs the native code of 0.11.0 or later, so rebuild the app after updating.
-In **Expo Go** you get sessions and what you report yourself, without the
-rating prompt. Nothing is recorded on the web, on a Mac or while the SDK is
-off for a test.
+**What needs a new build.** `sessions`, `purchases`, `notifications`,
+`links`, `screens` and what you report yourself work in the build you have.
+Everything else needs the SDK's native code, so rebuild the app after
+updating: `signIn`, `leaving`, `reinstalls`, `widgets`, `launchTime`,
+`stability` and `copies` came with 0.12.0, the others with 0.11.0. In
+**Expo Go** you get sessions, screens and what you report yourself, without
+the rating prompt. Nothing is recorded on the web, on a Mac or while the SDK
+is off for a test.
 
 Good to know:
 
@@ -480,13 +516,92 @@ Good to know:
   Android does that by itself too, when a one time permission runs out or the
   app was not used for months. Nothing is recorded on Android 12.0 (API 31),
   where asking the system about it keeps activities in memory.
+- **Notifications.** The SDK asks `expo-notifications` for the last tap when
+  the app comes to the front. It adds no listener and clears nothing, so your
+  own handling stays as it is. If your app clears the last response as soon
+  as it hears of a tap, call `notificationOpened()` there. A tap that both saw
+  counts once. A button on a notification counts when it opens the app.
+- **Links.** A link counts when it opens the app or brings it back to the
+  front. It does not count while the app is in use, when it is the way back
+  from a sign-in, when a notification brought it, or as the address of Expo's
+  development tools. On iOS the way back from a page your app opened in the
+  past 10 minutes does not count either. On Android the domain is known from
+  Android 12 on, and only sent when your manifest declares it. In a build from
+  before 0.12.0 the domain is left out on Android, and a link that starts the
+  app twice in a row counts once, because React Native cannot tell a new start
+  from a reload.
+- **Links in your own widgets** can look like any other on iOS. With
+  `utm_source=widget` in them you can tell those apart.
+- **Sign-ins.** On iOS the SDK sees what goes through the system's own sheets,
+  which is what `expo-apple-authentication`, `expo-auth-session` and most
+  other sign-in libraries use. `finished` means that the provider sent the
+  person back, not that your app let them in. One that you report as well
+  counts once.
+- **Ways out (iOS).** A link counts when someone really left the app for it.
+  Its address is never sent. For pages of your own you can name entries in
+  `ownPages`, and the one that fits is sent: `'example.com/terms'` fits
+  `https://www.example.com/terms/eu?lang=en`. A page inside the app, in a web
+  view or with `expo-web-browser`, is no way out. Apple's store sheet inside
+  the app counts as the App Store. Ad networks use it too, so in an app with
+  ads those taps count as well.
+- **Reinstalls (iOS).** Deleting an app keeps its Keychain, and the SDK leaves
+  a mark there. Only someone who had 0.12.0 before is seen coming back.
+- **Launch time.** From the start of the process to `configure()`, so call
+  that at the top of your app. Only when somebody opened the app, not for a
+  push in the background.
+- **Stability.** The system tells about a crash or a hang with the next
+  launch, and iOS about running out of memory once a day.
+- **What travels with the sessions.** `widgets`, `screens` and `launchTime`
+  are part of the totals of the day, so they need `sessions` too.
 - **Method wrapping (iOS).** No notification tells an app that the rating
-  prompt did not appear, that a link was opened or that something was shared.
-  For these the SDK wraps three public methods and always calls the original
-  first. `enableMethodWrapping: false` leaves them alone. Everything else
-  keeps working.
+  prompt did not appear, that a link was opened, that something was shared or
+  how a sign-in ended. For these the SDK wraps a few public methods and always
+  calls the original. `enableMethodWrapping: false` leaves them alone.
+  Everything else keeps working.
 - **Limits.** At most 50 of one name per install and day. The names start
   with `rh_` and do not count toward your 32.
+
+### Screens
+
+With `'screens'` in `automaticEvents`, say which screen is showing. With Expo
+Router, in the root layout:
+
+```tsx
+import { useEffect } from 'react';
+import { Stack, useSegments } from 'expo-router';
+
+export default function RootLayout() {
+  const segments = useSegments(); // ['user', '[id]'], never the ID itself
+  const screen = segments.join('/') || 'index';
+  useEffect(() => {
+    RevenueHog.screen(screen);
+  }, [screen]);
+  return <Stack />;
+}
+```
+
+With React Navigation:
+
+```tsx
+import { NavigationContainer, useNavigationContainerRef } from '@react-navigation/native';
+
+export default function App() {
+  const navigationRef = useNavigationContainerRef();
+  const countScreen = () => {
+    const name = navigationRef.getCurrentRoute()?.name;
+    if (name) RevenueHog.screen(name);
+  };
+  return (
+    <NavigationContainer ref={navigationRef} onReady={countScreen} onStateChange={countScreen}>
+      <Root />
+    </NavigationContainer>
+  );
+}
+```
+
+A screen needs a fixed name, at most 60 characters long, and a day has room
+for 30 of them. Never send a path with its values filled in, a title someone
+typed, a name or an ID. The same name twice in a row is one view.
 
 ### Switches
 
@@ -498,6 +613,10 @@ RevenueHog.configure({ automaticEvents: ['sessions'] });        // only these gr
 RevenueHog.configure({
   // all but one
   automaticEvents: AutomaticEvent.standard.filter((group) => group !== 'screenshots'),
+});
+RevenueHog.configure({
+  // one more
+  automaticEvents: [...AutomaticEvent.standard, 'screens'],
 });
 RevenueHog.configure({ enableMethodWrapping: false });          // iOS: keeps what needs no wrapping
 RevenueHog.setAutomaticEventsEnabled(false);                    // at run time, remembered
@@ -530,6 +649,15 @@ Interaction**, and in Google Play's Data safety form **App interactions**:
 collected for analytics, linked to the user, and not used for tracking or
 ads. An app that uses `track` declares that already. The answers are yours to
 give, and they cover what your app really uses.
+
+Two of the groups that are off by default are something else. An app that asks
+for them adds this, also for analytics and linked to the user. On iOS it goes
+into your app's own privacy manifest too (`ios.privacyManifests` with Expo):
+
+| Group | App Store Connect | Google Play |
+|---|---|---|
+| `stability` | **Crash Data** | **Crash logs** |
+| `launchTime` | **Performance Data** | **Diagnostics** |
 
 ## Churn survey
 
@@ -653,7 +781,7 @@ next UTC day.
 | Change or A/B test paywall products without a release | Yes |
 | Churn survey when a subscriber is leaving | Yes |
 | Funnel events and in-app feedback | Yes |
-| Sessions, permission answers, cancelled purchases, the rating prompt | Yes |
+| Sessions, opens from notifications and links, sign-ins, permission answers, cancelled purchases, the rating prompt | Yes |
 | Apple Ads campaign for each install | Yes, with a few lines of native code |
 | Users who never pay counted as customers | Yes |
 
@@ -723,10 +851,12 @@ next UTC day.
   the RevenueHog dashboard first. With `react-native-iap` or `expo-iap` the
   SDK sends the Play purchase token for you. In a manual call, pass the token
   as `originalTransactionId`.
-- **Sessions arrive, but no permissions, screenshots or rating prompts**: the
-  app was built with an older version of the package, or runs in Expo Go.
-  Rebuild it. On Android the rating prompt also needs
-  `reviewPromptRequested()`.
+- **Sessions arrive, but no permissions, sign-ins, widgets or rating
+  prompts**: the app was built with an older version of the package, or runs
+  in Expo Go. Rebuild it. On Android the rating prompt also needs
+  `reviewPromptRequested()`, and a sign-in `signInFinished()`.
+- **No screens**: `screen()` counts nothing until `'screens'` is in
+  `automaticEvents`.
 - **Self-hosting**: point `baseUrl` at your deployment. The paths are in the
   [API contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/api-contract.md).
 

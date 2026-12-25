@@ -74,6 +74,10 @@ RevenueHog.identify("user_42")
 Anything reported before login (under a persisted anonymous ID) is
 re-attributed to `user_42`.
 
+If your app gives guests an ID of its own, wait with `identify` until they
+sign in. Only the SDK's own anonymous ID is merged, so a guest ID and the
+account after it count as two users.
+
 ### How auth works
 
 There is no API key. The server maps requests to your org by package name,

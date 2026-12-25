@@ -38,6 +38,10 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   shows a list, the SDK reported an open of the app.
 - Swift: a share could count twice when another SDK wraps the share sheet's
   handler too.
+- iOS, Swift and React Native: a screenshot counted twice when the system told of
+  it twice, as an iPhone with iOS 27.2.1 did.
+- React Native: events from a TestFlight build counted as events of the App Store
+  version for somebody who logged in on a day whose open was sent already.
 
 ## 0.11.0 (2026-12-24)
 

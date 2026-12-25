@@ -39,8 +39,8 @@ tell a server: who your users are, and what your paywall shows them.
 Revenue numbers never depend on the SDK. If it is offline or missing, your
 revenue data is unaffected and customers stay anonymous. The SDKs do not
 read the IDFA or the Android advertising ID, and they do no fingerprinting.
-The Swift package ships an Apple privacy manifest that declares what it
-collects. Every request names the SDK and its version in an
+The Swift and React Native packages ship an Apple privacy manifest that
+declares what they collect. Every request names the SDK and its version in an
 `X-RevenueHog-SDK` header (`swift/0.8.0`, `android/0.8.0`,
 `react-native/0.8.0`), so the dashboard can tell which release an app runs.
 

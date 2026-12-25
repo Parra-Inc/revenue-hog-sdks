@@ -85,6 +85,10 @@ await RevenueHog.identify('user_42');
 Purchases reported before login (under a persisted anonymous ID) are
 re-attributed to `user_42` automatically.
 
+If your app gives guests an ID of its own, wait with `identify` until they
+sign in. Only the SDK's own anonymous ID is merged, so a guest ID and the
+account after it count as two users.
+
 ### How auth works
 
 There is no API key. The server maps requests to your org by bundle ID or
@@ -311,8 +315,8 @@ test that way.
 
 The SDK keeps the anonymous ID, the install ID, the device token, the
 offline queue, unsent events, session totals with the screens in them, the
-switches of automatic events, how each permission stood last and its
-once-only markers in storage.
+switches of automatic events, how each permission stood last, where the app
+was installed from and its once-only markers in storage.
 `StorageAdapter` is `{ getItem, setItem, removeItem }` returning promises,
 the AsyncStorage shape, so an MMKV wrapper works. `memoryStorage()` is
 exported for tests.

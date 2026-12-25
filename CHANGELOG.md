@@ -19,11 +19,13 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   off and for an activity without AndroidX.
 - Swift and React Native: `ownPages` in the options, to tell the app's own pages
   apart, for example the terms.
+- React Native: the package ships an Apple privacy manifest, like the Swift one.
 
 ### Changed
 - React Native: opens from notifications are read from `expo-notifications`, now
   an optional peer dependency. The SDK only asks it for the last tap: it adds no
-  listener and clears nothing. Other libraries need one line,
+  listener and clears nothing. On Android its own code also sees the pushes that
+  Firebase shows by itself. Other libraries need one line,
   `notificationOpened({ remote: true })`.
 - React Native: the native module has new methods. Without a new native build,
   notifications, links, screens and what the app reports itself are recorded, and
@@ -42,6 +44,10 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   it twice, as an iPhone with iOS 27.2.1 did.
 - React Native: events from a TestFlight build counted as events of the App Store
   version for somebody who logged in on a day whose open was sent already.
+- React Native: storage that could not be read, such as a secure store while the
+  phone is locked, counted as empty. The SDK then made a new App Attest key and
+  could write over the offline queue, waiting events and the list of reported
+  purchases. An adapter's `getItem` has to reject what it cannot read.
 
 ## 0.11.0 (2026-12-24)
 

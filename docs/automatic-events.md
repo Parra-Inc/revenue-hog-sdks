@@ -113,7 +113,7 @@ is not a failure and is not sent either.
 | Manage subscription opened | links automatic, needs method wrapping; Apple's own sheet one line | iOS the same, Android one line | one line |
 | Shared | automatic, needs method wrapping | iOS only, the same | no |
 | Screenshot | automatic | iOS only | no |
-| Notification opened | automatic with a notification delegate, needs method wrapping | automatic with `expo-notifications`, else one line | pushes that Firebase shows itself, else one line |
+| Notification opened | automatic with a notification delegate, needs method wrapping | automatic with `expo-notifications`, on Android also for pushes that Firebase shows itself, else one line | pushes that Firebase shows itself, else one line |
 | Opened from a link | automatic, needs method wrapping and scenes | automatic | automatic |
 | Sign-in finished | Apple's own sheet, passkeys and web sign-ins, needs method wrapping, else one line | iOS the same, Android one line | one line |
 | Settings, store page, outside link | automatic, needs method wrapping | iOS only, the same | no |
@@ -312,7 +312,9 @@ totals:
 - React Native: on iOS from the app's own notifications, on Android from the
   native module, which sees activities start and stop. Without the module (Expo
   Go, a build from before 0.11.0) it is `AppState`, which on Android calls a
-  purchase sheet or a permission question "background".
+  purchase sheet or a permission question "background". When the JavaScript is
+  loaded again, in development or for an update over the air, another session
+  begins, which is not cold.
 
 ### More in the same record
 
@@ -420,6 +422,10 @@ to the front. Swiping one away is not an open.
   libraries need `notificationOpened()` in the app's own handler. Firebase's
   `getInitialNotification` is never called, because it answers only once. A
   library that has not answered after 2 seconds is asked again the next time.
+- **React Native on Android** also has the native module tell of a push that
+  Firebase shows by itself. The library and the module know it by the same ID, so
+  it counts once. Before version 55 the library gives such a push no ID, and then
+  only the module tells of it.
 - **Android.** A push that Firebase shows by itself opens the app with
   `google.message_id` in the intent. That key is not part of Android: it is from
   Firebase's open source code. One ID counts once per process, because an app may
@@ -614,8 +620,8 @@ Off until the app asks for them.
 ## Launch time
 
 Off until the app asks for it. Measured from the start of the process to the
-moment the app is first active, on React Native to the call of `configure()`,
-which is after the JavaScript was loaded.
+moment the app is first active, on React Native to the first call of
+`configure()` in the process, which is after the JavaScript was loaded.
 
 - Only when the process was started to show the app, not for a push, a background
   task or a widget. Android 15 and later tell what a process was started for.
@@ -718,7 +724,8 @@ adds this to its answers and to its own privacy manifest:
 | `stability` | Crash Data | Crash logs |
 | `launchTime` | Performance Data | Diagnostics |
 
-The SDK's own manifest leaves both out, because most apps never switch them on.
+The manifests of the Swift package and of the React Native pod leave both out,
+because most apps never switch them on.
 
 An app for children has to switch automatic events off:
 `enableAutomaticEvents: false`.

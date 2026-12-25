@@ -93,6 +93,7 @@ final class AutomaticCapture: @unchecked Sendable {
         observe()
         lock.unlock()
         if Thread.isMainThread, mayWrap("rh_opened_from_link") { MethodWraps.madeScene }
+        getReadyForNotifications()
         // Later in this turn of the run loop: a SwiftUI app configures the SDK
         // before its UIApplication exists.
         DispatchQueue.main.async {

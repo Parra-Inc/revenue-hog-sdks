@@ -39,6 +39,13 @@ import UserNotifications
 extension AutomaticCapture {
     // MARK: - Notifications
 
+    /// The first one to ask for the notification center waits up to two
+    /// milliseconds until it is there. The launch should not.
+    func getReadyForNotifications() {
+        guard mayWrap("rh_notification_opened") else { return }
+        DispatchQueue.global(qos: .userInitiated).async { _ = UNUserNotificationCenter.current() }
+    }
+
     /// Only the app's own delegate hears of a tap, and the app can set another
     /// one whenever it likes.
     func lookAtNotificationDelegate() {

@@ -109,14 +109,18 @@ object RevenueHog {
         }
 
         override fun onActivityStarted(activity: Activity) = quietly { moved(activities.shown(activity)) }
-        override fun onActivityPaused(activity: Activity) = quietly { moved(activities.shown(activity)) }
+        override fun onActivityPaused(activity: Activity) {
+            launch?.paused()
+            quietly { moved(activities.shown(activity)) }
+        }
+
         override fun onActivityStopped(activity: Activity) =
             quietly { moved(activities.stopped(activity, activity.isChangingConfigurations)) }
         override fun onActivityDestroyed(activity: Activity) =
             quietly { moved(activities.destroyed(activity.isChangingConfigurations)) }
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
-            launch?.sawCreation = true
+            launch?.created()
         }
 
         override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
@@ -166,24 +170,6 @@ object RevenueHog {
         fun close() {
             if (!isClosed) stop(forget = false)
             isClosed = true
-        }
-    }
-
-    /** The launch of this process, up to the moment its first activity is active. */
-    private class Launch(
-        /** Nothing of the app had been on screen when the SDK was set up, so it sees the first activity there is. */
-        private val fromTheStart: Boolean,
-        /** The app was the one in front at that time already, before it had an activity. */
-        private val inFront: Boolean,
-    ) {
-        /** Main thread only, like the rest. */
-        var sawCreation = false
-        private var isOver = false
-
-        fun resumed(tick: Long) {
-            if (isOver) return
-            isOver = true
-            if (fromTheStart) watchers?.capture?.launched(tick, startedInFront = inFront && sawCreation)
         }
     }
 
@@ -279,7 +265,11 @@ object RevenueHog {
             offReason = null
             val store = SharedPreferencesStore(app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE))
             val inFront = isInForeground()
-            if (launch == null) launch = Launch(fromTheStart = !hasWindows(), inFront = inFront && context !is Activity)
+            if (launch == null) {
+                launch = Launch(fromTheStart = !hasWindows(), inFront = inFront && context !is Activity) { tick, startedInFront ->
+                    watchers?.capture?.launched(tick, startedInFront)
+                }
+            }
             val watching = (app as? Application)?.let { watchers(it, options, store) }
             val created = HogClient(
                 options = options,

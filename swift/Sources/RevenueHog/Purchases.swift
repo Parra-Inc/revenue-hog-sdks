@@ -3,6 +3,31 @@ import Foundation
 import StoreKit
 #endif
 
+/// Recognises news that two sources tell: the SDK saw it by itself, and the app
+/// reports it too. Each piece of news answers for one echo.
+struct EchoMemory<Source: Equatable> {
+    /// How far apart the two can be. The payment queue is read when the sheet
+    /// comes up, seconds after the app's own call when the network is slow.
+    static var sameNews: TimeInterval { 30 }
+
+    private var news: [(name: String, about: String?, source: Source, at: Date)] = []
+
+    /// Whether the other source has already told this. `about` is the product
+    /// or the provider, and nil fits every one.
+    mutating func isEcho(_ name: String, about: String?, from source: Source, at: Date) -> Bool {
+        news.removeAll { abs(at.timeIntervalSince($0.at)) > Self.sameNews }
+        let twin = news.firstIndex {
+            $0.name == name && $0.source != source && ($0.about == about || $0.about == nil || about == nil)
+        }
+        if let twin {
+            news.remove(at: twin)
+            return true
+        }
+        news.append((name, about, source, at))
+        return false
+    }
+}
+
 /// What the client remembers about purchases while it runs.
 struct PurchaseMemory {
     /// Who told about a purchase: the payment queue of StoreKit 1, or a call
@@ -11,20 +36,9 @@ struct PurchaseMemory {
 
     /// A purchase that takes longer has been given up.
     static let startCounts: TimeInterval = 30 * 60
-    /// How far apart the two sources can be about the same purchase. The queue
-    /// is read when the sheet comes up, seconds after the app's own call when
-    /// the network is slow.
-    static let sameNews: TimeInterval = 30
-
-    private struct News {
-        var name: String
-        var product: String?
-        var source: Source
-        var at: Date
-    }
 
     private var started: (product: String, at: Date)?
-    private var news: [News] = []
+    private var echoes = EchoMemory<Source>()
 
     mutating func noteStart(of product: String?, at: Date) {
         started = product.map { ($0, at) }
@@ -37,20 +51,10 @@ struct PurchaseMemory {
         return started.product
     }
 
-    /// Whether the other source has already told this. An app that reports a
-    /// StoreKit 1 purchase itself would otherwise count it twice. Each piece
-    /// of news answers for one echo.
+    /// An app that reports a StoreKit 1 purchase itself would otherwise count
+    /// it twice.
     mutating func isEcho(_ name: String, product: String?, from source: Source, at: Date) -> Bool {
-        news.removeAll { abs(at.timeIntervalSince($0.at)) > Self.sameNews }
-        let twin = news.firstIndex {
-            $0.name == name && $0.source != source && ($0.product == product || $0.product == nil || product == nil)
-        }
-        if let twin {
-            news.remove(at: twin)
-            return true
-        }
-        news.append(News(name: name, product: product, source: source, at: at))
-        return false
+        echoes.isEcho(name, about: product, from: source, at: at)
     }
 }
 

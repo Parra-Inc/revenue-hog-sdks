@@ -27,19 +27,31 @@ export interface Spec extends TurboModule {
   // "unit-test", "preview", "switched-off", "test-lab", "monkey"), or "" for
   // an ordinary launch. See src/automatedRun.ts.
   automatedRun(): string;
-  // The next four watch the system for automatic events. See src/capture.ts.
-  // What they see is sent as the device events RevenueHogAutomaticEvent and
+  // The rest watches the system for automatic events. See src/capture.ts. What
+  // it sees is sent as the device events RevenueHogAutomaticEvent and
   // RevenueHogPermissionStatuses, and on Android RevenueHogAppState.
   //
   // Whether this app and device are ones they are recorded on.
   automaticEventsSupported(): Promise<boolean>;
-  // Watches for the events in names, or carries on with other settings.
-  // Android: with rh_session among them it also says when the app is left and
-  // comes back. statuses is the last RevenueHogPermissionStatuses event, or "".
+  // Watches for the events in names, or carries on with other settings, and
+  // forgets what it remembers for the others. Android: with rh_session among
+  // them it also says when the app is left and comes back. statuses is the last
+  // RevenueHogPermissionStatuses event, or "".
   startAutomaticEvents(names: string[], methodWrapping: boolean, statuses: string): void;
   stopAutomaticEvents(): void;
   // Android: the app is about to ask for the rating prompt.
   reviewPromptRequested(): void;
+  // Since 0.12.0. JavaScript called configure() at that time (epoch ms) and has
+  // said what to watch for. What began with the process is looked up now, once:
+  // the time of the launch, and on Android the push or the link behind it.
+  configured(at: number): void;
+  // iOS: the app's own pages, for rh_outside_link_opened. Before startAutomaticEvents.
+  setOwnPages(pages: string[]): void;
+  // The last two are synchronous and answer from memory. Whether an earlier
+  // JavaScript of this process came as far as configured, before a reload.
+  isReload(): boolean;
+  // iOS: whether the app opens every web address, like a browser.
+  isBrowser(): boolean;
 }
 
 export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

@@ -32,9 +32,7 @@ internal class ForegroundWatch(
     main.post {
       tell {
         app.registerActivityLifecycleCallbacks(this)
-        // Android hides the window of an activity when it stops, not when it is paused.
-        val shown = current()?.window?.peekDecorView()?.isShown == true
-        if (shown) activities.assumeShown() else Change.BACKGROUND
+        if (current()?.isOnScreen() == true) activities.assumeShown() else Change.BACKGROUND
       }
     }
   }
@@ -72,3 +70,6 @@ internal class ForegroundWatch(
     } catch (_: Throwable) {}
   }
 }
+
+/** Android hides the window of an activity when it stops, not when it is paused. */
+internal fun Activity.isOnScreen(): Boolean = window?.peekDecorView()?.isShown == true

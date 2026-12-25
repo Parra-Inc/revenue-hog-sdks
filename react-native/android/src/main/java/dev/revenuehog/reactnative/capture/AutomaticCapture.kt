@@ -2,6 +2,8 @@ package dev.revenuehog.reactnative.capture
 
 import android.app.Activity
 import android.app.Application
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
@@ -11,65 +13,121 @@ import android.os.SystemClock
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
-/** Keeps one text across launches. Called on the capture's own thread. */
-internal interface Statuses {
-    fun read(): String?
+/** Keeps a short text for each key across launches. Called on the capture's own thread. */
+internal interface Memory {
+    fun read(key: String): String?
 
     /** Null forgets it. */
-    fun write(value: String?)
+    fun write(key: String, value: String?)
 }
 
 /**
  * Watches the system for what the SDK records by itself: how people answer
- * permission questions, and what became of the rating prompt an app asked for.
- * It knows nothing about the client. What it sees goes to [report], on the
- * main thread or on a thread of its own.
+ * permission questions, what became of the rating prompt an app asked for, how
+ * many widgets are in use, that something was copied, and how the app ended
+ * the last time. It knows nothing about the client. What it sees goes to
+ * [report], on the main thread or on a thread of its own, under the names of
+ * its [Group].
  *
  * The files in this package use only Android and Kotlin's standard library,
- * because the React Native SDK ships a copy of them. Keep it that way.
+ * and one of them AndroidX ([NewIntents]), because the React Native SDK ships
+ * a copy of them. Keep it that way, and to what Android 14's SDK and Android 6
+ * have.
  *
- * All three functions may be called from any thread, and take effect in the
- * order they were called.
+ * All functions may be called from any thread, and take effect in the order
+ * they were called.
  */
 internal class AutomaticCapture(
     private val app: Application,
     private val groups: Set<Group>,
-    private val statuses: Statuses,
+    private val memory: Memory,
     private val report: (name: String, properties: Map<String, Any>, at: Long) -> Unit,
 ) {
-    enum class Group { REVIEW_PROMPT, PERMISSIONS }
+    /** [names] are what the server calls it, and [key] is where it remembers something for the next launch. */
+    enum class Group(val names: Set<String>, val key: String? = null) {
+        REVIEW_PROMPT(setOf(ReviewPrompt.SHOWN, ReviewPrompt.CLOSED, ReviewPrompt.NOT_SHOWN)),
+        PERMISSIONS(setOf("rh_permission_answered"), PermissionMemory.KEY),
+
+        /** Reported as `count`, which belongs into the totals of the day. */
+        WIDGETS(setOf("rh_widgets"), WidgetMemory.KEY),
+
+        /** Reported as `ms`, which belongs into the totals of the day. See [launched]. */
+        LAUNCH_TIME(setOf("rh_launch_time")),
+        STABILITY(setOf("rh_app_crashed", "rh_app_hung", "rh_app_out_of_memory"), ExitMemory.KEY),
+        COPIES(setOf("rh_content_copied")),
+        ;
+
+        companion object {
+            /** What to watch for these names. Those that nothing here can see have no part in it. */
+            fun of(names: Collection<String>): Set<Group> =
+                values().filterTo(HashSet()) { group -> group.names.any { it in names } }
+        }
+    }
 
     private val main = Handler(Looper.getMainLooper())
 
-    /** One thread, gone when there is nothing to do. */
-    private val worker = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()) { task ->
-        Thread(task, "revenuehog-capture").apply { isDaemon = true }
-    }.apply { allowCoreThreadTimeOut(true) }
+    /** What is watched: all of [groups] until the first [start], and nothing after [stop]. */
+    @Volatile
+    private var active = groups
 
     /** Everything known since [start]. Main thread only. */
     private var watch: Watch? = null
 
-    /** Starts watching. It can start late, with activities on screen already. */
-    fun start() = onMain {
-        if (watch == null && groups.isNotEmpty()) watch = Watch().also { app.registerActivityLifecycleCallbacks(it) }
-        // A comparison with statuses from long ago would report old answers as new.
-        if (Group.PERMISSIONS !in groups) forgetStatuses()
+    /**
+     * Starts watching, which can be late, with activities on screen already.
+     * Of [groups] it leaves out those that are not in [only], because the
+     * server wants them stopped.
+     */
+    fun start(only: Set<Group> = groups) = onMain {
+        active = groups intersect only
+        // A comparison with what was known long ago would report old news.
+        clearMemory(Group.values().filter { it !in active })
+        if (watch != null || active.isEmpty()) return@onMain
+        val started = Watch()
+        watch = started
+        app.registerActivityLifecycleCallbacks(started)
+        inBackground {
+            if (isInFront()) onMain { if (watch === started) started.assumeShown() }
+            if (Group.STABILITY in active) lookAtExits()
+        }
     }
 
-    /** Stops watching and forgets what it knew, so that a later [start] begins from nothing. */
-    fun stop() = onMain {
+    /**
+     * Stops watching. It also forgets what it knew, so that a later [start]
+     * begins from nothing, unless [forget] is false because another one takes
+     * over right away.
+     */
+    fun stop(forget: Boolean = true) = onMain {
+        active = emptySet()
         watch?.let {
             app.unregisterActivityLifecycleCallbacks(it)
-            it.prompt.stopWaiting()
+            it.stop()
         }
         watch = null
-        forgetStatuses()
+        if (forget) clearMemory(Group.values().asList())
+    }
+
+    /**
+     * The app is in use for the first time, at [end] by
+     * `SystemClock.elapsedRealtime()`. Reports how long that took, if this
+     * process was started to show the app. Android 15 and later say so.
+     * Before, only [startedInFront] can: that the app was the one in front
+     * when its process began, and nothing else had started it. The first call
+     * in a process counts, whoever makes it.
+     */
+    fun launched(end: Long, startedInFront: Boolean = false) {
+        if (Group.LAUNCH_TIME !in active || !launchIsOver.compareAndSet(false, true)) return
+        val at = System.currentTimeMillis()
+        inBackground {
+            ProcessStart.msUntil(end, app, startedInFront)?.let { report("rh_launch_time", mapOf("ms" to it), at) }
+        }
     }
 
     /** The app is about to ask Google's library for the rating prompt. */
     fun reviewPromptRequested() = onMain {
-        if (Group.REVIEW_PROMPT in groups) watch?.prompt?.requested()
+        if (Group.REVIEW_PROMPT in active) watch?.prompt?.requested()
     }
 
     private inner class Watch : Application.ActivityLifecycleCallbacks {
@@ -81,15 +139,31 @@ internal class AutomaticCapture(
 
         val prompt = ReviewPrompt(
             elapsed = { SystemClock.elapsedRealtime() },
-            later = { delay, task ->
-                val timer = Runnable { quietly(task) }
-                main.postDelayed(timer, delay)
-                val cancel = { main.removeCallbacks(timer) }
-                cancel
-            },
+            later = ::later,
             isFinishing = { (it as Activity).isFinishing },
             report = { name, properties -> report(name, properties, System.currentTimeMillis()) },
         )
+
+        private val widgetLooks =
+            if (Group.WIDGETS in active) WidgetLooks({ SystemClock.elapsedRealtime() }, ::later, ::lookAtWidgets) else null
+
+        /** The manager is made here, because older versions of it need a thread with a looper. */
+        private val copies = if (Group.COPIES !in active) null else {
+            (app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager)?.let { clipboard ->
+                Copies(clipboard, { SystemClock.elapsedRealtime() }, ::inBackground, ::isInFront) {
+                    report("rh_content_copied", emptyMap(), System.currentTimeMillis())
+                }
+            }
+        }
+
+        /** The app is on screen, and its activity was there before anybody watched. */
+        fun assumeShown() = moved(activities.assumeShown())
+
+        fun stop() {
+            prompt.stopWaiting()
+            widgetLooks?.stop()
+            copies?.stop()
+        }
 
         override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) =
             quietly { prompt.created(activity, activity.javaClass.name) }
@@ -121,9 +195,15 @@ internal class AutomaticCapture(
 
         private fun moved(change: StartedActivities.Change) {
             when (change) {
-                StartedActivities.Change.FOREGROUND -> prompt.foreground()
+                StartedActivities.Change.FOREGROUND -> {
+                    prompt.foreground()
+                    widgetLooks?.foreground()
+                    copies?.start()
+                }
                 StartedActivities.Change.BACKGROUND -> {
                     prompt.background()
+                    widgetLooks?.background()
+                    copies?.stop()
                     left = true
                 }
                 StartedActivities.Change.NONE -> {}
@@ -132,17 +212,33 @@ internal class AutomaticCapture(
 
         /** Compares the permissions with the last look, on the worker. */
         private fun look(activity: Activity) {
-            if (Group.PERMISSIONS !in groups || Build.VERSION.SDK_INT == LEAKS_ACTIVITIES) return
+            if (Group.PERMISSIONS !in active || Build.VERSION.SDK_INT == LEAKS_ACTIVITIES) return
             val inSettings = left
             looked = true
             left = false
             val at = System.currentTimeMillis()
             inBackground {
                 val now = kinds.associate { it.name to it.status(::isGranted, activity::shouldShowRequestPermissionRationale) }
-                for ((permission, answer, where) in memory.update(now, inSettings)) {
+                for ((permission, answer, where) in permissionMemory.update(now, inSettings)) {
                     report("rh_permission_answered", mapOf("permission" to permission, "answer" to answer, "where" to where), at)
                 }
             }
+        }
+    }
+
+    private fun lookAtWidgets() {
+        val at = System.currentTimeMillis()
+        inBackground {
+            val found = WidgetMemory.count(app) ?: return@inBackground
+            report("rh_widgets", mapOf("count" to widgetMemory.update(found)), at)
+        }
+    }
+
+    private fun lookAtExits() {
+        val exits = Exit.ofMainProcess(app) ?: return
+        val exitMemory = ExitMemory(memory, packageInfo.versionName, packageInfo.lastUpdateTime)
+        for ((name, version, at) in exitMemory.update(exits, System.currentTimeMillis())) {
+            report(name, if (version == null) emptyMap() else mapOf("version" to version), at)
         }
     }
 
@@ -163,15 +259,27 @@ internal class AutomaticCapture(
         PermissionKind.of(Build.VERSION.SDK_INT, declared)
     }
 
-    private val memory by lazy { PermissionMemory(statuses, "${Build.VERSION.SDK_INT}/${packageInfo.firstInstallTime}") }
+    private val permissionMemory by lazy {
+        PermissionMemory(memory, "${Build.VERSION.SDK_INT}/${packageInfo.firstInstallTime}")
+    }
+    private val widgetMemory by lazy { WidgetMemory(memory, "${packageInfo.firstInstallTime}") }
 
-    private fun forgetStatuses() = inBackground { statuses.write(null) }
+    private fun clearMemory(groups: List<Group>) = inBackground {
+        for (key in groups.mapNotNull { it.key }) if (memory.read(key) != null) memory.write(key, null)
+    }
 
     private fun onMain(work: () -> Unit) {
         main.post { quietly(work) }
     }
 
     private fun inBackground(work: () -> Unit) = worker.execute { quietly(work) }
+
+    /** Runs [task] on the main thread after a while. Returns what cancels it. */
+    private fun later(delayMs: Long, task: () -> Unit): () -> Unit {
+        val timer = Runnable { quietly(task) }
+        main.postDelayed(timer, delayMs)
+        return { main.removeCallbacks(timer) }
+    }
 
     /** Nothing in here may ever reach the app. */
     private inline fun quietly(work: () -> Unit) {
@@ -182,6 +290,18 @@ internal class AutomaticCapture(
     }
 
     private companion object {
+        /**
+         * One thread, gone when there is nothing to do. All captures of a
+         * process share it, so that one is done before the next reads what it
+         * left in the memory.
+         */
+        val worker = ThreadPoolExecutor(1, 1, 5, TimeUnit.SECONDS, LinkedBlockingQueue<Runnable>()) { task ->
+            Thread(task, "revenuehog-capture").apply { isDaemon = true }
+        }.apply { allowCoreThreadTimeOut(true) }
+
+        /** A process is launched once. */
+        val launchIsOver = AtomicBoolean()
+
         /**
          * Android 12 (not 12L) keeps every activity in memory that asks
          * whether to explain a permission. The way around it is a method that

@@ -2,16 +2,30 @@ package dev.revenuehog.reactnative
 
 import android.app.Activity
 import android.app.Application
+import android.content.Context
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import dev.revenuehog.reactnative.capture.AutomaticCapture
 import dev.revenuehog.reactnative.capture.AutomaticCapture.Group
-import dev.revenuehog.reactnative.capture.Statuses
+import dev.revenuehog.reactnative.capture.LinkRules
+import dev.revenuehog.reactnative.capture.Memory
+import dev.revenuehog.reactnative.capture.Openings
+import dev.revenuehog.reactnative.capture.OwnApp
+import dev.revenuehog.reactnative.capture.Presence
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.concurrent.thread
 
 /**
- * Connects [AutomaticCapture], a copy of the Kotlin SDK's (see capture/), with
- * JavaScript. What it sees goes out as device events, and so do the permission
- * statuses, which JavaScript stores next to everything else. While sessions are
- * counted, [ForegroundWatch] says there when the app is left and comes back. The
- * other end is src/capture.ts.
+ * Connects the code in capture/, a copy of the Kotlin SDK's, with JavaScript:
+ * [AutomaticCapture] watches the system, and [Openings] what opens the app.
+ * What they see goes out as device events. While sessions are counted,
+ * [ForegroundWatch] says there when the app is left and comes back. The other
+ * end is src/capture.ts.
+ *
+ * One object belongs to one JavaScript. What outlives a reload is in the
+ * companion.
  */
 internal class AutomaticEvents(
     private val app: Application,
@@ -20,37 +34,74 @@ internal class AutomaticEvents(
     /** Sends a device event with a text or a map. Called from any thread. */
     private val emit: (event: String, payload: Any) -> Unit,
 ) {
+  private val main = Handler(Looper.getMainLooper())
   private var capture: AutomaticCapture? = null
-  private var groups = emptySet<Group>()
+  private var groups: Set<Group>? = null
   private var foreground: ForegroundWatch? = null
+  @Volatile private var openings: Openings? = null
 
-  /** Watches for the events in [names]. [known] is what JavaScript was sent last, or `""`. */
+  /** Which of [LINK] and [NOTIFICATION] JavaScript asked for. */
+  @Volatile private var opens = emptySet<String>()
+
+  /** What opened the app is this JavaScript's to know, because it is the first and asked in time. */
+  private var looksBack = false
+
+  private val ownApp by lazy { OwnApp.of(app) }
+
+  /** Stands for this object in the companion, which must not keep the activity and the JavaScript behind it. */
+  private val token = Any()
+
+  /** An earlier JavaScript of this process was [configured]. */
+  val isReload: Boolean
+    get() = first.get().let { it != null && it !== token }
+
+  /**
+   * Watches for the events in [names] and forgets what it knew about the
+   * others. [known] is what JavaScript was sent last, or `""`.
+   */
   @Synchronized
   fun start(names: Collection<String>, known: String) {
+    if (last?.name !in names) last = null
     watchForeground("rh_session" in names)
-    watch(groupsOf(names), known)
+    watchOpens(names.intersect(setOf(LINK, NOTIFICATION)))
+    val wanted = Group.of(names)
+    // The one that runs has newer statuses and may be waiting for a prompt.
+    if (wanted == groups) return
+    capture?.stop(forget = false)
+    capture = AutomaticCapture(app, wanted, Remembered(known.ifEmpty { null }), ::saw).also { it.start() }
+    groups = wanted
   }
 
+  /** Forgets nothing: another `configure()` or another JavaScript carries on from here. */
   @Synchronized
   fun stop() {
     watchForeground(false)
-    watch(emptySet(), "")
+    watchOpens(emptySet())
+    capture?.stop(forget = false)
+    capture = null
+    groups = null
   }
 
-  private fun watchForeground(wanted: Boolean) {
-    if (wanted == (foreground != null)) return
-    foreground?.stop()
-    foreground = if (wanted) ForegroundWatch(app, current, ::moved).also { it.start() } else null
+  /**
+   * JavaScript called `configure()` at [at], and has said what to watch for.
+   * The first one of a process learns what began with the process: the launch,
+   * and what opened the app. Any later one is told of the last open once more,
+   * because the one before may have ended with that still on its way.
+   */
+  @Synchronized
+  fun configured(at: Long) {
+    if (first.compareAndSet(null, token)) {
+      looksBack = openings != null
+      openings?.startLate(current)
+      capture?.launched(SystemClock.elapsedRealtime() - (System.currentTimeMillis() - at))
+    } else {
+      last?.let { tell(it, mayBeOld = true) }
+    }
   }
 
-  private fun watch(wanted: Set<Group>, known: String) {
-    // The one that runs has newer statuses and may be waiting for a prompt.
-    if (wanted == groups) return
-    capture?.stop()
-    capture =
-        if (wanted.isEmpty()) null
-        else AutomaticCapture(app, wanted, StatusesInJavaScript(known.ifEmpty { null }), ::saw).also { it.start() }
-    groups = wanted
+  /** [activity], if React Native knows it yet, got another [intent]. Main thread only. */
+  fun newIntent(activity: Activity?, intent: Intent) {
+    openings?.newIntent(activity, intent)
   }
 
   /** The app is about to ask for the rating prompt. */
@@ -59,35 +110,97 @@ internal class AutomaticEvents(
     capture?.reviewPromptRequested()
   }
 
-  private fun saw(name: String, properties: Map<String, Any>, at: Long) =
-      emit(EVENT, mapOf("name" to name, "properties" to properties, "at" to at.toDouble()))
+  private fun watchForeground(wanted: Boolean) {
+    if (wanted == (foreground != null)) return
+    foreground?.stop()
+    foreground = if (wanted) ForegroundWatch(app, current, ::moved).also { it.start() } else null
+  }
+
+  private fun watchOpens(wanted: Set<String>) {
+    opens = wanted
+    if (wanted.isNotEmpty() == (openings != null)) return
+    openings?.stop()
+    openings = null
+    if (wanted.isEmpty()) return
+    val presence = Presence.of(app)
+    openings = Openings(app, presence, ::pushOpened, ::linkOpened).also { if (looksBack) it.startLate(current) else it.start() }
+    // Nobody may have watched the activity that is there.
+    main.post { quietly { current()?.let { presence.assume(it.isOnScreen()) } } }
+  }
+
+  private fun pushOpened(id: String, cold: Boolean, mayBeOld: Boolean) {
+    if (NOTIFICATION !in opens) return
+    val properties = mapOf("cold" to cold, "button" to false, "remote" to true)
+    opened(Open(NOTIFICATION, properties, System.currentTimeMillis(), id), mayBeOld)
+  }
+
+  private fun linkOpened(address: String, activity: Activity, cold: Boolean, mayBeOld: Boolean) {
+    if (LINK !in opens) return
+    val at = System.currentTimeMillis()
+    // Android keeps the task when it ends the process, and makes a new one when an app is opened that was closed.
+    val id = "${activity.taskId} $address"
+    val owner = activity.javaClass.name
+    // Whose domain it is and whose activity can be questions to the system.
+    thread(isDaemon = true, name = "revenuehog-link") {
+      quietly { LinkRules.event(address, cold, owner, ownApp)?.let { opened(Open(LINK, it, at, id), mayBeOld) } }
+    }
+  }
+
+  private fun opened(open: Open, mayBeOld: Boolean) {
+    last = open
+    tell(open, mayBeOld)
+  }
+
+  private fun tell(open: Open, mayBeOld: Boolean) {
+    if (open.name in opens) saw(open.name, open.properties, open.at, mapOf("id" to open.id, "mayBeOld" to mayBeOld))
+  }
+
+  private fun saw(name: String, properties: Map<String, Any>, at: Long, more: Map<String, Any> = emptyMap()) =
+      emit(EVENT, mapOf("name" to name, "properties" to properties, "at" to at.toDouble()) + more)
 
   private fun moved(state: String, at: Long) = emit(APP_STATE, mapOf("state" to state, "at" to at.toDouble()))
 
-  private inner class StatusesInJavaScript(@Volatile private var latest: String?) : Statuses {
-    override fun read(): String? = latest
+  private inline fun quietly(work: () -> Unit) {
+    try {
+      work()
+    } catch (_: Throwable) {}
+  }
 
-    override fun write(value: String?) {
-      latest = value
-      // JavaScript knows by itself when to forget them.
+  /**
+   * JavaScript keeps the permission statuses, as it did before 0.12.0, and
+   * knows by itself when to forget them. The rest is only needed here.
+   */
+  private inner class Remembered(@Volatile private var statuses: String?) : Memory {
+    private val rest by lazy { app.getSharedPreferences(FILE, Context.MODE_PRIVATE) }
+
+    override fun read(key: String): String? = if (key == STATUSES_KEY) statuses else rest.getString(key, null)
+
+    override fun write(key: String, value: String?) {
+      if (key != STATUSES_KEY) {
+        rest.edit().putString(key, value).apply()
+        return
+      }
+      statuses = value
       if (value != null) emit(STATUSES, value)
     }
   }
+
+  /** What opened the app. The [id] tells it from others. */
+  private class Open(val name: String, val properties: Map<String, Any>, val at: Long, val id: String)
 
   companion object {
     const val EVENT = "RevenueHogAutomaticEvent"
     const val STATUSES = "RevenueHogPermissionStatuses"
     const val APP_STATE = "RevenueHogAppState"
+    private const val LINK = "rh_opened_from_link"
+    private const val NOTIFICATION = "rh_notification_opened"
+    private const val STATUSES_KEY = "rh_permission_statuses"
+    private const val FILE = "dev.revenuehog.capture"
 
-    /** What there is to watch for [names]. JavaScript drops what it did not ask for. */
-    fun groupsOf(names: Collection<String>): Set<Group> =
-        names.mapNotNullTo(HashSet()) { name ->
-          when {
-            name.startsWith("rh_review_prompt_") -> Group.REVIEW_PROMPT
-            name == "rh_permission_answered" -> Group.PERMISSIONS
-            // Only iOS tells about the others.
-            else -> null
-          }
-        }
+    /** The [token] of the first JavaScript that was [configured]. */
+    private val first = AtomicReference<Any?>()
+
+    /** Nothing of it is stored. */
+    @Volatile private var last: Open? = null
   }
 }

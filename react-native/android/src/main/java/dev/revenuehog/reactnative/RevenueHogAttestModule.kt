@@ -2,8 +2,10 @@ package dev.revenuehog.reactnative
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.BaseActivityEventListener
 import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactMethod
@@ -94,6 +96,13 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
     }
   }
 
+  /** React Native's activity keeps new intents from AndroidX's listeners, and tells its own. */
+  private val newIntents = object : BaseActivityEventListener() {
+    override fun onNewIntent(intent: Intent) = quietly {
+      automaticEvents?.newIntent(reactApplicationContext.currentActivity, intent)
+    }
+  }
+
   @ReactMethod
   override fun automaticEventsSupported(promise: Promise) {
     promise.resolve(true)
@@ -105,17 +114,37 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
       names: ReadableArray,
       methodWrapping: Boolean,
       statuses: String,
-  ) = quietly { automaticEvents?.start(names.toArrayList().filterIsInstance<String>(), statuses) }
+  ) = quietly {
+    reactApplicationContext.addActivityEventListener(newIntents)
+    automaticEvents?.start(names.toArrayList().filterIsInstance<String>(), statuses)
+  }
 
   @ReactMethod
-  override fun stopAutomaticEvents() = quietly { automaticEvents?.stop() }
+  override fun stopAutomaticEvents() = quietly {
+    reactApplicationContext.removeActivityEventListener(newIntents)
+    automaticEvents?.stop()
+  }
 
   @ReactMethod
   override fun reviewPromptRequested() = quietly { automaticEvents?.reviewPromptRequested() }
 
+  @ReactMethod
+  override fun configured(at: Double) = quietly { automaticEvents?.configured(at.toLong()) }
+
+  /** Only iOS sees which links an app opens. */
+  @ReactMethod
+  override fun setOwnPages(pages: ReadableArray) {}
+
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  override fun isReload(): Boolean = automaticEvents?.isReload == true
+
+  /** Only iOS is asked. Here the links are read by [AutomaticEvents], which finds out by itself. */
+  @ReactMethod(isBlockingSynchronousMethod = true)
+  override fun isBrowser(): Boolean = false
+
   /** JavaScript is reloaded, or React Native goes away. */
   override fun invalidate() {
-    quietly { automaticEvents?.stop() }
+    stopAutomaticEvents()
     super.invalidate()
   }
 

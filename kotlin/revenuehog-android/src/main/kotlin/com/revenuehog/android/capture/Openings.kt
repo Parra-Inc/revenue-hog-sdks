@@ -43,6 +43,9 @@ internal class Openings(
     /** The activity that is being created with a saved state. */
     private var restored: WeakReference<Activity>? = null
 
+    /** The activity that was created last. */
+    private var latest: WeakReference<Activity>? = null
+
     /**
      * Starts in an app whose activity is there already, because its JavaScript
      * sets the SDK up. [current] is asked for it on the main thread. What
@@ -61,23 +64,25 @@ internal class Openings(
     fun startLate(current: () -> Activity?) {
         start()
         val open = if (firstIsRead.get()) null else ProcessStart.lastOpen(app)
+        val isForLibrary = open?.link?.let { OwnApp.of(app).isForLibrary(it) } == true
         main.post {
             quietly {
                 val activity = current()
                 if (activity == null || !isWatching) return@quietly
                 ifAndroidX { newIntents.listen(activity) }
-                if (firstIsRead.compareAndSet(false, true)) lookBack(activity, open)
+                if (firstIsRead.compareAndSet(false, true)) lookBack(activity, open, isForLibrary)
                 presence.assume(onScreen = activity.window?.peekDecorView()?.isShown == true)
             }
         }
     }
 
-    private fun lookBack(activity: Activity, open: ProcessStart?) {
+    /** [isForLibrary] when the link that opened the app went to an activity of a library, which then opened this one. */
+    private fun lookBack(activity: Activity, open: ProcessStart?, isForLibrary: Boolean) {
         val own = activity.intent
         val ownLink = own?.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
         if (open == null || open.link == ownLink) {
             arrived(activity, own, isFirst = true, mayBeOld = open?.isFollowed != true)
-        } else if (open.link != null && open.isFollowed) {
+        } else if (open.link != null && open.isFollowed && !isForLibrary) {
             linkOpened(open.link, activity, true, false)
         } // else something else opened the app, its own widget for example, and the link of its activity is from before
     }
@@ -90,10 +95,13 @@ internal class Openings(
     /**
      * [activity] got another [intent]. AndroidX says so by itself, but not of
      * an activity that keeps it from its superclass, as React Native's does.
-     * There the caller has to pass it on. Main thread only.
+     * There the caller has to pass it on, and may not know the activity: React
+     * Native does not before it is resumed, and one that the system makes
+     * again gets the intent first. Main thread only.
      */
-    fun newIntent(activity: Activity, intent: Intent) {
-        if (isWatching) arrived(activity, intent)
+    fun newIntent(activity: Activity?, intent: Intent) {
+        val receiver = activity ?: latest?.get() ?: return
+        if (isWatching) arrived(receiver, intent)
     }
 
     /** What the system has saved. An app may pass on less, null for example, to have no fragment restored. Android 10 and later. */
@@ -103,10 +111,12 @@ internal class Openings(
 
     override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {
         firstIsRead.set(true)
+        latest = WeakReference(activity)
         ifAndroidX { newIntents.listen(activity) }
         val intent = activity.intent
         if (savedInstanceState == null && restored?.get() !== activity) {
-            arrived(activity, intent)
+            // Before Android 10 nobody can tell whether there was a saved state that the app keeps to itself.
+            arrived(activity, intent, mayBeOld = Build.VERSION.SDK_INT < 29)
         } else {
             // An activity from before, and its intent was seen when it came. The app may still hand it to its own onNewIntent.
             last = intent?.let { WeakReference(it) }

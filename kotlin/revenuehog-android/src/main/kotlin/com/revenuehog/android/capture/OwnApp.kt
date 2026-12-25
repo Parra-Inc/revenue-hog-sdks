@@ -18,6 +18,8 @@ internal class OwnApp(
     private val launcherClass: () -> String? = { null },
     /** The domains whose links the app opens, as its manifest spells them. */
     private val linkDomains: () -> Collection<String> = { emptyList() },
+    /** The classes of the activities in the app that take a link. */
+    private val takers: (address: String) -> Collection<String> = { emptyList() },
     opensEveryPage: () -> Boolean = { false },
 ) {
     private val launcher by lazy(launcherClass)
@@ -42,6 +44,9 @@ internal class OwnApp(
     fun wrote(className: String): Boolean =
         className == launcher || owners.any { className.startsWith("$it.") }
 
+    /** Whether [address] is for an activity that a library brought along, where nobody saw which one got it. */
+    fun isForLibrary(address: String): Boolean = takers(address).let { it.isNotEmpty() && it.none(::wrote) }
+
     /**
      * The domain in the manifest that [host] belongs to, in lowercase, or null
      * when there is none. For `*.acme.com` it is `acme.com`, because what
@@ -61,7 +66,7 @@ internal class OwnApp(
     companion object {
         /** [app] as its manifest describes it. */
         fun of(app: Context): OwnApp =
-            OwnApp(app.packageName.orEmpty(), { launcherClass(app) }, { linkDomains(app) }, { opensEveryPage(app) })
+            OwnApp(app.packageName.orEmpty(), { launcherClass(app) }, { linkDomains(app) }, { takers(app, it) }, { opensEveryPage(app) })
 
         /** The class of the activity behind the app's icon, also where the icon is an alias for it. */
         private fun launcherClass(app: Context): String? = runCatching {
@@ -75,6 +80,12 @@ internal class OwnApp(
             if (Build.VERSION.SDK_INT < 31) return emptyList()
             app.getSystemService(DomainVerificationManager::class.java)
                 ?.getDomainVerificationUserState(app.packageName)?.hostToStateMap?.keys
+        }.getOrNull().orEmpty()
+
+        /** For an alias, the activity behind it. */
+        private fun takers(app: Context, address: String): Collection<String> = runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(address)).setPackage(app.packageName)
+            app.packageManager.queryIntentActivities(intent, 0).map { it.activityInfo.targetActivity ?: it.activityInfo.name }
         }.getOrNull().orEmpty()
 
         /** Asks with an address that is nobody's: `.invalid` is reserved for that. */

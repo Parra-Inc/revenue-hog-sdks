@@ -38,4 +38,12 @@ public abstract class NativeRevenueHogAttestSpec extends ReactContextBaseJavaMod
   public abstract void stopAutomaticEvents();
 
   public abstract void reviewPromptRequested();
+
+  public abstract void configured(double at);
+
+  public abstract void setOwnPages(ReadableArray pages);
+
+  public abstract boolean isReload();
+
+  public abstract boolean isBrowser();
 }

@@ -61,6 +61,18 @@ class OwnAppTest {
     }
 
     @Test
+    fun `a link is for a library when only its activities take it`() {
+        val takers = mapOf(
+            "acme-pay://done" to listOf("com.stripe.android.PayReturnActivity"),
+            "acme://a" to listOf("com.acme.notes.MainActivity"),
+            "acme://both" to listOf("com.stripe.android.PayReturnActivity", "com.acme.notes.MainActivity"),
+        )
+        val app = OwnApp("com.acme.notes", { "com.acme.notes.MainActivity" }, takers = { takers[it].orEmpty() })
+        assertTrue(app.isForLibrary("acme-pay://done"))
+        for (address in listOf("acme://a", "acme://both", "nobody://knows")) assertFalse(address, app.isForLibrary(address))
+    }
+
+    @Test
     fun `who a name belongs to`() {
         assertEquals("com.acme", OwnApp.owner("com.acme.notes"))
         assertEquals("com.acme", OwnApp.owner("com.acme"))

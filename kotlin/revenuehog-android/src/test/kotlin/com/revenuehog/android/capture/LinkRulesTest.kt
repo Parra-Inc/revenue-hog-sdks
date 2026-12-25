@@ -124,6 +124,17 @@ class LinkRulesTest {
     }
 
     @Test
+    fun `a browser's web links say nothing about the page`() {
+        val browser = OwnApp("com.acme.browser", linkDomains = { listOf("acme.com") }, opensEveryPage = { true })
+        val page = "https://acme.com/?utm_source=newsletter&utm_campaign=spring"
+        assertEquals(mapOf("cold" to true, "kind" to "web"), LinkRules.event(page, cold = true, activity = null, browser))
+        assertEquals(
+            mapOf("cold" to true, "kind" to "app", "source" to "newsletter"),
+            LinkRules.event("acme://open?utm_source=newsletter", cold = true, activity = null, browser),
+        )
+    }
+
+    @Test
     fun `there is none for the way back from a library's page`() {
         assertNull(LinkRules.event("acme://paid", cold = false, "com.stripe.android.StripeBrowserLauncherActivity", acme))
         assertNull(LinkRules.event("content://media/1", cold = true, activity = null, acme))

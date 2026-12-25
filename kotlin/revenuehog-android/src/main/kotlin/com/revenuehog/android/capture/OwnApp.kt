@@ -1,13 +1,16 @@
 package com.revenuehog.android.capture
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.verify.domain.DomainVerificationManager
+import android.net.Uri
 import android.os.Build
 
 /**
- * Tells what belongs to the app itself from what its libraries bring along:
- * the classes its developers wrote, and the domains in its manifest. Both
- * answers can ask the system, so not on the main thread.
+ * Tells what belongs to the app itself from what its libraries bring along
+ * and from the rest of the web: the classes its developers wrote, and the
+ * domains in its manifest. The answers can ask the system, so not on the main
+ * thread.
  */
 internal class OwnApp(
     private val packageName: String = "",
@@ -15,8 +18,12 @@ internal class OwnApp(
     private val launcherClass: () -> String? = { null },
     /** The domains whose links the app opens, as its manifest spells them. */
     private val linkDomains: () -> Collection<String> = { emptyList() },
+    opensEveryPage: () -> Boolean = { false },
 ) {
     private val launcher by lazy(launcherClass)
+
+    /** Whether any web address opens the app, as in a browser. Then an address tells where somebody goes. */
+    val isBrowser: Boolean by lazy(opensEveryPage)
 
     /**
      * The owners of the app's ID and of its launcher. They differ in an app
@@ -53,7 +60,8 @@ internal class OwnApp(
 
     companion object {
         /** [app] as its manifest describes it. */
-        fun of(app: Context): OwnApp = OwnApp(app.packageName.orEmpty(), { launcherClass(app) }, { linkDomains(app) })
+        fun of(app: Context): OwnApp =
+            OwnApp(app.packageName.orEmpty(), { launcherClass(app) }, { linkDomains(app) }, { opensEveryPage(app) })
 
         /** The class of the activity behind the app's icon, also where the icon is an alias for it. */
         private fun launcherClass(app: Context): String? = runCatching {
@@ -68,6 +76,12 @@ internal class OwnApp(
             app.getSystemService(DomainVerificationManager::class.java)
                 ?.getDomainVerificationUserState(app.packageName)?.hostToStateMap?.keys
         }.getOrNull().orEmpty()
+
+        /** Asks with an address that is nobody's: `.invalid` is reserved for that. */
+        private fun opensEveryPage(app: Context): Boolean = runCatching {
+            Intent(Intent.ACTION_VIEW, Uri.parse("https://page.invalid/")).addCategory(Intent.CATEGORY_BROWSABLE)
+                .setPackage(app.packageName).resolveActivity(app.packageManager) != null
+        }.getOrDefault(false)
 
         /** Activities of these are launchers of many apps as they are, next to others that are no screens of the app. */
         private val READY_MADE = setOf("com.unity3d", "com.google")

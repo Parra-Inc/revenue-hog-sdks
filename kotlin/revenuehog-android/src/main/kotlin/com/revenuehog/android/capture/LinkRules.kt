@@ -23,6 +23,7 @@ internal object LinkRules {
     fun event(address: String, cold: Boolean, activity: String?, app: OwnApp): Map<String, Any>? {
         if (activity != null && !app.wrote(activity)) return null
         val link = read(address) ?: return null
+        if (link.kind == WEB && app.isBrowser) return mapOf("cold" to cold, "kind" to WEB)
         return listOfNotNull(
             "cold" to cold,
             "kind" to link.kind,
@@ -48,7 +49,7 @@ internal object LinkRules {
         if (isSignIn(scheme, names) || isDevelopment(scheme, host)) return null
         val isWeb = scheme == "https" || scheme == "http"
         return OpenedLink(
-            kind = if (isWeb) "web" else "app",
+            kind = if (isWeb) WEB else "app",
             host = if (isWeb) host else null,
             source = tag(query, "utm_source"),
             campaign = tag(query, "utm_campaign"),
@@ -89,6 +90,7 @@ internal object LinkRules {
         return value.takeIf { TAG.matches(it) }
     }
 
+    private const val WEB = "web"
     private val FILES = setOf("content", "file")
     private val FACEBOOK = Regex("fb\\d.*")
     private val EXPO = Regex("exps?(\\+.*)?")

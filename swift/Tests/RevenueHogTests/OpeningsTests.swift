@@ -86,14 +86,13 @@ final class OpenedLinkTests: XCTestCase {
         XCTAssertNil(link?.campaign)
     }
 
-    /// The system hands the web links of a widget over as plain addresses, and
-    /// the tap beside any link as an activity.
-    func testATapOnAWidget() {
-        XCTAssertEqual(OpenedLink(.widget, ownSchemes: [])?.kind, .widget)
-        let link = address("https://example.com/today?utm_source=widget")
-        XCTAssertEqual(link?.kind, .widget)
-        XCTAssertNil(link?.host)
-        XCTAssertEqual(link?.source, "widget")
+    /// The system hands the web addresses in a widget over as such, which it
+    /// does with no other ones. A link with the app's own scheme in a widget
+    /// looks like any other.
+    func testAWebAddressInAWidgetIsNoLinkFromOutside() {
+        XCTAssertNil(address("https://example.com/today?utm_source=widget"))
+        XCTAssertNil(address("http://example.com/"))
+        XCTAssertEqual(address("myapp://today?utm_source=widget")?.source, "widget")
     }
 
     /// It opens every address there is, so they tell where people go.
@@ -124,8 +123,7 @@ final class OpenedLinkTests: XCTestCase {
             "myapp://callback?oauth_token=abc&oauth_verifier=def", "myapp://callback?oauth_verifier=def",
             "https://example.com/saml?SAMLResponse=abc",
         ] {
-            XCTAssertNil(address(text), text)
-            XCTAssertNil(page(text), text)
+            XCTAssertNil(text.hasPrefix("https") ? page(text) : address(text), text)
         }
     }
 
@@ -134,7 +132,7 @@ final class OpenedLinkTests: XCTestCase {
             "fbmessages://x", "myapp://redeem?code=GIFT", "myapp://filter?state=TX", "myapp://help?error=7",
             "myapp://callback?next=access_token", "https://example.com/state/code",
         ] {
-            XCTAssertNotNil(address(text), text)
+            XCTAssertNotNil(text.hasPrefix("https") ? page(text) : address(text), text)
         }
     }
 
@@ -180,8 +178,6 @@ final class OpenedLinkTests: XCTestCase {
 
 final class LinkWatchTests: XCTestCase {
     private var watch = LinkWatch()
-    private let web = OpenedLink(.page(URL(string: "https://example.com/")!), ownSchemes: [])!
-    private let widget = OpenedLink(.widget, ownSchemes: [])!
 
     override func setUp() {
         super.setUp()
@@ -198,41 +194,38 @@ final class LinkWatchTests: XCTestCase {
     }
 
     func testALinkThatBringsTheAppToTheFrontCounts() {
-        XCTAssertTrue(watch.counts(web, at: at(0), front: AppFront()))
-        XCTAssertTrue(watch.counts(web, at: at(0), front: inBackground))
+        XCTAssertTrue(watch.counts(at: at(0), front: AppFront()))
+        XCTAssertTrue(watch.counts(at: at(0), front: inBackground))
         var front = inBackground
         _ = front.becameActive(at: at(-2))
-        XCTAssertTrue(watch.counts(web, at: at(0), front: front))
+        XCTAssertTrue(watch.counts(at: at(0), front: front))
     }
 
     /// One the app opens to itself, for example.
     func testALinkWhileTheAppIsInUseDoesNot() {
         var front = inBackground
         _ = front.becameActive(at: at(-2.5))
-        XCTAssertFalse(watch.counts(web, at: at(0), front: front))
-        XCTAssertFalse(watch.counts(widget, at: at(0), front: front))
+        XCTAssertFalse(watch.counts(at: at(0), front: front))
     }
 
     /// A checkout in the browser that ends with a link to the app.
     func testTheWayBackFromAPageDoesNotCount() {
         watch.leftByLink(at: at(0))
-        XCTAssertFalse(watch.counts(web, at: at(599), front: inBackground))
-        XCTAssertTrue(watch.counts(web, at: at(600), front: inBackground))
-        // Nobody comes back from a page by way of a widget.
-        XCTAssertTrue(watch.counts(widget, at: at(30), front: inBackground))
+        XCTAssertFalse(watch.counts(at: at(599), front: inBackground))
+        XCTAssertTrue(watch.counts(at: at(600), front: inBackground))
     }
 
     /// The app follows the link in it, and that is one open and not two.
     func testTheLinkOfANotificationDoesNotCount() {
         watch.notificationOpened(at: at(0))
-        XCTAssertFalse(watch.counts(web, at: at(5), front: inBackground))
-        XCTAssertTrue(watch.counts(web, at: at(5.1), front: inBackground))
+        XCTAssertFalse(watch.counts(at: at(5), front: inBackground))
+        XCTAssertTrue(watch.counts(at: at(5.1), front: inBackground))
     }
 
     func testAClockThatWasSetBackHidesNoLinks() {
         watch.leftByLink(at: at(7_200))
         watch.notificationOpened(at: at(7_200))
-        XCTAssertTrue(watch.counts(web, at: at(0), front: inBackground))
+        XCTAssertTrue(watch.counts(at: at(0), front: inBackground))
     }
 }
 

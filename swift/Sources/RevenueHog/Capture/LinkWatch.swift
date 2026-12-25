@@ -8,8 +8,6 @@ struct OpenedLink: Equatable {
         case web
         /// A link with the app's own scheme.
         case app
-        /// A tap on one of the app's own widgets.
-        case widget
     }
 
     /// How it came to the app.
@@ -19,8 +17,6 @@ struct OpenedLink: Equatable {
         case page(URL)
         /// As a plain address.
         case address(URL)
-        /// A tap on a widget, beside any link in it.
-        case widget
     }
 
     var kind: Kind
@@ -29,15 +25,13 @@ struct OpenedLink: Equatable {
     var source: String?
     var campaign: String?
 
-    /// Nil when nobody followed a link: a file, or the way back from a sign-in.
+    /// Nil when nobody followed a link from outside: a file, the way back from
+    /// a sign-in, or a tap on the app's own widget.
     ///
     /// - Parameter ownSchemes: the ones the app declares, in lowercase.
     init?(_ way: Way, ownSchemes: Set<String>) {
         let url: URL
         switch way {
-        case .widget:
-            kind = .widget
-            return
         case .page(let page): url = page
         case .address(let address): url = address
         }
@@ -46,15 +40,13 @@ struct OpenedLink: Equatable {
               !Self.isBackFromSignIn(scheme, parts)
         else { return nil }
         let isWeb = scheme == "https" || scheme == "http"
-        switch way {
-        case .page: kind = .web
-        // A web address in a widget is the only one that comes this way, but
-        // for an app that opens every web address there is.
-        case .address where isWeb: kind = ownSchemes.contains(scheme) ? .web : .widget
-        default: kind = .app
-        }
+        let isBrowser = !ownSchemes.isDisjoint(with: ["https", "http"])
+        // The system hands web addresses as such to browsers only. To every
+        // other app they come from one of its widgets.
+        if case .address = way, isWeb, !isBrowser { return nil }
+        kind = isWeb ? .web : .app
         // In a browser the domain and the tags would tell where people go.
-        guard ownSchemes.isDisjoint(with: ["https", "http"]) else { return }
+        guard !isBrowser else { return }
         if kind == .web { host = Self.domain(parts.host) }
         source = Self.tag("utm_source", in: parts)
         campaign = Self.tag("utm_campaign", in: parts)
@@ -114,10 +106,9 @@ struct LinkWatch {
 
     mutating func notificationOpened(at: Date) { tappedAt = at }
 
-    func counts(_ link: OpenedLink, at: Date, front: AppFront) -> Bool {
+    func counts(at: Date, front: AppFront) -> Bool {
         guard !front.isInUse(at: at) else { return false }
-        // Nobody comes back from a website by tapping a widget.
-        if link.kind != .widget, let leftAt, abs(at.timeIntervalSince(leftAt)) < Self.wayBack { return false }
+        if let leftAt, abs(at.timeIntervalSince(leftAt)) < Self.wayBack { return false }
         if let tappedAt, abs(at.timeIntervalSince(tappedAt)) <= Self.ofNotification { return false }
         return true
     }
@@ -135,7 +126,6 @@ enum OwnSchemes {
 
 #if os(iOS) && !targetEnvironment(macCatalyst)
 import UIKit
-import WidgetKit
 
 extension AutomaticCapture {
     // MARK: - Links
@@ -162,7 +152,7 @@ extension AutomaticCapture {
     }
 
     private func linkArrived(_ way: OpenedLink.Way, at: Date) {
-        guard let link = OpenedLink(way, ownSchemes: OwnSchemes.ofThisApp), links.counts(link, at: at, front: front)
+        guard let link = OpenedLink(way, ownSchemes: OwnSchemes.ofThisApp), links.counts(at: at, front: front)
         else { return }
         var properties: [String: any Sendable] = ["cold": front.isCold(at: at), "kind": link.kind.rawValue]
         properties["host"] = link.host
@@ -179,15 +169,10 @@ extension AutomaticCapture {
 }
 
 private extension OpenedLink.Way {
-    /// Nil for what is no link, like a page handed over from another device.
+    /// Nil for what is no link, like a tap on a widget beside every link in it.
     init?(_ activity: NSUserActivity) {
-        if activity.activityType == NSUserActivityTypeBrowsingWeb, let page = activity.webpageURL {
-            self = .page(page)
-        } else if #available(iOS 14.0, *), activity.userInfo?[WidgetCenter.UserInfoKey.kind] != nil {
-            self = .widget
-        } else {
-            return nil
-        }
+        guard activity.activityType == NSUserActivityTypeBrowsingWeb, let page = activity.webpageURL else { return nil }
+        self = .page(page)
     }
 }
 #endif

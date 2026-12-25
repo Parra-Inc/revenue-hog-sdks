@@ -23,6 +23,9 @@ export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
  * `@react-native-async-storage/async-storage` when installed, otherwise an
  * in-memory store (attribution still works; the anonymous id and offline
  * queue just don't survive relaunches).
+ *
+ * `getItem` has to reject when a value cannot be read, because `null` means
+ * that there is none.
  */
 export interface StorageAdapter {
   getItem(key: string): Promise<string | null>;

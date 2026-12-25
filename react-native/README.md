@@ -225,7 +225,7 @@ storage adapter, so it changes on reinstall.
 | `RevenueHog.restoreFinished(ok)` | A restore was tried, and whether it worked. |
 | `RevenueHog.manageSubscriptionOpened()` | Call it when you open Google Play's subscription page or Apple's own subscription sheet. |
 | `RevenueHog.signInFinished(provider, result)` | A sign-in ended. `provider` is `'google'`, `'apple'`, `'facebook'`, `'microsoft'`, `'github'`, `'x'`, `'discord'`, `'passkey'` or `'other'`, and `result` is `'finished'`, `'cancelled'` or `'failed'`. |
-| `RevenueHog.notificationOpened({ remote? }?)` | A notification opened the app. Only for apps without `expo-notifications`. `remote` is `true` for a push from a server and `false` for one your app scheduled. |
+| `RevenueHog.notificationOpened({ remote?, button? }?)` | A notification opened the app. Only for apps without `expo-notifications`. `remote` is `true` for a push from a server and `false` for one your app scheduled, and `button` is `true` when one of its buttons opened the app. |
 | `RevenueHog.screen(name)` | Says which [screen](#screens) is showing. Counted only with `'screens'` in `automaticEvents`. |
 | `RevenueHog.sendFeedback({ kind, message, rating?, data?, metadata? })` | Sends in-app feedback with device context. Resolves `{ status: 'sent', id? }`, `{ status: 'queued' }` (offline or rate limited, delivered later) or `{ status: 'rejected', reason }` (invalid input, refused by the server, or could not be saved). Never rejects. |
 | `RevenueHog.paywall(entitlement, fallback, { forceVariant? }?)` | Resolves the ordered products a paywall should offer, as a `Paywall`. Never rejects: it falls back to the list you pass. |
@@ -316,6 +316,17 @@ once-only markers in storage.
 `StorageAdapter` is `{ getItem, setItem, removeItem }` returning promises,
 the AsyncStorage shape, so an MMKV wrapper works. `memoryStorage()` is
 exported for tests.
+
+In an adapter of your own, `getItem` has to reject when a value cannot be
+read, for example from a secure store while the phone is locked. `null` means
+that there is none: the SDK then makes a new anonymous ID and writes over the
+one that was there. After an error it leaves everything alone, and only an
+event that you track in that moment is lost.
+
+The native code keeps a few marks of its own, because only it needs them: the
+last number of widgets, on Android the last crash or hang it looked at, and on
+iOS that the app is installed, which is also in the Keychain to show a
+reinstall.
 
 Without async-storage or your own adapter the SDK uses memory. Every launch
 then starts over: a new anonymous ID and install ID, so paywall experiment
@@ -444,7 +455,7 @@ lists every event with its values.
 | `manageSubscription` | Someone went to manage their subscription | Links are automatic. One line for Apple's own sheet. | One line |
 | `sharing` | Something was shared or not, and which way: messages, mail, copy, AirDrop, save or other | Automatic | Not recorded |
 | `screenshots` | Someone took a screenshot | Automatic | Not recorded |
-| `notifications` | Someone opened the app from a notification, and whether that was a push from a server or one your app scheduled | Automatic with `expo-notifications`. One line for other libraries. | The same |
+| `notifications` | Someone opened the app from a notification, and whether that was a push from a server or one your app scheduled | Automatic with `expo-notifications`. One line for other libraries. | Automatic with `expo-notifications` and for pushes that Firebase shows by itself. One line for the others. |
 | `links` | A link opened the app, a universal link, an App Link or one with your own scheme: which of your domains it was on, `utm_source` and `utm_campaign`. Never the rest of it. | Automatic | Automatic |
 | `signIn` | A sign-in finished, was cancelled or failed, and with which provider. Never who it was. | Sign in with Apple, passkeys and the system's web sign-in are automatic. One line for the others. | One line |
 | `leaving` | Someone left for the app's page in Settings, the App Store or a link. Of a link only whether it was a page, a mail, a call or another app, and which of your `ownPages`. | Automatic | Not recorded |
@@ -456,7 +467,7 @@ Four more groups stay off until you ask for them:
 | Group | What is recorded | iOS | Android |
 |---|---|---|---|
 | `screens` | Which screens people see, and which one they leave the app from | [One line](#screens) | The same |
-| `launchTime` | How long the app takes to start | Automatic | Automatic |
+| `launchTime` | How long the app takes to start | Automatic | Automatic, from Android 15 on |
 | `stability` | That the app crashed, stopped responding or ran out of memory, and in which version. Not where in your code, so keep your crash reporter. | Automatic | Automatic, from Android 11 on |
 | `copies` | That something was copied in the app, never what | Automatic | Automatic |
 
@@ -485,10 +496,13 @@ RevenueHog.notificationOpened({ remote: true }); // false for one your app sched
 `links`, `screens` and what you report yourself work in the build you have.
 Everything else needs the SDK's native code, so rebuild the app after
 updating: `signIn`, `leaving`, `reinstalls`, `widgets`, `launchTime`,
-`stability` and `copies` came with 0.12.0, the others with 0.11.0. In
-**Expo Go** you get sessions, screens and what you report yourself, without
-the rating prompt. Nothing is recorded on the web, on a Mac or while the SDK
-is off for a test.
+`stability` and `copies` came with 0.12.0, the others with 0.11.0. On Android
+the new code also sees which of your domains a link is on, and the pushes that
+Firebase shows by itself, which in an older build need `expo-notifications` 55
+or later. In **Expo Go** you get sessions, screens and what you report
+yourself, without the rating prompt. Nothing is recorded on the web, on a Mac,
+an Apple TV or an Apple Vision Pro (an iPad app there is recognized from
+visionOS 26.1 on), or while the SDK is off for a test.
 
 Good to know:
 
@@ -519,24 +533,33 @@ Good to know:
 - **Notifications.** The SDK asks `expo-notifications` for the last tap when
   the app comes to the front. It adds no listener and clears nothing, so your
   own handling stays as it is. If your app clears the last response as soon
-  as it hears of a tap, call `notificationOpened()` there. A tap that both saw
-  counts once. A button on a notification counts when it opens the app.
+  as it hears of a tap, call `notificationOpened()` there. On Android the
+  SDK's own code also sees a push that Firebase shows by itself, with that
+  library or without it. A tap counts once, however many of them saw it. A
+  button on a notification counts when it opens the app.
 - **Links.** A link counts when it opens the app or brings it back to the
   front. It does not count while the app is in use, when it is the way back
   from a sign-in, when a notification brought it, or as the address of Expo's
   development tools. On iOS the way back from a page your app opened in the
-  past 10 minutes does not count either. On Android the domain is known from
-  Android 12 on, and only sent when your manifest declares it. In a build from
-  before 0.12.0 the domain is left out on Android, and a link that starts the
-  app twice in a row counts once, because React Native cannot tell a new start
-  from a reload.
-- **Links in your own widgets** can look like any other on iOS. With
+  past 10 minutes does not count either. On Android one that comes from your
+  own app or goes to the activity of a library does not. An app that opens
+  every web page, like a browser, sends neither the domain nor the campaign
+  of one.
+- **The domain of a link** is known on Android from Android 12 on, and only
+  sent when your manifest declares it: `acme.com` for `*.acme.com`. In a build
+  from before 0.12.0 it is left out there, and a link that starts the app twice
+  in a row counts once, because React Native cannot tell a new start from a
+  reload.
+- **Links in your own widgets** look like any other on iOS. With
   `utm_source=widget` in them you can tell those apart.
 - **Sign-ins.** On iOS the SDK sees what goes through the system's own sheets,
   which is what `expo-apple-authentication`, `expo-auth-session` and most
-  other sign-in libraries use. `finished` means that the provider sent the
-  person back, not that your app let them in. One that you report as well
-  counts once.
+  other sign-in libraries use. One that you report as well counts once. Behind
+  a sign-in service like Auth0 the SDK only sees `other`, and then takes the
+  provider from your `signInFinished`. `finished` means that the provider sent
+  the person back, not that your app let them in. Signing out does not count
+  when the address says so (`/logout`, `/end_session`). A payment in the same
+  sheet does, as Stripe's SDK opens one for some banks.
 - **Ways out (iOS).** A link counts when someone really left the app for it.
   Its address is never sent. For pages of your own you can name entries in
   `ownPages`, and the one that fits is sent: `'example.com/terms'` fits
@@ -547,19 +570,42 @@ Good to know:
 - **Reinstalls (iOS).** Deleting an app keeps its Keychain, and the SDK leaves
   a mark there. Only someone who had 0.12.0 before is seen coming back.
 - **Launch time.** From the start of the process to `configure()`, so call
-  that at the top of your app. Only when somebody opened the app, not for a
-  push in the background.
+  that at the top of your app. Only when somebody opened the app, not when it
+  was started in the background, for a push for example. Android tells which of
+  the two it was from version 15 on. A launch of over 20 seconds is left out.
 - **Stability.** The system tells about a crash or a hang with the next
-  launch, and iOS about running out of memory once a day.
+  launch, and iOS about running out of memory once a day. On Android the first
+  look only takes note, and being closed by a person, replaced by an update or
+  ended by the system in the background is not recorded.
 - **What travels with the sessions.** `widgets`, `screens` and `launchTime`
   are part of the totals of the day, so they need `sessions` too.
 - **Method wrapping (iOS).** No notification tells an app that the rating
   prompt did not appear, that a link was opened, that something was shared or
   how a sign-in ended. For these the SDK wraps a few public methods and always
   calls the original. `enableMethodWrapping: false` leaves them alone.
-  Everything else keeps working.
+  Everything else keeps working. Say it in the first `configure()`: what is
+  wrapped stays wrapped until the app is closed.
 - **Limits.** At most 50 of one name per install and day. The names start
   with `rh_` and do not count toward your 32.
+
+### One line in Android's MainActivity
+
+Android may end an app that waits in the background. When a push or a link
+brings it back, the activity is made again with the intent it had at first, and
+the new one arrives while JavaScript is still loading. The SDK then misses a
+push that Firebase showed, unless `expo-notifications` 55 or later knows of it,
+and before Android 15 a link too. This closes the gap:
+
+```kotlin
+override fun onNewIntent(intent: Intent) {
+  super.onNewIntent(intent)
+  setIntent(intent)
+}
+```
+
+`Linking.getInitialURL()` answers with the latest link from then on. An Expo app
+that generates its `android` folder adds the line with a config plugin
+(`withMainActivity`).
 
 ### Screens
 
@@ -649,6 +695,10 @@ Interaction**, and in Google Play's Data safety form **App interactions**:
 collected for analytics, linked to the user, and not used for tracking or
 ads. An app that uses `track` declares that already. The answers are yours to
 give, and they cover what your app really uses.
+
+On iOS the package brings its own privacy manifest, so Xcode's privacy report
+for your app includes the SDK. It lists everything the SDK can collect, except
+for the two groups below.
 
 Two of the groups that are off by default are something else. An app that asks
 for them adds this, also for analytics and linked to the user. On iOS it goes
@@ -787,6 +837,9 @@ next UTC day.
 
 ## Behavior notes
 
+- **One copy per app.** Two configured copies count everything twice, for
+  example this package beside the Swift package or the Android SDK in the same
+  app.
 - **Never throws into your app.** Every method catches its errors, logs
   them and resolves normally. A call made before `configure` logs a warning
   and does nothing: `paywall` resolves your fallback, `sendFeedback`
@@ -857,6 +910,10 @@ next UTC day.
   `reviewPromptRequested()`, and a sign-in `signInFinished()`.
 - **No screens**: `screen()` counts nothing until `'screens'` is in
   `automaticEvents`.
+- **No launch times on Android**: they need Android 15 or later, and
+  `configure()` at the top of your app.
+- **Everything is counted twice**: another copy of the SDK is configured in the
+  same app, for example the Swift package.
 - **Self-hosting**: point `baseUrl` at your deployment. The paths are in the
   [API contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/api-contract.md).
 

@@ -631,11 +631,13 @@ next UTC day.
   A call made before `configure` does nothing: `paywall` hands back your
   fallback, `sendFeedback` reports `Rejected` and `presentChurnSurvey`
   reports `NotShown`, each on the calling thread.
-- **Offline-safe.** Identify, attribute, events, feedback and survey
-  answers retry on a network error, `429` or `5xx` with exponential backoff
-  (3 attempts), then wait in a SharedPreferences queue (cap 100). The queue
-  is replayed on `configure`, on `flush()`, on `identify`, and after any
-  request succeeds. Any other `4xx` is dropped, except a `401` for a device
+- **Offline-safe.** Identify, attribute, user properties, events, feedback
+  and survey answers retry on a network error, `429` or `5xx` with
+  exponential backoff (3 attempts), then wait in a SharedPreferences queue
+  (cap 100). It goes out in the order of the calls, on `configure`, on
+  `flush()`, on `identify`, and with the next request. What the server may
+  get twice is in the queue before it is sent, so a process that ends loses
+  no purchase. Any other `4xx` is dropped, except a `401` for a device
   token (see [How auth works](#how-auth-works)). A full queue takes no new
   event batch: the events wait in front of it, the newest 1,000. A request that
   needs room takes it from the oldest event batch, so a backlog of events never
@@ -648,9 +650,8 @@ next UTC day.
   current user. Every event has an ID, so one that is sent twice is stored
   once. Feedback whose response was lost is stored twice.
 - **Purchases follow the user.** When `identify` changes the user, the SDK
-  reports that user's purchases again under the new ID. A queued
-  attribution goes out under the user its purchase was last reported for.
-  A guest who comes after an account takes none of them over.
+  reports that user's purchases again under the new ID. A guest who comes
+  after an account takes none of them over.
 - **Private.** No advertising ID, no fingerprinting. What goes out: your
   user ID (or an anonymous UUID); package name, OS version, device model,
   locale and app version; attributes you pass; the events, feedback and

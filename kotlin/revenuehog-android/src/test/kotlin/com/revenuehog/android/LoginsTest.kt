@@ -467,7 +467,7 @@ class LoginsTest {
 
     @Test
     fun `nothing overtakes a login that waits in the queue`() {
-        val transport = FakeTransport(*IntArray(6) { net })
+        val transport = FakeTransport(*IntArray(10) { net })
         val client = client(transport)
         client.identify("user_42")
         client.attributePurchase("token", "pro")

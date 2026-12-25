@@ -193,6 +193,7 @@ final class HogClientTests: XCTestCase {
     /// was, it would land last and hand the purchase back to the anonymous id.
     func testAQueuedAttributionGoesOutUnderItsTransactionsOwner() async throws {
         let store = MemoryStore()
+        store.set("u1", forKey: "rh_user_id")
         store.set(#"{"txn_1":"u1"}"#, forKey: "rh_sent_txns")
         let stale = try Payloads.encoder.encode(AttributePayload(
             appUserId: "$anon_x", bundleId: "com.example.app", originalTransactionId: "txn_1",

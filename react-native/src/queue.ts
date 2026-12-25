@@ -22,7 +22,7 @@ export function isLogin(item: PendingRequest): boolean {
   }
 }
 
-const sameRequest = (a: PendingRequest | undefined, b: PendingRequest): boolean =>
+export const sameRequest = (a: PendingRequest | undefined, b: PendingRequest): boolean =>
   a !== undefined && a.path === b.path && a.body === b.body;
 
 /** Anything else in storage is damaged. At the head it would block the queue, or be sent without end. */

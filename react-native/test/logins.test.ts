@@ -464,7 +464,7 @@ describe('an app that ends in between', () => {
 
 describe('nothing gets there before the login', () => {
   it('waits in the queue without a network, and everything behind it', async () => {
-    const transport = mockFetch(Array.from({ length: 6 }, () => 'network-error' as const));
+    const transport = mockFetch(Array.from({ length: 10 }, () => 'network-error' as const));
     const client = launch(transport);
     await client.identify('user_42');
     expect(values.has('rh_logins')).toBe(false);

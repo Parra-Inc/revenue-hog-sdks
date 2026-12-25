@@ -134,6 +134,9 @@ internal class HogClient(
     /** Logins the server has not heard of. Storage has them too, in case the process ends. SDK thread only. */
     private var logins = emptyList<Login>()
 
+    /** Purchases that this process was told of and that wait for their turn. Also the lock for the list in storage. */
+    private val purchasesAhead = mutableSetOf<String>()
+
     // ── public surface (all fire-and-forget, all crash-proof) ──────────────
 
     /**
@@ -190,8 +193,17 @@ internal class HogClient(
         send(Payloads.PROPERTIES_PATH, payload)
     }
 
-    fun attributePurchase(originalTransactionId: String, productId: String? = null) = run {
-        attributeNow(originalTransactionId.trim(), productId)
+    fun attributePurchase(originalTransactionId: String, productId: String? = null) {
+        val token = originalTransactionId.trim()
+        if (token.isNotEmpty()) {
+            synchronized(purchasesAhead) { purchasesAhead.add(token) }
+            // Its turn can take a while to come, and the process may end before that.
+            runState { notePurchases { if (token in purchasesAhead) it.put(token, productId.orEmpty()) else it } }
+        }
+        run {
+            synchronized(purchasesAhead) { purchasesAhead.remove(token) }
+            attributeNow(token, productId)
+        }
     }
 
     fun reset() = run {
@@ -205,6 +217,20 @@ internal class HogClient(
     private fun flushNow() {
         sendLogins()
         if (flushEvents()) flushQueue()
+        finishPurchases()
+    }
+
+    /**
+     * Reports what was cut off when an earlier process ended: purchases whose
+     * turn did not come, and those that a login was about to hand on.
+     */
+    private fun finishPurchases() {
+        val left = notedPurchases()
+        for (token in left.keys().asSequence().toList()) {
+            if (synchronized(purchasesAhead) { token in purchasesAhead }) continue
+            attributeNow(token, left.optString(token).ifEmpty { null })
+        }
+        reattributeSentTransactions()
     }
 
     /**
@@ -757,7 +783,7 @@ internal class HogClient(
     }
 
     private fun saveLogins(left: List<Login>) {
-        logins = left.takeLast(MAX_REMEMBERED)
+        logins = left.takeLast(MAX_LOGINS)
         store.put(KEY_LOGINS, if (logins.isEmpty()) null else org.json.JSONArray(logins.map { it.toJson() }).toString())
     }
 
@@ -767,7 +793,10 @@ internal class HogClient(
      * their ID is gone, so that one goes last.
      */
     private fun startOver(keepsPurchases: Boolean = false) {
-        if (!keepsPurchases) store.put(KEY_SENT_TXNS, null)
+        if (!keepsPurchases) {
+            notePurchases { JSONObject() }
+            store.put(KEY_SENT_TXNS, null)
+        }
         store.put(KEY_PAYWALL_CACHE, null)
         store.put(KEY_GUEST, null)
         store.put(KEY_EARLIER_IDS, null)
@@ -995,17 +1024,34 @@ internal class HogClient(
             return
         }
         val user = appUserId()
-        val sent = sentTransactions()
-        if (sent.optString(originalTransactionId) == user) {
+        if (sentTransactions().optString(originalTransactionId) == user) {
             log.debug("txn $originalTransactionId already attributed to $user — skipped")
+            notePurchases { it.apply { remove(originalTransactionId) } }
             return
         }
-        sent.put(originalTransactionId, user)
-        store.put(KEY_SENT_TXNS, sent.toString())
-        send(
-            Payloads.ATTRIBUTE_PATH,
-            Payloads.attribute(user, device.bundleId, originalTransactionId, productId),
-        )
+        send(Payloads.ATTRIBUTE_PATH, Payloads.attribute(user, device.bundleId, originalTransactionId, productId)) {
+            // Said any earlier, a purchase would be lost with a process that
+            // ends in between, because nobody would report it again.
+            store.put(KEY_SENT_TXNS, sentTransactions().put(originalTransactionId, user).toString())
+            notePurchases { it.apply { remove(originalTransactionId) } }
+        }
+    }
+
+    /**
+     * Changes the list of purchases that the app reported and that neither the
+     * server nor the queue has: the token of each, with its product. Both
+     * threads write it.
+     */
+    private fun notePurchases(change: (JSONObject) -> JSONObject) = synchronized(purchasesAhead) {
+        val before = notedPurchases().toString()
+        val after = change(notedPurchases())
+        if (after.toString() != before) store.put(KEY_PURCHASES, if (after.length() == 0) null else after.toString())
+    }
+
+    private fun notedPurchases(): JSONObject = try {
+        JSONObject(store.get(KEY_PURCHASES) ?: "{}")
+    } catch (_: Throwable) {
+        JSONObject()
     }
 
     private fun sentTransactions(): JSONObject = try {
@@ -1117,28 +1163,51 @@ internal class HogClient(
     }
 
     /**
-     * Never ahead of a login: the server would hear of the new user from this
-     * request, and only then that it is the one it knows.
+     * Writes a request down, and sends everything up to and with it in the
+     * order of the calls. So it is not lost with a process that ends, and no
+     * older property ever replaces a newer one. It is never ahead of a login
+     * either: the server would hear of the new user from this request, and only
+     * then that it is the one it knows.
+     *
+     * Only for requests the server may get twice. [kept] runs as soon as the
+     * queue or the server has it.
      */
-    private fun send(path: String, payload: JSONObject) {
+    private fun send(path: String, payload: JSONObject, kept: () -> Unit = { }) {
         sendLogins()
-        val body = payload.toString()
-        if (logins.isEmpty() && sendQueuedLogin()) deliverOrQueue(path, body) else enqueue(path, body)
+        val request = PendingRequest(path, payload.toString())
+        if (!queue.append(request)) {
+            // Storage did not take it, so the server gets it now or nobody does.
+            flushQueue()
+            if (logins.isEmpty() && !loginIsQueued() && deliver(path, request.body, MAX_ATTEMPTS)) {
+                kept()
+            } else {
+                log.warn("$path is lost: it cannot be written down, and the server does not get it")
+            }
+            return
+        }
+        kept()
+        if (logins.isNotEmpty()) return
+        flushQueue(MAX_ATTEMPTS)
+        val left = queue.load()
+        if (request !in left) return
+        log.info("queued $path for later delivery")
+        if (left.first() == request || left.any { it.isLogin }) return
+        // The server may fail on an older one, and go on doing so. That must
+        // not hold up everything new, so this one gets a try of its own. It
+        // stays in the queue, because it has to come after the older ones in
+        // the end.
+        deliver(path, 1) { currentBody(request, refusals.handled) }
     }
 
     /**
-     * Like [send], but never ahead of the queue: with a backlog that will not
-     * drain right now, the request joins the end of it. Returns false when
-     * neither the server nor the queue took it.
+     * For what is written down elsewhere until then. Never ahead of the queue:
+     * with a backlog that will not drain right now, the request joins the end
+     * of it. Returns false when neither the server nor the queue took it.
      */
     private fun sendBehindQueue(path: String, payload: JSONObject): Boolean {
         flushQueue()
         val body = payload.toString()
-        return if (queue.load().isEmpty()) deliverOrQueue(path, body) else enqueue(path, body)
-    }
-
-    private fun deliverOrQueue(path: String, body: String): Boolean {
-        if (!deliver(path, body, MAX_ATTEMPTS)) return enqueue(path, body)
+        if (queue.load().isNotEmpty() || !deliver(path, body, MAX_ATTEMPTS)) return enqueue(path, body)
         flushQueue()
         return true
     }
@@ -1154,17 +1223,17 @@ internal class HogClient(
     }
 
     /**
-     * Replays queued requests head first; stops at the first failure. The
+     * Delivers queued requests head first; stops at the first failure. The
      * queue is read again after each delivery and only what was delivered is
      * removed, so nothing appended meanwhile is lost to a stale copy.
      */
-    private fun flushQueue() {
+    private fun flushQueue(attempts: Int = 1) {
         while (true) {
             dropSwitchedOff()
             val since = refusals.handled
             val item = queue.load().firstOrNull() ?: return
             log.debug("flushing queued ${item.path}")
-            if (!deliver(item.path, 1) { currentBody(item, since) }) return
+            if (!deliver(item.path, attempts) { currentBody(item, since) }) return
             if (!queue.removeHead(item)) {
                 // Left at the head, it would be sent again on every flush.
                 log.error("could not rewrite the queue in storage; the rest waits for later")
@@ -1174,14 +1243,14 @@ internal class HogClient(
     }
 
     /**
-     * What a queued request sends now. An attribution goes out under the user
-     * its transaction was last reported for: identify re-sends each one for
-     * the new user straight away, and the server keeps whichever link lands
-     * last, so an older one replayed after that would hand the purchase back
-     * to a user the server has merged away. Not while a login waits behind it:
-     * the server would hear of the new user from this request, and only then
-     * that it is the one it knows. An event batch goes out without what was
-     * switched off meanwhile, and not at all when that was all.
+     * What a queued request sends now. A purchase that was reported for the
+     * current user already goes out under that user: the server keeps whichever
+     * link lands last, and one that was queued before 0.13.0 may land after a
+     * newer one that was not. That would hand the purchase back to a user the
+     * server has merged away. Not while a login waits behind it: the server
+     * would hear of the new user from this request, and only then that it is
+     * the one it knows. An event batch goes out without what was switched off
+     * meanwhile, and not at all when that was all.
      */
     private fun currentBody(item: PendingRequest, since: Int): String? {
         if (item.path != Payloads.ATTRIBUTE_PATH) return item.keepEvents { maySend(it, since) }?.body
@@ -1189,7 +1258,7 @@ internal class HogClient(
         return try {
             val payload = JSONObject(item.body)
             val owner = sentTransactions().optString(payload.optString("originalTransactionId"))
-            if (owner.isEmpty() || owner == payload.optString("appUserId")) {
+            if (owner != appUserId() || owner == payload.optString("appUserId")) {
                 item.body
             } else {
                 payload.put("appUserId", owner).toString()
@@ -1420,9 +1489,13 @@ internal class HogClient(
         const val KEY_EARLIER_IDS = "rh_earlier_ids"
         const val KEY_LOGINS = "rh_logins"
 
-        /** Earlier IDs and logins that are kept at most. */
+        /** Earlier IDs that are kept at most. */
         const val MAX_REMEMBERED = 20
+
+        /** Logins that are kept at most. Each one that goes makes two users of one person. */
+        const val MAX_LOGINS = 100
         const val KEY_SENT_TXNS = "rh_sent_txns"
+        const val KEY_PURCHASES = "rh_purchases"
         const val KEY_INSTALL_ID = "rh_install_id"
         const val KEY_PAYWALL_CACHE = "rh_paywall_cache"
         const val KEY_LAST_OPEN_DAY = "rh_last_open_day"

@@ -26,7 +26,7 @@ import {
   purchaseOutcome,
   type PurchaseOutcome,
 } from './purchaseErrors';
-import { EVENTS_PATH, IDENTIFY_PATH, isLogin, MAX_QUEUED, PersistentQueue } from './queue';
+import { EVENTS_PATH, IDENTIFY_PATH, isLogin, MAX_QUEUED, PersistentQueue, sameRequest } from './queue';
 import { deviceEvents } from './reactNative';
 import { screenName } from './sessionRecords';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
@@ -117,8 +117,13 @@ const ANON_KEY = 'rh_anon_id';
 const GUEST_KEY = 'rh_guest';
 const EARLIER_IDS_KEY = 'rh_earlier_ids';
 const LOGINS_KEY = 'rh_logins';
-/** Earlier IDs and logins that are kept at most. */
+const PURCHASES_KEY = 'rh_purchases';
+/** Earlier IDs that are kept at most. */
 const MAX_REMEMBERED = 20;
+/** Logins that are kept at most. Each one that goes makes two users of one person. */
+const MAX_LOGINS = 100;
+/** By transaction. The app reported them, and neither the server nor the queue has them yet. */
+type NotedPurchases = Record<string, Omit<AttributePurchaseInput, 'originalTransactionId'>>;
 const SIGN_IN_PROVIDERS: readonly SignInProvider[] = [
   'google',
   'apple',
@@ -258,6 +263,8 @@ export class HogClient {
    * ends. Undefined until storage was read.
    */
   private logins: Login[] | undefined;
+  /** Purchases that this launch was told of and that wait for their turn. */
+  private readonly purchasesAhead = new Set<string>();
   /** Set while the anonymous id is looked up or made, so that everyone who asks gets the same one. */
   private anonIdLookup: Promise<string> | undefined;
   /** serializes all operations so identify/attribute keep their order */
@@ -443,7 +450,13 @@ export class HogClient {
 
   attributePurchase(input: AttributePurchaseInput): Promise<void> {
     this.purchases.close();
-    return this.run(() => this.attributeNow(input));
+    // Its turn can take a while to come, and the app may end before that.
+    const noted = this.notePurchase(input);
+    return this.run(async () => {
+      await noted;
+      this.purchasesAhead.delete(input?.originalTransactionId?.trim());
+      await this.attributeNow(input);
+    });
   }
 
   reset(): Promise<void> {
@@ -460,6 +473,7 @@ export class HogClient {
       // The app ended in the middle of a login.
       await this.sendLogins();
       if (await this.flushEvents()) await this.flushQueue();
+      await this.finishPurchases();
     });
   }
 
@@ -1053,7 +1067,7 @@ export class HogClient {
   }
 
   private async saveLogins(logins: Login[]): Promise<void> {
-    this.logins = logins.slice(-MAX_REMEMBERED);
+    this.logins = logins.slice(-MAX_LOGINS);
     if (this.logins.length === 0) await this.identity.removeItem(LOGINS_KEY);
     else await this.identity.setItem(LOGINS_KEY, JSON.stringify(this.logins));
   }
@@ -1065,7 +1079,10 @@ export class HogClient {
    * not written over, because storage that is full still takes things away.
    */
   private async startOver({ keepsPurchases = false } = {}): Promise<void> {
-    if (!keepsPurchases) await this.identity.removeItem('rh_sent_txns');
+    if (!keepsPurchases) {
+      await this.changeNotedPurchases(() => ({}));
+      await this.identity.removeItem('rh_sent_txns');
+    }
     await this.identity.removeItem(PAYWALL_CACHE_KEY);
     await this.identity.removeItem(GUEST_KEY);
     await this.identity.removeItem(EARLIER_IDS_KEY);
@@ -1675,14 +1692,10 @@ export class HogClient {
       return;
     }
     const user = await this.appUserId();
-    const sent = await this.sentTransactions();
-    if (sent?.[txn] === user) {
+    if ((await this.sentTransactions())?.[txn] === user) {
       this.log.debug(`txn ${txn} already attributed to ${user} — skipped`);
+      await this.changeNotedPurchases(({ [txn]: _known, ...others }) => others);
       return;
-    }
-    if (sent) {
-      sent[txn] = user;
-      await this.identity.setItem('rh_sent_txns', JSON.stringify(sent));
     }
     const payload: AttributePayload = {
       appUserId: user,
@@ -1692,7 +1705,50 @@ export class HogClient {
       ...(input.productId ? { productId: input.productId } : {}),
       ...(input.jws ? { jws: input.jws } : {}),
     };
-    await this.send(ATTRIBUTE_PATH, payload);
+    await this.send(ATTRIBUTE_PATH, payload, async () => {
+      // Said any earlier, a purchase would be lost with an app that ends in
+      // between, because nobody would report it again.
+      const sent = await this.sentTransactions();
+      if (sent) await this.identity.setItem('rh_sent_txns', JSON.stringify({ ...sent, [txn]: user }));
+      await this.changeNotedPurchases(({ [txn]: _kept, ...others }) => others);
+    });
+  }
+
+  /** Writes down a purchase that neither the server nor the queue has yet. */
+  private async notePurchase(input: AttributePurchaseInput): Promise<void> {
+    const { originalTransactionId, productId, jws } = input ?? {};
+    const txn = originalTransactionId?.trim();
+    if (!txn) return;
+    this.purchasesAhead.add(txn);
+    await this.changeNotedPurchases((noted) => ({ ...noted, [txn]: { productId, jws } }));
+  }
+
+  /**
+   * Reports what was cut off when an earlier launch ended: purchases whose turn
+   * did not come, and those that a login was about to hand on.
+   */
+  private async finishPurchases(): Promise<void> {
+    for (const [originalTransactionId, rest] of Object.entries((await this.notedPurchases()) ?? {})) {
+      if (!this.purchasesAhead.has(originalTransactionId)) await this.attributeNow({ ...rest, originalTransactionId });
+    }
+    await this.reattributeSentTransactions();
+  }
+
+  private changeNotedPurchases(change: (noted: NotedPurchases) => NotedPurchases): Promise<void> {
+    return inTurn(async () => {
+      const before = await this.notedPurchases();
+      if (!before) return;
+      const after = change(before);
+      if (Object.keys(after).length > 0) await this.identity.setItem(PURCHASES_KEY, JSON.stringify(after));
+      else if (Object.keys(before).length > 0) await this.identity.removeItem(PURCHASES_KEY);
+    }).catch((e) => this.swallow(e));
+  }
+
+  /** Undefined when storage does not answer. */
+  private async notedPurchases(): Promise<NotedPurchases | undefined> {
+    const stored = await readJson(this.identity, PURCHASES_KEY);
+    if (stored === undefined) return undefined;
+    return stored && typeof stored === 'object' ? (stored as NotedPurchases) : {};
   }
 
   /** Undefined when storage does not answer. */
@@ -1713,30 +1769,50 @@ export class HogClient {
   }
 
   /**
-   * Never ahead of a login: the server would hear of the new user from this
-   * request, and only then that it is the one it knows.
+   * Writes a request down, and sends everything up to and with it in the order
+   * of the calls. So it is not lost with an app that ends, and no older property
+   * ever replaces a newer one. It is never ahead of a login either: the server
+   * would hear of the new user from this request, and only then that it is the
+   * one it knows.
+   *
+   * Only for requests the server may get twice. `kept` runs as soon as the
+   * queue or the server has it.
    */
-  private async send(path: string, payload: unknown): Promise<void> {
+  private async send(path: string, payload: unknown, kept?: () => Promise<void>): Promise<void> {
     await this.sendLogins();
-    const body = JSON.stringify(payload);
-    if (!this.logins?.length && (await this.sendQueuedLogin())) await this.deliverOrQueue(path, body);
-    else await this.enqueue(path, body);
+    const request: PendingRequest = { path, body: JSON.stringify(payload) };
+    if (!(await this.queue.append(request))) {
+      // Storage did not take it, so the server gets it now or nobody does.
+      await this.flushQueue();
+      const isNext = !this.logins?.length && !(await this.loginIsQueued());
+      if (isNext && (await this.deliver(path, request.body, MAX_ATTEMPTS))) await kept?.();
+      else this.log.warn(`${path} is lost: it cannot be written down, and the server does not get it`);
+      return;
+    }
+    await kept?.();
+    if (this.logins?.length) return;
+    await this.flushQueue(MAX_ATTEMPTS);
+    const left = (await this.queue.load()) ?? [];
+    const place = left.findIndex((item) => sameRequest(item, request));
+    if (place === -1) return;
+    this.log.info(`queued ${path} for later delivery`);
+    if (place === 0 || left.some(isLogin)) return;
+    // The server may fail on an older one, and go on doing so. That must not
+    // hold up everything new, so this one gets a try of its own. It stays in
+    // the queue, because it has to come after the older ones in the end.
+    await this.deliver(path, await this.currentBody(request, refusals), 1);
   }
 
   /**
-   * Like `send`, but never ahead of the queue: with a backlog that will not
-   * drain right now, the request joins the end of it. Returns false when
-   * neither the server nor the queue took it.
+   * For what is written down elsewhere until then. Never ahead of the queue:
+   * with a backlog that will not drain right now, the request joins the end of
+   * it. Returns false when neither the server nor the queue took it.
    */
   private async sendBehindQueue(path: string, payload: unknown): Promise<boolean> {
     await this.flushQueue();
     const body = JSON.stringify(payload);
-    const isEmpty = !(await this.queue.load())?.length;
-    return isEmpty ? this.deliverOrQueue(path, body) : this.enqueue(path, body);
-  }
-
-  private async deliverOrQueue(path: string, body: string): Promise<boolean> {
-    if (!(await this.deliver(path, body, MAX_ATTEMPTS))) return this.enqueue(path, body);
+    const hasBacklog = Boolean((await this.queue.load())?.length);
+    if (hasBacklog || !(await this.deliver(path, body, MAX_ATTEMPTS))) return this.enqueue(path, body);
     await this.flushQueue();
     return true;
   }
@@ -1752,19 +1828,19 @@ export class HogClient {
   }
 
   /**
-   * Replays queued requests head first; stops at the first failure. The
+   * Delivers queued requests head first; stops at the first failure. The
    * queue is read again after each delivery rather than held across it, so
    * nothing appended meanwhile is lost to a stale copy, and only what was
    * delivered is removed. One flush sends no more than the queue can hold, so
    * it ends whatever storage does.
    */
-  private async flushQueue(): Promise<void> {
+  private async flushQueue(attempts = 1): Promise<void> {
     for (let left = MAX_QUEUED; left > 0; left--) {
       const since = refusals;
       const item = await this.queue.head();
       if (!item) return;
       this.log.debug(`flushing queued ${item.path}`);
-      if (!(await this.deliver(item.path, await this.currentBody(item, since), 1))) return;
+      if (!(await this.deliver(item.path, await this.currentBody(item, since), attempts))) return;
       if (item.path === ADSERVICES_PATH) await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
       if (!(await this.queue.removeHead(item))) {
         // Left at the head, it would be sent again on every flush.
@@ -1775,14 +1851,14 @@ export class HogClient {
   }
 
   /**
-   * What a queued request sends now. An attribution goes out under the user
-   * its transaction was last reported for: identify re-sends each one for
-   * the new user straight away, and the server keeps whichever link lands
-   * last, so an older one replayed after that would hand the purchase back
-   * to a user the server has merged away. Not while a login waits behind it:
-   * the server would hear of the new user from this request, and only then
-   * that it is the one it knows. An event batch goes out without the automatic
-   * events that were switched off `since` it was read.
+   * What a queued request sends now. A purchase that was reported for the
+   * current user already goes out under that user: the server keeps whichever
+   * link lands last, and one that was queued before 0.13.0 may land after a newer
+   * one that was not. That would hand the purchase back to a user the server has
+   * merged away. Not while a login waits behind it: the server would hear of the
+   * new user from this request, and only then that it is the one it knows. An
+   * event batch goes out without the automatic events that were switched off
+   * `since` it was read.
    */
   private async currentBody(item: PendingRequest, since: number): Promise<Body> {
     if (item.path === EVENTS_PATH) {
@@ -1793,7 +1869,7 @@ export class HogClient {
     try {
       const payload = JSON.parse(item.body) as AttributePayload;
       const owner = (await this.sentTransactions())?.[payload.originalTransactionId];
-      if (!owner || owner === payload.appUserId) return item.body;
+      if (owner === payload.appUserId || owner !== (await this.appUserId())) return item.body;
       return JSON.stringify({ ...payload, appUserId: owner });
     } catch {
       return item.body;

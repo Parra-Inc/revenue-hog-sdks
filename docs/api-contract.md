@@ -252,6 +252,15 @@ run them.
 - `/open`, `/feedback` and `/paywall` do not wait for a login. They carry the user
   of the moment they were called. The first two send `anonymousAppUserId` with it,
   so the login can still find a user they created.
+- `/identify`, `/attribute`, `/properties` and `/churn-survey/response` may arrive
+  twice, so the SDK writes them into the queue before it sends them (0.13.0 and
+  later). They leave the queue once the server has them. They go out in the order of
+  the calls, so an older value never replaces a newer one.
+- When the server keeps failing on the request at the front, a new one behind it is
+  tried once all the same. It stays in the queue and goes out again after the older
+  one.
+- A purchase counts as reported once the queue or the server has it. Until then the
+  next launch reports it again.
 
 ## Limits
 

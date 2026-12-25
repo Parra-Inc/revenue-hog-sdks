@@ -562,7 +562,7 @@ final class LoginsTests: XCTestCase {
 
     /// A login that waits in the queue holds up what comes after it as well.
     func testNothingOvertakesAQueuedLogin() async {
-        let transport = MockTransport(script: Array(repeating: .networkError, count: 4))
+        let transport = MockTransport(script: Array(repeating: .networkError, count: 6))
         let client = makeClient(transport)
         await client.identify(userId: "user_42")
         await client.attribute(originalTransactionId: "1000", productId: "pro")
@@ -660,48 +660,28 @@ final class LoginsTests: XCTestCase {
         }
     }
 
-    /// What was asked for in the name of the guest is about the same person.
-    func testARequestThatWaitedGoesOutUnderTheNewId() async {
+    /// What the guest asked for comes between the two logins, and the second
+    /// one hands it on.
+    func testWhatComesBetweenTwoLoginsGoesOutBetweenThem() async {
         let transport = HookTransport()
         let gate = Gate()
         transport.onPost = { _ in await gate.wait() }
         let client = makeClient(transport)
-        let anonymous = await client.appUserId
         let first = Task { await client.identify(userId: "guest_1", guest: .yes) }
         while await client.appUserId != "guest_1" { await Task.yield() }
-        let requests = [
-            Task { await client.send(HogClient.propertiesPath, await client.propertiesPayload(["plan": .string("pro")])) },
-            Task { await client.attribute(originalTransactionId: "1000", productId: "pro") },
-        ]
-        while storage.sentTransactions != ["1000": "guest_1"] { await Task.yield() }
-        try? await Task.sleep(nanoseconds: 20_000_000)
+        await client.post(HogClient.propertiesPath) { $0.propertiesPayload(["plan": .string("pro")]) }
+        await client.post(HogClient.attributePath) { $0.attributionPayload("1000", productId: "pro", jws: nil) }
         let second = Task { await client.identify(userId: "user_42") }
         while await client.appUserId != "user_42" { await Task.yield() }
         gate.open()
         await first.value
-        for request in requests { await request.value }
         await second.value
 
-        let sent = transport.recorded.filter { $0.url.path != HogClient.identifyPath }
-        XCTAssertEqual(Set(sent.map(\.url.path)), [HogClient.propertiesPath, HogClient.attributePath])
-        XCTAssertEqual(Set(sent.map { text($0.json, "appUserId") }), ["user_42"])
         XCTAssertEqual(
-            transport.recorded.prefix(2).map { text($0.json, "appUserId") }, ["guest_1", "user_42"]
+            transport.recorded.map { "\($0.url.lastPathComponent) \(text($0.json, "appUserId") ?? "")" },
+            ["identify guest_1", "properties guest_1", "attribute guest_1", "identify user_42", "attribute user_42"]
         )
-        let ids = [await client.currentId(of: anonymous), await client.currentId(of: "guest_1")]
-        XCTAssertEqual(ids, ["user_42", "user_42"])
-    }
-
-    /// The guest signed in and out while it waited.
-    func testARequestOfAGuestIsStillTheirsAfterAReset() async {
-        let transport = MockTransport()
-        let client = makeClient(transport)
-        await client.identify(userId: "guest_1", guest: .yes)
-        let payload = await client.propertiesPayload(["plan": .string("pro")])
-        await client.identify(userId: "user_42")
-        await client.reset()
-        await client.send(HogClient.propertiesPath, payload)
-        XCTAssertEqual(text(transport.recorded.last?.json, "appUserId"), "user_42")
+        XCTAssertEqual(text(transport.recorded[3].json, "previousAppUserId"), "guest_1")
     }
 
     /// Whoever comes next did not buy them.
@@ -733,8 +713,7 @@ final class LoginsTests: XCTestCase {
         let before = transport.recorded.count
         isOnline.value = true
 
-        let payload = await client.propertiesPayload(["plan": .string("pro")])
-        let request = Task { await client.send(HogClient.propertiesPath, payload) }
+        let request = Task { await client.setUserProperties(["plan": .string("pro")]) }
         while transport.recorded.count == before { await Task.yield() }
         let login = Task { await client.identify(userId: "user_42") }
         while await client.appUserId != "user_42" { await Task.yield() }
@@ -743,8 +722,8 @@ final class LoginsTests: XCTestCase {
         await login.value
 
         let sent = transport.recorded.dropFirst(before)
-        XCTAssertEqual(sent.map(\.url.path), [HogClient.identifyPath, HogClient.identifyPath, HogClient.propertiesPath])
-        XCTAssertEqual(sent.map { text($0.json, "appUserId") }, ["guest_1", "user_42", "user_42"])
+        XCTAssertEqual(sent.map(\.url.path), [HogClient.identifyPath, HogClient.propertiesPath, HogClient.identifyPath])
+        XCTAssertEqual(sent.map { text($0.json, "appUserId") }, ["guest_1", "guest_1", "user_42"])
     }
 
     /// Another person's request stays theirs.

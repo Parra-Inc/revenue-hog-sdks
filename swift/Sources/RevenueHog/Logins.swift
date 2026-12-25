@@ -81,6 +81,8 @@ enum Guest: String, Codable {
 struct Login: Codable, Equatable {
     var request: IdentifyPayload
     var guest: Guest?
+    /// What the app asked for since. It goes out after the login.
+    var next: [PendingRequest]?
 
     var userId: String { request.appUserId }
 }
@@ -159,8 +161,6 @@ extension HogClient {
         // person whose login gets lost counts twice.
         let login = Login(request: request, guest: guest)
         storage.inOneStep { storage.logins += [login] }
-        successors[id] = nil
-        successors[appUserId] = id
         become(login)
         loggedInAt = at
         return .login
@@ -205,21 +205,24 @@ extension HogClient {
         if case .login = news, queue.load().isEmpty { await flushEvents(.alsoAlone) }
     }
 
-    /// The ID that whoever had this one has now.
-    func currentId(of id: String) -> String {
-        var id = id
-        while let next = successors[id] { id = next }
-        // Another client may have logged them in, after a second `configure()`.
-        guard let user = storage.userId, id == storage.anonymousId || storage.earlierIds.contains(id) else { return id }
-        return user
-    }
-
     /// Whether a login is on its way to the server. What comes after it names the
     /// new user already, and the server renames the anonymous one only as long
     /// as it has not heard of the new one.
     var loginIsWaiting: Bool { !storage.logins.isEmpty || loginIsQueued }
 
     var loginIsQueued: Bool { queue.load().contains(where: \.isLogin) }
+
+    /// Writes a request down with the login it comes after. False when no login
+    /// waits, or when storage does not take it.
+    func waitsWithLogin(_ request: PendingRequest) -> Bool {
+        storage.inOneStep {
+            var logins = storage.logins
+            guard let last = logins.indices.last else { return false }
+            logins[last].next = ((logins[last].next ?? []) + [request]).suffix(queue.maxCount)
+            storage.logins = logins
+            return storage.logins.last?.next?.last == request
+        }
+    }
 
     /// Proves that the current user and the anonymous one are the same person,
     /// in a request that does not wait for a login. The server keeps it with a
@@ -257,11 +260,16 @@ extension HogClient {
             await flushEvents(.leftOut)
             guard await sendBehindQueue(Self.identifyPath, login.request) else { return }
             renameEvents(login)
-            storage.inOneStep {
-                if storage.logins.first == login { storage.logins.removeFirst() }
+            let refused = storage.inOneStep { () -> [PendingRequest] in
+                guard let first = storage.logins.first, first.request == login.request else { return [] }
+                // In the queue before they are gone here: twice does no harm.
+                let refused = (first.next ?? []).filter { !queue.append($0) }
+                storage.logins.removeFirst()
+                return refused
             }
+            for request in refused { await sendUnwritten(request) }
             // Storage that takes nothing any more would make this endless.
-            guard storage.logins.first != login else { return }
+            guard storage.logins.first?.request != login.request else { return }
         }
     }
 

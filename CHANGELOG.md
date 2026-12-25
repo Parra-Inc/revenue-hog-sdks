@@ -39,6 +39,11 @@ them twice. What makes two IDs one person is under "Logins" in
   whoever signed out could go to the next user.
 - All SDKs: a login no longer gets lost when more than 100 requests wait for a
   network, and a purchase from before a login no longer arrives ahead of it.
+- All SDKs: when the app ended in the moment it reported a purchase, the purchase
+  got lost, because it was already marked as reported. The same went for purchases
+  that a login was about to pass on to the next user.
+- All SDKs: a user property that was set without a network could replace a newer
+  one. Requests now go out in the order of the calls.
 - React Native: when storage takes nothing any more, such as on a full disk, the
   user is remembered until the app ends. Every request came from a new user then.
 

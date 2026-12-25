@@ -74,6 +74,8 @@ actor HogClient {
     /// flush started meanwhile waits for this one rather than delivering the
     /// same requests again.
     private var drainTask: Task<Void, Never>?
+    /// How many drains with several tries for each request there were.
+    private var patientDrains = 0
 
     /// Reads the Apple Ads attribution token. Injectable so tests never
     /// touch AdServices; nil means "no token this launch, try next launch".
@@ -102,9 +104,6 @@ actor HogClient {
     var loginTask: Task<Void, Never>?
     /// When the current user ID came, if it came since the client is there.
     var loggedInAt: Date?
-    /// The ID that a person got here after the one they had, for requests that
-    /// wait while that happens.
-    var successors: [String: String] = [:]
     /// Whether an ID belongs to a guest account of Firebase. Injectable, because
     /// tests have no Firebase.
     let guestAccount: @Sendable (String) -> Bool?
@@ -221,8 +220,9 @@ actor HogClient {
         ensureEnrollmentStarted()
         startStoreEnvironmentResolution()
         prepareAutomaticEvents()
-        // The app ended in the middle of a login.
-        if !storage.logins.isEmpty { await report(.login) }
+        // The app ended in the middle of a login, or before the login had handed
+        // on everything that was bought on this device.
+        if storage.logins.isEmpty { await reattributeSentTransactions() } else { await report(.login) }
         // The session that just began can wait for the next batch. Only what an
         // earlier launch could not send is worth a request of its own.
         await flushAll(sessionsAlone: sessionsLeftOver == true)
@@ -374,9 +374,6 @@ actor HogClient {
             log.debug("txn \(originalTransactionId) already attributed to \(user), skipped")
             return nil
         }
-        var sent = storage.sentTransactions
-        sent[originalTransactionId] = user
-        storage.sentTransactions = sent
         return AttributePayload(
             appUserId: user,
             bundleId: device.bundleId,
@@ -388,19 +385,36 @@ actor HogClient {
 
     static let attributePath = "/api/sdk/v1/attribute"
 
-    /// Replays queued requests in order; stops at the first failure.
+    /// The server or this device has the purchase for good. Said any earlier,
+    /// a purchase would be lost with an app that ends in between, because
+    /// nobody would report it again.
+    private func noteReported(_ request: PendingRequest) {
+        guard request.path == Self.attributePath,
+              let purchase = try? JSONDecoder().decode(AttributePayload.self, from: request.body),
+              // Whoever is here by now did not buy it.
+              purchase.appUserId == appUserId
+        else { return }
+        storage.sentTransactions[purchase.originalTransactionId] = purchase.appUserId
+    }
+
+    /// Delivers what is in the queue in its order; stops at the first failure.
     ///
     /// A flush asked for while another runs waits for it, then drains what is
-    /// left, so two never deliver the same request. A drain that stops early
-    /// can leave an attribution queued behind one sent since; it then goes out
-    /// under its transaction's newer owner (see `currentBody(of:)`).
-    func flush() async {
+    /// left, so two never deliver the same request. One that is `patient` tries
+    /// each request several times. Requests made in one go share it: what was in
+    /// the queue when it began has had its chance.
+    func flush(patient: Bool = false) async {
+        let earlier = patientDrains
         while let running = drainTask {
             await running.value
             // Its own flush clears it; until that has run, this one does.
             if drainTask == running { drainTask = nil }
         }
-        let task = Task { await drain() }
+        if patient {
+            guard patientDrains == earlier else { return }
+            patientDrains += 1
+        }
+        let task = Task { await drain(attempts: patient ? 3 : 1) }
         drainTask = task
         await task.value
         if drainTask == task { drainTask = nil }
@@ -411,7 +425,7 @@ actor HogClient {
     /// appends to it, and a stale copy saved at the end would undo that. No
     /// more requests than the queue can hold, so a file that fills up as fast
     /// as it empties does not keep this going forever.
-    private func drain() async {
+    private func drain(attempts: Int) async {
         for _ in 0..<queue.maxCount {
             guard let item = queue.load().first else { return }
             log.debug("flushing queued \(item.path)")
@@ -422,7 +436,7 @@ actor HogClient {
                 guard removeHead(item) else { return }
                 continue
             }
-            guard await deliver(path: item.path, attempts: 1, body: { currentBody(of: item) }) else { return }
+            guard await deliver(path: item.path, attempts: attempts, body: { currentBody(of: item) }) else { return }
             if item.path == Self.adServicesPath { storage.adServicesSent = true }
             guard removeHead(item) else { return }
         }
@@ -438,16 +452,16 @@ actor HogClient {
         return true
     }
 
-    /// What a queued request sends now. An attribution goes out under the user
-    /// its transaction was last reported for: identify re-sends each one for
-    /// the new user straight away, and the server keeps whichever link lands
-    /// last, so an older one replayed after that would hand the purchase back
-    /// to a user the server has merged away. Not while a login waits behind it:
-    /// the server would hear of the new user from this request, and only then
-    /// that it is the one it knows. Its `jws` stays, and the server
-    /// only ever counts that in the link's favor. A batch does not go out when
-    /// it is no longer the first in the queue: automatic events were switched
-    /// off meanwhile, and what is left of it comes next.
+    /// What a queued request sends now. A purchase that was reported for the
+    /// current user already goes out under that user: the server keeps whichever
+    /// link lands last, and one that was queued before 0.13.0 may land after a
+    /// newer one that was not. That would hand the purchase back to a user the
+    /// server has merged away. Not while a login waits behind it: the server
+    /// would hear of the new user from this request, and only then that it is
+    /// the one it knows. Its `jws` stays, and the server only ever counts that
+    /// in the link's favor. A batch does not go out when it is no longer the
+    /// first in the queue: automatic events were switched off meanwhile, and
+    /// what is left of it comes next.
     private func currentBody(of item: PendingRequest) -> Data? {
         if item.isEventBatch {
             return queue.load().first == item ? withoutForbiddenEvents(item)?.body : nil
@@ -455,7 +469,7 @@ actor HogClient {
         guard item.path == Self.attributePath,
               var payload = try? JSONDecoder().decode(AttributePayload.self, from: item.body),
               let owner = storage.sentTransactions[payload.originalTransactionId],
-              owner != payload.appUserId, !loginIsQueued
+              owner == appUserId, owner != payload.appUserId, !loginIsWaiting
         else { return item.body }
         payload.appUserId = owner
         return (try? Payloads.encoder.encode(payload)) ?? item.body
@@ -598,40 +612,70 @@ actor HogClient {
         }
     }
 
-    /// Never ahead of a login: the server would hear of the new user from this
-    /// request, and only then that it is the one it knows.
+    /// Only for requests the server may get twice.
     func send<Payload: UserPayload>(_ path: String, _ payload: Payload?) async {
-        guard var payload else { return }
+        guard let line = lineUp(path, payload) else { return }
+        await sendLine(to: line.request, isWritten: line.isWritten)
+    }
+
+    /// `send` for the calls an app makes: the request is in line when this
+    /// returns, and does not hold up the next call.
+    func post<Payload: UserPayload>(_ path: String, _ payload: @Sendable (isolated HogClient) -> Payload?) {
+        guard let line = lineUp(path, payload(self)) else { return }
+        Task { await sendLine(to: line.request, isWritten: line.isWritten) }
+    }
+
+    /// Writes a request down behind everything that was called before it. This
+    /// waits for nothing, so the app can end at any moment from here on, and no
+    /// older property ever replaces a newer one.
+    ///
+    /// What comes after a login waits with it: the server would hear of the new
+    /// user from this request, and only then that it is the one it knows.
+    private func lineUp(_ path: String, _ payload: (some UserPayload)?) -> (request: PendingRequest, isWritten: Bool)? {
+        guard let payload, let body = encode(payload, for: path) else { return nil }
+        let request = PendingRequest(path: path, body: body)
+        let isWritten = waitsWithLogin(request) || queue.append(request)
+        if isWritten { noteReported(request) }
+        return (request, isWritten)
+    }
+
+    /// Sends everything up to and with this request.
+    private func sendLine(to request: PendingRequest, isWritten: Bool) async {
         await sendLogins()
-        if loginIsQueued {
-            await flush()
-            // One may have come meanwhile.
-            await sendLogins()
-        }
-        // Its user may have logged in while it waited.
-        payload.appUserId = currentId(of: payload.appUserId)
-        guard let body = encode(payload, for: path) else { return }
-        if loginIsWaiting {
-            enqueue(path, body)
+        await flush(patient: isWritten)
+        guard isWritten else { return await sendUnwritten(request) }
+        let left = queue.load()
+        guard left.contains(request) else { return }
+        log.info("queued \(request.path) for later delivery")
+        guard left.first != request, !loginIsWaiting else { return }
+        // The server may fail on an older one, and go on doing so. That must not
+        // hold up everything new, so this one gets a try of its own. It stays in
+        // line, because it has to come after the older ones in the end.
+        requestTookOff()
+        defer { requestLanded() }
+        _ = await deliver(path: request.path, attempts: 1, body: { currentBody(of: request) })
+    }
+
+    /// Storage did not take it, so the server gets it now or nobody does.
+    func sendUnwritten(_ request: PendingRequest) async {
+        requestTookOff()
+        defer { requestLanded() }
+        if !loginIsQueued, await deliver(path: request.path, body: request.body, attempts: 3) {
+            noteReported(request)
         } else {
-            requestTookOff()
-            await deliverOrQueue(path, body)
-            requestLanded()
+            log.warn("\(request.path) is lost: it cannot be written down, and the server does not get it")
         }
     }
 
-    /// Like `send`, but never ahead of the queue: with a backlog that will not
-    /// drain right now, the request joins the end of it. Returns false when
-    /// neither the server nor the queue took it.
+    /// For what is written down elsewhere until then. Never ahead of the queue:
+    /// with a backlog that will not drain right now, the request joins the end
+    /// of it. Returns false when neither the server nor the queue took it.
     func sendBehindQueue(_ path: String, _ payload: some Encodable) async -> Bool {
         guard let body = encode(payload, for: path) else { return true }
         await flush()
-        return queue.load().isEmpty ? await deliverOrQueue(path, body) : enqueue(path, body)
-    }
-
-    @discardableResult
-    private func deliverOrQueue(_ path: String, _ body: Data) async -> Bool {
-        guard await deliver(path: path, body: body, attempts: 3) else { return enqueue(path, body) }
+        guard queue.load().isEmpty, await deliver(path: path, body: body, attempts: 3) else {
+            return enqueue(path, body)
+        }
         await flush()
         return true
     }

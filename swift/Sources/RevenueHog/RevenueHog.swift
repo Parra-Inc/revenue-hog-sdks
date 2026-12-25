@@ -130,7 +130,7 @@ public enum RevenueHog {
 
     /// Attaches flat string key/values to the current user's profile.
     public static func setAttributes(_ attributes: [String: String]) {
-        send(HogClient.identifyPath) { await $0.attributesPayload(attributes) }
+        send(HogClient.identifyPath) { $0.attributesPayload(attributes) }
     }
 
     /// Sets typed user properties (for example `["cook_frequency": "daily",
@@ -140,7 +140,7 @@ public enum RevenueHog {
     /// that key. Up to 20 per call and 32 distinct keys per app; extra keys
     /// are dropped by the server. Retried and queued offline like events.
     public static func setUserProperties(_ properties: [String: PropertyValue?]) {
-        send(HogClient.propertiesPath) { await $0.propertiesPayload(properties) }
+        send(HogClient.propertiesPath) { $0.propertiesPayload(properties) }
     }
 
     /// Manually links a purchase to the current user. Only needed when
@@ -152,7 +152,7 @@ public enum RevenueHog {
         originalTransactionId: String, productId: String? = nil, jws: String? = nil
     ) {
         send(HogClient.attributePath) {
-            await $0.attributionPayload(originalTransactionId, productId: productId, jws: jws)
+            $0.attributionPayload(originalTransactionId, productId: productId, jws: jws)
         }
     }
 
@@ -398,11 +398,8 @@ public enum RevenueHog {
     /// Makes a request in the order of the calls, because it is about the
     /// current user, and sends it without holding up the next one.
     private static func send<Payload: UserPayload>(
-        _ path: String, _ payload: @escaping @Sendable (HogClient) async -> Payload?
+        _ path: String, _ payload: @escaping @Sendable (isolated HogClient) -> Payload?
     ) {
-        inOrder { client in
-            let payload = await payload(client)
-            Task { await client.send(path, payload) }
-        }
+        inOrder { client in await client.post(path, payload) }
     }
 }

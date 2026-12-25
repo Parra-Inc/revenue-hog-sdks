@@ -561,7 +561,7 @@ export class HogClient {
   /** A sign-in ended, says the app. `other` stands for a provider that has no name here. */
   signInFinished(provider: SignInProvider, result: SignInResult): Promise<void> {
     if (!SIGN_IN_RESULTS.includes(result)) {
-      this.log.warn(`signInFinished: the result has to be one of ${SIGN_IN_RESULTS.join(', ')}, ignored`);
+      this.log.warn(`signInFinished ignored: the result has to be one of ${SIGN_IN_RESULTS.join(', ')}`);
       return Promise.resolve();
     }
     const known = SIGN_IN_PROVIDERS.includes(provider) ? provider : 'other';

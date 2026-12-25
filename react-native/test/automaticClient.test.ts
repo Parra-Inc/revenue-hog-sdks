@@ -748,7 +748,7 @@ describe('what the app says about a sign-in', () => {
       await app.client.signInFinished('google', result as never);
     }
     expect(log).toHaveBeenCalledTimes(5);
-    expect(log.mock.calls[0]![0]).toContain('has to be one of finished, cancelled, failed');
+    expect(log.mock.calls[0]!.join(' ')).toMatch(/has to be one of finished, cancelled, failed$/);
     log.mockRestore();
     await app.client.flush();
     expect(app.sent()).toEqual([]);

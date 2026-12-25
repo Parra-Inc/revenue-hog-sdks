@@ -314,6 +314,7 @@ export class SessionTracker {
     session.leftFrom = undefined;
     if (record?.user === this.user && record.day === session.day) {
       this.counting = { record, since: at };
+      record.widgets = this.process.widgets ?? record.widgets;
       if (isNew) {
         record.sessions += 1;
         if (session.cold) record.cold += 1;

@@ -738,6 +738,21 @@ describe('SessionTracker: widgets and launch time', () => {
     expect(await app.tracker.unsent()).toMatchObject([{ widgets: 99 }]);
   });
 
+  it('has the number that arrives just before the next session of the day', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.widgets(1);
+    await app.leave();
+    app.wait(3600);
+    await app.tracker.widgets(2);
+    await app.comeBack();
+    expect(await app.tracker.unsent()).toMatchObject([{ sessions: 2, widgets: 2 }]);
+    // Until somebody looks again, the last number of the day stands.
+    await app.leave();
+    await app.relaunch();
+    expect(await app.tracker.unsent()).toMatchObject([{ sessions: 3, widgets: 2 }]);
+  });
+
   it('knows the widgets of an earlier look when a new record begins', async () => {
     const app = phone();
     await app.tracker.widgets(2); // before the app is in front

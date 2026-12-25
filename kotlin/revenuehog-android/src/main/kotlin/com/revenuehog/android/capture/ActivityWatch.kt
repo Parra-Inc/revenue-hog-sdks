@@ -1,4 +1,4 @@
-package com.revenuehog.android
+package com.revenuehog.android.capture
 
 import android.app.Activity
 import android.app.Application
@@ -8,6 +8,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 /** Callbacks for the app's activities that any thread may switch on and off. */
 internal abstract class ActivityWatch(private val app: Application) : Application.ActivityLifecycleCallbacks {
     private val watching = AtomicBoolean()
+
+    protected val isWatching: Boolean get() = watching.get()
 
     open fun start() {
         if (watching.compareAndSet(false, true)) app.registerActivityLifecycleCallbacks(this)

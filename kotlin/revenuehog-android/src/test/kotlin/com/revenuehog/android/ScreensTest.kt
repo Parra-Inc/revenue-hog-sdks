@@ -1,6 +1,8 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.capture.OwnApp
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class ScreensTest {
@@ -169,5 +171,13 @@ class ScreensTest {
         assertEquals("nothing waits any more", emptyList<String>(), shown { screens.settle(2) })
         assertEquals(listOf("AboutActivity"), shown { open(2, "AboutActivity") })
         assertEquals("still named by the app", emptyList<String>(), shown { open(3, "MainActivity") })
+    }
+
+    @Test
+    fun `a screen goes by the last part of the class, if it is one of the app's own`() {
+        val app = OwnApp("com.acme.notes")
+        assertEquals("PaywallActivity", app.screenName("com.acme.notes.billing.PaywallActivity"))
+        assertEquals("Inner", app.screenName("com.acme.notes.MainActivity\$Inner"))
+        assertNull(app.screenName("com.android.billingclient.api.ProxyBillingActivity"))
     }
 }

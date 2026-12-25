@@ -1,4 +1,4 @@
-package com.revenuehog.android
+package com.revenuehog.android.capture
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -67,14 +67,6 @@ class OwnAppTest {
         assertEquals("uk.co.acme", OwnApp.owner("uk.co.acme.notes"))
         assertEquals("io.github.someone", OwnApp.owner("io.github.someone.notes"))
         for (name in listOf("", "notes", "io.github", "uk.co")) assertNull(name, OwnApp.owner(name))
-    }
-
-    @Test
-    fun `a screen goes by the last part of the class`() {
-        val app = app("com.acme.notes")
-        assertEquals("PaywallActivity", app.screenName("com.acme.notes.billing.PaywallActivity"))
-        assertEquals("Inner", app.screenName("com.acme.notes.MainActivity\$Inner"))
-        assertNull(app.screenName("com.android.billingclient.api.ProxyBillingActivity"))
     }
 
     // ── domains ─────────────────────────────────────────────────────────────

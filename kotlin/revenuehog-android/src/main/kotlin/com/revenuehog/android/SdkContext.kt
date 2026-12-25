@@ -4,7 +4,6 @@ import android.app.LocaleManager
 import android.app.NotificationManager
 import android.content.Context
 import android.content.pm.PackageManager
-import android.content.pm.verify.domain.DomainVerificationManager
 import android.os.Build
 import java.util.TimeZone
 
@@ -120,20 +119,6 @@ internal object AndroidContext {
         }
         ContextMappers.installSource(installer)
     }.getOrNull()
-
-    /** The class of the activity behind the app's icon, also where the icon is an alias for it. */
-    fun launcherClass(app: Context): String? = runCatching {
-        val pm = app.packageManager
-        val intent = pm.getLaunchIntentForPackage(app.packageName) ?: pm.getLeanbackLaunchIntentForPackage(app.packageName)
-        intent?.component?.let { pm.getActivityInfo(it, 0) }?.let { it.targetActivity ?: it.name }
-    }.getOrNull()
-
-    /** The domains whose links the app opens, from its manifest. Android 12 and later tell. */
-    fun linkDomains(app: Context): Collection<String> = runCatching {
-        if (Build.VERSION.SDK_INT < 31) return emptyList()
-        app.getSystemService(DomainVerificationManager::class.java)
-            ?.getDomainVerificationUserState(app.packageName)?.hostToStateMap?.keys
-    }.getOrNull().orEmpty()
 
     fun openContext(app: Context): OpenContext = OpenContext(
         timeZone = runCatching { ContextMappers.nonEmpty(TimeZone.getDefault().id) }.getOrNull(),

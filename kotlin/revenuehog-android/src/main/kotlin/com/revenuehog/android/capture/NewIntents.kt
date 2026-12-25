@@ -1,4 +1,4 @@
-package com.revenuehog.android
+package com.revenuehog.android.capture
 
 import android.app.Activity
 import android.content.Intent

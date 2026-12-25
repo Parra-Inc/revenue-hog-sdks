@@ -1,5 +1,7 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.capture.LinkRules
+import com.revenuehog.android.capture.OwnApp
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -296,26 +298,13 @@ internal class HogClient(
     fun notificationOpened(cold: Boolean, remote: Boolean?, button: Boolean?) =
         recordAutomatic(AutomaticGate.NOTIFICATION_OPENED, mapOf("cold" to cold, "button" to button, "remote" to remote))
 
-    /**
-     * A link opened the app. [LinkRules] says what is kept of it. [activity] is
-     * the class that got it, where the SDK saw that: libraries bring activities
-     * of their own for the way back from a payment or a sign-in, and what those
-     * get is no open from outside.
-     */
+    /** A link opened the app. [activity] is the class that got it, where the SDK saw that. See [LinkRules.event]. */
     fun openedFromLink(address: String, cold: Boolean, activity: String? = null) {
         val at = now()
         automaticTask { tick ->
+            // It can ask the system, so not for something that is switched off.
             if (!automatic.allows(AutomaticGate.LINK_OPENED)) return@automaticTask
-            if (activity != null && !app.wrote(activity)) return@automaticTask
-            val link = LinkRules.read(address) ?: return@automaticTask
-            val properties = mapOf(
-                "cold" to cold,
-                "kind" to link.kind,
-                "host" to link.host?.let(app::domainOf)?.takeIf { it.length <= MAX_HOST },
-                "source" to link.source,
-                "campaign" to link.campaign,
-            )
-            record(AutomaticGate.LINK_OPENED, properties, at, tick)
+            LinkRules.event(address, cold, activity, app)?.let { record(AutomaticGate.LINK_OPENED, it, at, tick) }
         }
     }
 
@@ -1226,9 +1215,6 @@ internal class HogClient(
 
         /** How long a started purchase lends its product to an outcome that names none. */
         const val PURCHASE_WINDOW_MS = 30 * 60_000L
-
-        /** The server takes no longer domain. */
-        const val MAX_HOST = 100
         const val PAYWALL_TIMEOUT_MS = 2_500
     }
 }

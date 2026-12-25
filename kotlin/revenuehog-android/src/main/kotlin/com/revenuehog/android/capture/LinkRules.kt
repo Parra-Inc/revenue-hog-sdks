@@ -1,4 +1,4 @@
-package com.revenuehog.android
+package com.revenuehog.android.capture
 
 import java.net.URLDecoder
 
@@ -13,6 +13,25 @@ internal data class OpenedLink(
 
 /** Reads links that opened the app. Nothing here touches Android, and nothing keeps the link. */
 internal object LinkRules {
+    /**
+     * The properties of the event for a link, or null when it does not count.
+     * [activity] is the class that got it, where somebody saw that: libraries
+     * bring activities of their own for the way back from a payment or a
+     * sign-in, and what those get is no open from outside. [app] can ask the
+     * system, so not on the main thread.
+     */
+    fun event(address: String, cold: Boolean, activity: String?, app: OwnApp): Map<String, Any>? {
+        if (activity != null && !app.wrote(activity)) return null
+        val link = read(address) ?: return null
+        return listOfNotNull(
+            "cold" to cold,
+            "kind" to link.kind,
+            link.host?.let(app::domainOf)?.takeIf { it.length <= MAX_HOST }?.let { "host" to it },
+            link.source?.let { "source" to it },
+            link.campaign?.let { "campaign" to it },
+        ).toMap()
+    }
+
     /** Null when [address] is not a link from outside: a file, or the way back from a sign-in the app began. */
     fun read(address: String): OpenedLink? {
         val scheme = address.substringBefore(':', "").lowercase()
@@ -70,4 +89,7 @@ internal object LinkRules {
     private val CALLBACK_PREFIXES = listOf("com.googleusercontent.apps.", "msauth.", "db-")
     private val TOKENS = listOf("access_token", "id_token", "oauth_token", "oauth_verifier", "SAMLResponse")
     private val TAG = Regex("[\\p{L}\\p{M}\\p{N} ._+-]{1,40}")
+
+    /** The server takes no longer domain. */
+    private const val MAX_HOST = 100
 }

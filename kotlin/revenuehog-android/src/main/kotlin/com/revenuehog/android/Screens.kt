@@ -1,5 +1,11 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.capture.OwnApp
+
+/** The name of an activity's class as a screen, or null for one the app did not write. */
+internal fun OwnApp.screenName(className: String): String? =
+    if (wrote(className)) className.substringAfterLast('.').substringAfterLast('$') else null
+
 /**
  * Works out which screen is showing. An activity goes by the name of its
  * class, until the app gives the screen a name of its own with

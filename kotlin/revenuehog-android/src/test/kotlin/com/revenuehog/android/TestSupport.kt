@@ -1,5 +1,6 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.capture.OwnApp
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.CountDownLatch

@@ -33,8 +33,9 @@ internal interface Memory {
  * its [Group].
  *
  * The files in this package use only Android and Kotlin's standard library,
- * because the React Native SDK ships a copy of them. Keep it that way, and to
- * what Android 14's SDK and Android 6 have.
+ * and one of them AndroidX ([NewIntents]), because the React Native SDK ships
+ * a copy of them. Keep it that way, and to what Android 14's SDK and Android 6
+ * have.
  *
  * All functions may be called from any thread, and take effect in the order
  * they were called.

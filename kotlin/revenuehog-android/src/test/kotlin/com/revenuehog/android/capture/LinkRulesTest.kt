@@ -1,4 +1,4 @@
-package com.revenuehog.android
+package com.revenuehog.android.capture
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

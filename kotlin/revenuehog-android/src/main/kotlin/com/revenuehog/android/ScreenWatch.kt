@@ -5,6 +5,7 @@ import android.app.Application
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import com.revenuehog.android.capture.ActivityWatch
 
 /**
  * Tells [Screens] about the app's activities. The work happens off the main

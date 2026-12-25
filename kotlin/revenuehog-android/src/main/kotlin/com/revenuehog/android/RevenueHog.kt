@@ -16,8 +16,12 @@ import android.util.Log
 import android.view.View
 import android.view.WindowManager
 import android.view.inspector.WindowInspector
+import com.revenuehog.android.capture.ActivityWatch
 import com.revenuehog.android.capture.AutomaticCapture
 import com.revenuehog.android.capture.Memory
+import com.revenuehog.android.capture.Openings
+import com.revenuehog.android.capture.OwnApp
+import com.revenuehog.android.capture.Presence
 import com.revenuehog.android.capture.StartedActivities
 import java.util.Locale
 import java.util.concurrent.Executor
@@ -77,7 +81,9 @@ object RevenueHog {
     @Volatile
     private var watchers: Watchers? = null
 
-    private val presence = Presence()
+    /** The one of the process, as soon as something needs it. */
+    @Volatile
+    private var presence = Presence()
 
     @Volatile
     private var launch: Launch? = null
@@ -128,14 +134,8 @@ object RevenueHog {
 
     private fun moved(change: StartedActivities.Change) {
         when (change) {
-            StartedActivities.Change.FOREGROUND -> {
-                presence.appeared(SystemClock.elapsedRealtime())
-                client?.enteredForeground()
-            }
-            StartedActivities.Change.BACKGROUND -> {
-                presence.left()
-                client?.enteredBackground()
-            }
+            StartedActivities.Change.FOREGROUND -> client?.enteredForeground()
+            StartedActivities.Change.BACKGROUND -> client?.enteredBackground()
             StartedActivities.Change.NONE -> {}
         }
     }
@@ -186,9 +186,8 @@ object RevenueHog {
                     created.enteredForeground()
                 } else if (Build.VERSION.SDK_INT >= 29 && WindowInspector.getGlobalWindowViews().any(::isVisibleActivity)) {
                     moved(activities.assumeShown())
-                    // For how long nobody knows, but nothing that comes now opened it.
-                    presence.appeared(0)
                 }
+                if (activities.onScreen) presence.assume(onScreen = true)
             }
         }
     }
@@ -298,11 +297,7 @@ object RevenueHog {
                 elapsed = { SystemClock.elapsedRealtime() },
                 sessions = sessions ?: Sessions(store, { System.currentTimeMillis() }).also { sessions = it },
                 onAutomaticEvents = { enabled -> if (enabled) watching?.start() else watching?.stop() },
-                app = OwnApp(
-                    app.packageName.orEmpty(),
-                    launcherClass = { AndroidContext.launcherClass(app) },
-                    linkDomains = { AndroidContext.linkDomains(app) },
-                ),
+                app = OwnApp.of(app),
             )
             watchers = watching
             client = created
@@ -346,9 +341,19 @@ object RevenueHog {
         return Watchers(
             capture,
             listOfNotNull(
-                if (opens) Openings(app, presence, { SystemClock.elapsedRealtime() }) { client } else null,
+                if (opens) openings(app) else null,
                 if (AutomaticEvent.SCREENS in groups) ScreenWatch(app) { client } else null,
             ),
+        )
+    }
+
+    private fun openings(app: Application): Openings {
+        presence = Presence.of(app)
+        return Openings(
+            app,
+            presence,
+            pushOpened = { _, cold, _ -> client?.notificationOpened(cold, remote = true, button = false) },
+            linkOpened = { address, activity, cold, _ -> client?.openedFromLink(address, cold, activity) },
         )
     }
 

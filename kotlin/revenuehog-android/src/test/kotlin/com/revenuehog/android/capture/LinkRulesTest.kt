@@ -60,7 +60,7 @@ class LinkRulesTest {
 
     @Test
     fun `the way back from a sign-in, by its scheme`() {
-        for (scheme in listOf("fb1234567890", "com.googleusercontent.apps.123-abc", "msauth.com.acme.notes", "msauth", "db-abc123")) {
+        for (scheme in listOf("fb1234567890", "fb1234567890pro", "com.googleusercontent.apps.123-abc", "msauth.com.acme.notes", "msauth", "db-abc123")) {
             assertTrue(scheme, LinkRules.isSignIn(scheme, emptySet()))
             assertNull(scheme, LinkRules.read("$scheme://auth"))
         }
@@ -73,18 +73,59 @@ class LinkRulesTest {
     fun `the way back from a sign-in, by its parameters`() {
         for (names in listOf(
             setOf("code", "state"), setOf("error", "state", "error_description"), setOf("access_token"), setOf("id_token"),
-            setOf("oauth_token", "oauth_verifier"), setOf("oauth_verifier"), setOf("SAMLResponse", "RelayState"),
+            setOf("oauth_token", "oauth_verifier"), setOf("oauth_verifier"), setOf("samlresponse", "relaystate"),
         )) assertTrue("$names", LinkRules.isSignIn("acme", names))
-        for (names in listOf(setOf("code"), setOf("state"), setOf("error"), setOf("token"), setOf("Code", "State"), emptySet())) {
+        for (names in listOf(setOf("code"), setOf("state"), setOf("error"), setOf("token"), emptySet())) {
             assertFalse("$names", LinkRules.isSignIn("acme", names))
         }
+        assertNull(LinkRules.read("acme://auth?code=abc&state="))
+        assertNull(LinkRules.read("acme://auth?SAMLResponse=abc&RelayState=1"))
+        assertEquals("a voucher is no sign-in", "acme.com", host("https://acme.com/redeem?code=XMAS"))
     }
 
     @Test
     fun `a provider may put its answer behind the #`() {
         assertNull(LinkRules.read("https://acme.com/callback#access_token=abc&token_type=bearer"))
         assertNull(LinkRules.read("acme://auth?state=1#code=abc"))
-        assertNull(LinkRules.read("acme://auth?code=abc&state="))
-        assertEquals("a voucher is no sign-in", "acme.com", host("https://acme.com/redeem?code=XMAS"))
+        // An app that is a web page inside has a path and a question mark there.
+        assertNull(LinkRules.read("x://y#/callback?code=1&state=2"))
+        assertNull(LinkRules.read("https://acme.com/#/callback?id_token=abc"))
+        assertEquals("acme.com", host("https://acme.com/#/orders?id=81"))
+    }
+
+    @Test
+    fun `how Expo finds the computer that an app is developed on`() {
+        for (address in listOf(
+            "exp://192.168.1.2:8081", "exps://u.expo.dev/1", "exp+acme://expo-development-client/?url=http%3A%2F%2F192.168.1.2%3A8081",
+            "acme://expo-development-client/?url=http%3A%2F%2F192.168.1.2%3A8081",
+        )) assertNull(address, LinkRules.read(address))
+        assertEquals("app", LinkRules.read("expenses://orders")?.kind)
+    }
+
+    // ── the event ───────────────────────────────────────────────────────────
+
+    private val acme = OwnApp("com.acme.notes", linkDomains = { listOf("acme.com", "${"a".repeat(97)}.com") })
+
+    @Test
+    fun `the event holds what there is and nothing empty`() {
+        assertEquals(
+            mapOf("cold" to true, "kind" to "web", "host" to "acme.com", "campaign" to "spring"),
+            LinkRules.event("https://acme.com/orders?utm_campaign=spring", cold = true, activity = null, acme),
+        )
+        assertEquals(
+            mapOf("cold" to false, "kind" to "web"),
+            LinkRules.event("https://example.com/", cold = false, "com.acme.notes.MainActivity", acme),
+        )
+        assertEquals(
+            "too long for the server",
+            mapOf("cold" to false, "kind" to "web"),
+            LinkRules.event("https://${"a".repeat(97)}.com/", cold = false, activity = null, acme),
+        )
+    }
+
+    @Test
+    fun `there is none for the way back from a library's page`() {
+        assertNull(LinkRules.event("acme://paid", cold = false, "com.stripe.android.StripeBrowserLauncherActivity", acme))
+        assertNull(LinkRules.event("content://media/1", cold = true, activity = null, acme))
     }
 }

@@ -36,6 +36,8 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 ### Fixed
 - Android: when only the home screen needed the app's process, for a widget that
   shows a list, the SDK reported an open of the app.
+- Swift: a share could count twice when another SDK wraps the share sheet's
+  handler too.
 
 ## 0.11.0 (2026-12-24)
 

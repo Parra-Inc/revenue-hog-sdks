@@ -2,14 +2,42 @@
  * Sessions: how often and how long the app is used, kept as running totals per
  * user and UTC day (see "Sessions" in docs/automatic-events.md). When the app is
  * left comes from AppState, so it works in Expo Go too, and on Android from the
- * native module where there is one (see capture.ts).
+ * native module where there is one (see capture.ts). The same records hold the
+ * screens people saw, the widgets in use and the time launches took.
  */
+import {
+  LAUNCH_TIME,
+  SCREENS,
+  SESSIONS,
+  WIDGETS,
+  type AutomaticEventGate,
+  type AutomaticSwitch,
+} from './automaticEvents';
 import { utcDay } from './churnSurvey';
-import { hexKey } from './ids';
 import type { Logger } from './logger';
+import {
+  addExit,
+  addLaunch,
+  addView,
+  decode,
+  dropParts,
+  encode,
+  encodeScreens,
+  isAccepted,
+  namesScreens,
+  newRecord,
+  numbersOf,
+  totalsOf,
+  widgetCount,
+  type SessionRecord,
+  type SessionTotals,
+} from './sessionRecords';
 import type { StorageAdapter } from './types';
 
+export type { SessionTotals } from './sessionRecords';
+
 const SESSIONS_KEY = 'rh_sessions';
+const SCREENS_KEY = 'rh_screens';
 /** Coming back this soon continues the session. */
 const CONTINUES_MS = 30_000;
 /** See `inFrontUntil`. */
@@ -18,34 +46,6 @@ const DAY_MS = 86_400_000;
 /** The server takes nothing older. */
 const MAX_AGE_MS = 7 * DAY_MS;
 const MAX_RECORDS = 14;
-/** The server refuses a record above these. */
-const MAX_SESSIONS = 1000;
-const MAX_SECONDS = 86_400;
-
-/** One record as it is sent. */
-export interface SessionTotals {
-  appUserId: string;
-  /** The UTC day the sessions started on, YYYY-MM-DD. */
-  day: string;
-  key: string;
-  sessions: number;
-  /** How many of them were the first of their process. */
-  cold: number;
-  /** Time in the foreground, all of them together. */
-  seconds: number;
-}
-
-/** One record as it is kept: in milliseconds, so that many short visits add up. */
-interface SessionRecord {
-  user: string;
-  day: string;
-  key: string;
-  sessions: number;
-  cold: number;
-  ms: number;
-  /** The numbers the server accepted last, as `numbersOf` writes them. */
-  accepted?: string;
-}
 
 /**
  * What belongs to the process and not to one `configure()`: calling that again
@@ -57,7 +57,19 @@ export interface SessionProcess {
   /** A session was seen, so the next one is not the first of this process. */
   seen: boolean;
   /** The session that is running, or that was left at `leftAt` and may still go on. */
-  session?: { day: string; cold: boolean; leftAt?: number };
+  session?: {
+    day: string;
+    cold: boolean;
+    leftAt?: number;
+    /** The screen that got an exit then, which coming back takes away again. */
+    leftFrom?: string;
+  };
+  /** The screen that is showing, and whether this session has a view of it. */
+  screen?: { name: string; counted: boolean };
+  /** How many widgets there were at the last look. */
+  widgets?: number;
+  /** The time this launch took, until there is a session to count it with. */
+  launchMs?: unknown;
 }
 
 export function newSessionProcess(): SessionProcess {
@@ -70,8 +82,8 @@ export interface SessionDeps {
   storage: StorageAdapter;
   now: () => number;
   log: Logger;
-  /** Whether sessions may be counted and sent right now. */
-  allowed: () => Promise<boolean>;
+  /** Says what may be counted and sent right now. */
+  gate: Pick<AutomaticEventGate, 'load' | 'allows' | 'forbids'>;
   appUserId: () => Promise<string>;
   process?: SessionProcess;
 }
@@ -79,6 +91,8 @@ export interface SessionDeps {
 export class SessionTracker {
   private readonly process: SessionProcess;
   private records: SessionRecord[] | undefined;
+  /** What storage has under `SCREENS_KEY`, `''` for nothing. Undefined until that was read. */
+  private storedScreens: string | undefined;
   private user: string | undefined;
   private foreground = false;
   /** Since when the app is only inactive, while it is. */
@@ -134,6 +148,34 @@ export class SessionTracker {
     });
   }
 
+  /** The app shows this screen now. The same one again is no new view. */
+  screen(name: string): Promise<void> {
+    return this.run(async () => {
+      const { process } = this;
+      if (!(await this.allows(SCREENS)) || process.screen?.name === name) return;
+      process.screen = { name, counted: false };
+      this.countView();
+    });
+  }
+
+  /** So many of the app's widgets are in use now. */
+  widgets(count: unknown): Promise<void> {
+    return this.run(async () => {
+      if (!(await this.allows(WIDGETS))) return;
+      this.process.widgets = widgetCount(count) ?? this.process.widgets;
+      if (this.counting) this.counting.record.widgets = this.process.widgets;
+    });
+  }
+
+  /** The app was started for somebody to see it, and that took so many milliseconds. */
+  launched(ms: unknown): Promise<void> {
+    return this.run(async () => {
+      if (!(await this.allows(LAUNCH_TIME))) return;
+      this.process.launchMs = ms;
+      this.countLaunch();
+    });
+  }
+
   /** The records whose latest numbers, up to this moment, the server does not have yet. */
   async unsent(): Promise<SessionTotals[]> {
     const at = this.deps.now();
@@ -143,7 +185,7 @@ export class SessionTracker {
       await this.load();
       this.addTime(this.inFrontUntil(at));
       out = this.keep()
-        .filter((record) => record.accepted !== numbersOf(totalsOf(record)))
+        .filter((record) => !isAccepted(record))
         .map(totalsOf);
     });
     return out;
@@ -204,6 +246,7 @@ export class SessionTracker {
     } else {
       process.session = { day: utcDay(at), cold: !process.seen };
       process.seen = true;
+      if (process.screen) process.screen.counted = false;
     }
     if (await this.mayCount()) await this.count(at, !goesOn);
   }
@@ -214,9 +257,13 @@ export class SessionTracker {
     this.foreground = false;
     const leftAt = this.inFrontUntil(at);
     this.inactiveAt = undefined;
-    if (this.process.session) this.process.session.leftAt = leftAt;
+    const { session, screen } = this.process;
+    if (session) session.leftAt = leftAt;
     if (!this.counting) return;
     this.addTime(leftAt);
+    if (session && screen?.counted && addExit(this.counting.record, screen.name, 1)) {
+      session.leftFrom = screen.name;
+    }
     this.counting = undefined;
     await this.save();
   }
@@ -232,11 +279,28 @@ export class SessionTracker {
     return this.inactiveAt === undefined ? at : Math.min(at, this.inactiveAt + MAX_INACTIVE_MS);
   }
 
-  /** Whether sessions may be counted. When not, what was counted before goes too. */
+  private async allows(name: AutomaticSwitch): Promise<boolean> {
+    await this.deps.gate.load();
+    return this.deps.gate.allows(name);
+  }
+
+  /**
+   * Whether sessions may be counted. When not, what was counted before goes
+   * too, and otherwise the parts of it that are switched off by themselves.
+   */
   private async mayCount(): Promise<boolean> {
-    if (await this.deps.allowed()) return true;
-    if (this.counting || (await this.load()).length > 0) await this.forget();
-    return false;
+    const { gate } = this.deps;
+    const mayCount = await this.allows(SESSIONS);
+    const records = await this.load();
+    if (mayCount) {
+      if (!gate.allows(WIDGETS)) this.process.widgets = undefined;
+      if (!gate.allows(LAUNCH_TIME)) this.process.launchMs = undefined;
+      if (!gate.allows(SCREENS)) this.forgetScreen();
+      records.forEach((record) => dropParts(record, (part) => gate.allows(part)));
+    } else if (gate.forbids(SESSIONS) && (this.counting || records.length > 0)) {
+      await this.forget();
+    }
+    return mayCount;
   }
 
   /** Counts foreground time from `at` on, and one session more when it is a new one. */
@@ -246,32 +310,50 @@ export class SessionTracker {
     const records = await this.load();
     this.user ??= await this.deps.appUserId();
     const record = records[records.length - 1];
+    const { leftFrom } = session;
+    session.leftFrom = undefined;
     if (record?.user === this.user && record.day === session.day) {
       this.counting = { record, since: at };
-      if (!isNew) return;
-      record.sessions += 1;
-      if (session.cold) record.cold += 1;
+      if (isNew) {
+        record.sessions += 1;
+        if (session.cold) record.cold += 1;
+      }
+      // Back in the same session, the app was not left after all.
+      const isBack = leftFrom !== undefined && addExit(record, leftFrom, -1);
+      const isSeen = this.countView();
+      if (!isNew && !isBack && !isSeen) return;
     } else {
       this.begin(at, this.user);
     }
+    this.countLaunch();
     // Stored before anything else happens, so a crash still counts the session.
     await this.save();
   }
 
-  /** A new record, with the running session as its first. */
+  /** A new record, with the running session as its first. The widgets and the screen are the same as before. */
   private begin(at: number, user: string): void {
-    const { session } = this.process;
+    const { session, screen, widgets } = this.process;
     if (!session || !this.records) return;
-    const record: SessionRecord = {
-      user,
-      day: session.day,
-      key: hexKey(),
-      sessions: 1,
-      cold: session.cold ? 1 : 0,
-      ms: 0,
-    };
+    const record = newRecord(user, session.day, session.cold, widgets);
     this.records.push(record);
     this.counting = { record, since: at };
+    if (screen) screen.counted = false;
+    this.countView();
+  }
+
+  /** Counts a view of the screen that is showing, unless this session has it. Returns whether it did. */
+  private countView(): boolean {
+    const { counting, process } = this;
+    if (!counting || !process.screen || process.screen.counted) return false;
+    process.screen.counted = true;
+    addView(counting.record, process.screen.name);
+    return true;
+  }
+
+  private countLaunch(): void {
+    if (!this.counting || this.process.launchMs === undefined) return;
+    addLaunch(this.counting.record, this.process.launchMs);
+    this.process.launchMs = undefined;
   }
 
   /** Adds the time since the last addition. A clock that was changed adds a day at most, and nothing below zero. */
@@ -281,15 +363,37 @@ export class SessionTracker {
     this.counting.since = until;
   }
 
-  private forget(): Promise<void> {
+  private async forget(): Promise<void> {
+    const { storage } = this.deps;
     this.records = [];
     this.counting = undefined;
-    return this.deps.storage.removeItem(SESSIONS_KEY);
+    this.process.widgets = this.process.launchMs = undefined;
+    this.forgetScreen();
+    // First, because only the other value says that there is this one.
+    if (this.storedScreens !== '') await storage.removeItem(SCREENS_KEY);
+    this.storedScreens = '';
+    await storage.removeItem(SESSIONS_KEY);
+  }
+
+  private forgetScreen(): void {
+    this.process.screen = undefined;
+    if (this.process.session) this.process.session.leftFrom = undefined;
   }
 
   private async load(): Promise<SessionRecord[]> {
-    this.records ??= decode(await this.deps.storage.getItem(SESSIONS_KEY));
+    if (this.records) return this.records;
+    const raw = await this.deps.storage.getItem(SESSIONS_KEY);
+    this.storedScreens = namesScreens(raw) ? await this.readScreens() : '';
+    this.records = decode(raw, this.storedScreens);
     return this.records;
+  }
+
+  private async readScreens(): Promise<string> {
+    try {
+      return (await this.deps.storage.getItem(SCREENS_KEY)) ?? '';
+    } catch {
+      return '{}'; // they are there, and the sessions go on without them
+    }
   }
 
   /**
@@ -302,18 +406,34 @@ export class SessionTracker {
     const oldest = utcDay(this.deps.now() - MAX_AGE_MS);
     this.records = records
       .filter(
-        (record, i) =>
-          record.day >= oldest &&
-          (i === records.length - 1 || record.accepted !== numbersOf(totalsOf(record)))
+        (record, i) => record.day >= oldest && (i === records.length - 1 || !isAccepted(record))
       )
       .slice(-MAX_RECORDS);
     return this.records;
   }
 
   private async save(): Promise<void> {
+    const { storage } = this.deps;
     const records = this.keep();
-    if (records.length === 0) await this.deps.storage.removeItem(SESSIONS_KEY);
-    else await this.deps.storage.setItem(SESSIONS_KEY, encode(records));
+    await this.saveScreens(encodeScreens(records));
+    if (records.length === 0) await storage.removeItem(SESSIONS_KEY);
+    else await storage.setItem(SESSIONS_KEY, encode(records, this.storedScreens !== ''));
+  }
+
+  /**
+   * Writes the screens when they changed. If that fails the sessions are stored
+   * all the same, and the screens stay as they were stored before.
+   */
+  private async saveScreens(screens: string): Promise<void> {
+    if (screens === this.storedScreens) return;
+    const { log, storage } = this.deps;
+    try {
+      if (screens === '') await storage.removeItem(SCREENS_KEY);
+      else await storage.setItem(SCREENS_KEY, screens);
+      this.storedScreens = screens;
+    } catch (e) {
+      log.debug(`sessions: screens not stored, ${messageOf(e)}`);
+    }
   }
 
   /** One thing after the other; never rejects. */
@@ -321,67 +441,12 @@ export class SessionTracker {
     this.process.chain = this.process.chain
       .then(() => (this.stopped ? undefined : work()))
       .catch((e) => {
-        this.deps.log.debug(`sessions: ${e instanceof Error ? e.message : String(e)}`);
+        this.deps.log.debug(`sessions: ${messageOf(e)}`);
       });
     return this.process.chain;
   }
 }
 
-function totalsOf(record: SessionRecord): SessionTotals {
-  const sessions = Math.min(record.sessions, MAX_SESSIONS);
-  return {
-    appUserId: record.user,
-    day: record.day,
-    key: record.key,
-    sessions,
-    cold: Math.min(record.cold, sessions),
-    seconds: Math.min(Math.floor(record.ms / 1000), MAX_SECONDS),
-  };
-}
-
-function numbersOf(totals: SessionTotals): string {
-  return `${totals.sessions}/${totals.cold}/${totals.seconds}`;
-}
-
-/**
- * The stored form is short, because a secure store may take 2 KB per value and
- * is slow: each user ID once, then one row per record. 14 rows of one user are
- * about 700 characters.
- */
-interface Stored {
-  users: string[];
-  rows: [user: number, day: string, key: string, sessions: number, cold: number, ms: number, sent: 0 | 1][];
-}
-
-function encode(records: SessionRecord[]): string {
-  const users = [...new Set(records.map((record) => record.user))];
-  const stored: Stored = {
-    users,
-    rows: records.map((r) => [
-      users.indexOf(r.user),
-      r.day,
-      r.key,
-      r.sessions,
-      r.cold,
-      Math.round(r.ms),
-      r.accepted === numbersOf(totalsOf(r)) ? 1 : 0,
-    ]),
-  };
-  return JSON.stringify(stored);
-}
-
-function decode(raw: string | null): SessionRecord[] {
-  try {
-    const { users, rows } = JSON.parse(raw ?? 'null') as Stored;
-    return rows.flatMap(([index, day, key, sessions, cold, ms, sent]) => {
-      const user = users[index];
-      if (!user || !day || !key || !(sessions > 0) || !(cold >= 0) || !(ms >= 0)) return [];
-      const record: SessionRecord = { user, day, key, sessions, cold, ms };
-      if (sent) record.accepted = numbersOf(totalsOf(record));
-      return [record];
-    });
-  } catch {
-    // nothing stored yet, or nothing usable
-    return [];
-  }
+function messageOf(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
 }

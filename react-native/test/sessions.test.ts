@@ -1,12 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import { Logger } from '../src/logger';
-import { newSessionProcess, SessionTracker, type SessionProcess } from '../src/sessions';
-import { memoryStorage } from '../src/storage';
+import { screenName } from '../src/sessionRecords';
+import {
+  newSessionProcess,
+  SessionTracker,
+  type SessionProcess,
+  type SessionTotals,
+} from '../src/sessions';
+import { byteLength, memoryStorage } from '../src/storage';
 import type { StorageAdapter } from '../src/types';
 
 const NOON = Date.UTC(2026, 11, 24, 12, 0, 0);
 const DAY = 86_400_000;
 const KEY = 'rh_sessions';
+const SCREENS_KEY = 'rh_screens';
 
 interface Options {
   storage?: StorageAdapter;
@@ -20,6 +27,10 @@ function phone({ storage = memoryStorage(), now = NOON, user = '$anon_1' }: Opti
     now,
     user,
     allowed: true,
+    /** What the switches say could not be read. */
+    unknown: false,
+    /** Parts of the records that are switched off by themselves. */
+    off: [] as string[],
     storage,
     process: newSessionProcess() as SessionProcess,
     tracker: undefined as unknown as SessionTracker,
@@ -52,13 +63,18 @@ function phone({ storage = memoryStorage(), now = NOON, user = '$anon_1' }: Opti
     },
     numbers: async () =>
       (await world.tracker.unsent()).map((r) => [r.day, r.sessions, r.cold, r.seconds]),
+    screens: async () => (await world.tracker.unsent()).map((r) => r.screens),
   };
   const create = () =>
     (world.tracker = new SessionTracker({
       storage,
       now: () => world.now,
       log: new Logger('silent'),
-      allowed: async () => world.allowed,
+      gate: {
+        load: async () => {},
+        allows: (name) => world.allowed && !world.unknown && !world.off.includes(name),
+        forbids: (name) => !world.unknown && (!world.allowed || world.off.includes(name)),
+      },
       appUserId: async () => world.user,
       process: world.process,
     }));
@@ -516,6 +532,19 @@ describe('SessionTracker: switched off', () => {
     expect(await app.storage.getItem(KEY)).toBeNull();
   });
 
+  it('while nobody can tell, counts nothing and keeps what an earlier launch left behind', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    app.wait(10);
+    await app.leave();
+    app.unknown = true;
+    await app.relaunch();
+    expect(await app.numbers()).toEqual([]);
+    app.unknown = false;
+    await app.tracker.switched();
+    expect(await app.numbers()).toEqual([['2026-12-24', 2, 2, 10]]);
+  });
+
   it('switched on again, it counts the session that is running from then on', async () => {
     const app = phone();
     app.allowed = false;
@@ -536,6 +565,624 @@ describe('SessionTracker: switched off', () => {
     app.allowed = true;
     await app.tracker.switched();
     expect(await app.numbers()).toEqual([]);
+  });
+});
+
+describe('SessionTracker: screens', () => {
+  it('counts how often each one was shown, and from which one the app was left', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    for (const name of ['Home', 'Paywall', 'Home', 'Settings']) await app.tracker.screen(name);
+    expect(await app.screens()).toEqual([{ Home: [2, 0], Paywall: [1, 0], Settings: [1, 0] }]);
+    await app.leave();
+    expect(await app.screens()).toEqual([{ Home: [2, 0], Paywall: [1, 0], Settings: [1, 1] }]);
+  });
+
+  it('leaves them out while there are none', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    const [record] = await app.tracker.unsent();
+    expect(Object.keys(record!)).toEqual(['appUserId', 'day', 'key', 'sessions', 'cold', 'seconds']);
+  });
+
+  it('the same name twice in a row is one view, also after a short break', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    await app.tracker.screen('Home');
+    app.wait(5);
+    await app.leave();
+    app.wait(20);
+    await app.comeBack();
+    await app.tracker.screen('Home'); // a navigation library says it again
+    expect(await app.screens()).toEqual([{ Home: [1, 0] }]);
+  });
+
+  it('takes the exit back when the app is back within 30 seconds', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Paywall');
+    await app.leave();
+    app.wait(30);
+    await app.comeBack();
+    expect(await app.screens()).toEqual([{ Paywall: [1, 0] }]);
+    await app.leave();
+    expect(await app.screens()).toEqual([{ Paywall: [1, 1] }]);
+    // Also when the app crashes right after: it was stored.
+    app.wait(10);
+    await app.comeBack();
+    app.launch();
+    expect(await app.screens()).toEqual([{ Paywall: [1, 0] }]);
+  });
+
+  it('a new session begins with a view of the screen that is showing', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Paywall');
+    await app.leave();
+    app.wait(31);
+    await app.comeBack();
+    await app.tracker.screen('Paywall');
+    expect(await app.screens()).toEqual([{ Paywall: [2, 1] }]);
+    await app.leave();
+    expect(await app.screens()).toEqual([{ Paywall: [2, 2] }]);
+  });
+
+  it('counts a screen that came up while the app was away when somebody sees it', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Paywall');
+    await app.leave();
+    await app.tracker.screen('Lock');
+    expect(await app.screens()).toEqual([{ Paywall: [1, 1] }]);
+    app.wait(10);
+    await app.comeBack();
+    expect(await app.screens()).toEqual([{ Paywall: [1, 0], Lock: [1, 0] }]);
+  });
+
+  it('counts a screen that was named before the app was in front', async () => {
+    const app = phone();
+    await app.tracker.screen('Home');
+    expect(await app.tracker.unsent()).toEqual([]);
+    await app.tracker.appState('active');
+    expect(await app.screens()).toEqual([{ Home: [1, 0] }]);
+  });
+
+  it('an app that is only inactive was not left', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Paywall');
+    await app.tracker.appState('inactive');
+    app.wait(60);
+    await app.tracker.appState('active');
+    expect(await app.screens()).toEqual([{ Paywall: [1, 0] }]);
+  });
+
+  it('counts 30 names a day, and those that it has go on', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    for (let i = 1; i <= 31; i++) await app.tracker.screen(`Screen ${i}`);
+    await app.leave(); // from the one that is too many
+    app.wait(5);
+    await app.comeBack();
+    await app.tracker.screen('Screen 1');
+    const [screens] = await app.screens();
+    expect(Object.keys(screens!)).toHaveLength(30);
+    expect(screens).toMatchObject({ 'Screen 1': [2, 0], 'Screen 30': [1, 0] });
+  });
+
+  it('starts over on another day', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    await app.leave();
+    app.wait(DAY / 1000);
+    await app.comeBack();
+    expect(await app.screens()).toEqual([{ Home: [1, 1] }, { Home: [1, 0] }]);
+  });
+
+  it('a second configure() counts nothing twice', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    app.configure();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    expect(await app.screens()).toEqual([{ Home: [1, 0] }]);
+    await app.tracker.screen('Paywall');
+    await app.leave();
+    expect(await app.screens()).toEqual([{ Home: [1, 0], Paywall: [1, 1] }]);
+  });
+
+  it('takes any name an app can come up with', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    for (const name of ['constructor', 'toString', '7', '"', '']) await app.tracker.screen(name);
+    expect((await app.screens())[0]).toMatchObject({ constructor: [1, 0], toString: [1, 0], '7': [1, 0] });
+  });
+
+  it('makes one line of at most 60 characters of a name', () => {
+    expect(screenName('Paywall')).toBe('Paywall');
+    expect(screenName('  user/[id] \n')).toBe('user/[id]');
+    expect(screenName('Tab\t\r\nHome')).toBe('Tab Home');
+    expect(screenName('Überblick 設定')).toBe('Überblick 設定');
+    expect(screenName('x'.repeat(61))).toBe('x'.repeat(60));
+    expect(screenName('x'.repeat(59) + '🦔')).toBe('x'.repeat(59));
+    expect(screenName('x'.repeat(58) + '🦔 and more')).toBe('x'.repeat(58) + '🦔');
+    expect(screenName('x'.repeat(59) + ' and more')).toBe('x'.repeat(59));
+    for (const nothing of ['', '  ', '\u0000', undefined, null, 7, {}, ['Home']]) {
+      expect(screenName(nothing)).toBeUndefined();
+    }
+  });
+});
+
+describe('SessionTracker: widgets and launch time', () => {
+  it('has the newest number of widgets, also when it goes down', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.widgets(3);
+    expect(await app.tracker.unsent()).toMatchObject([{ widgets: 3 }]);
+    await app.tracker.widgets(0);
+    expect(await app.tracker.unsent()).toMatchObject([{ widgets: 0 }]);
+    await app.tracker.widgets(250);
+    expect(await app.tracker.unsent()).toMatchObject([{ widgets: 99 }]);
+    for (const wrong of [-1, 1.5, Number.NaN, '2', null, undefined]) await app.tracker.widgets(wrong);
+    expect(await app.tracker.unsent()).toMatchObject([{ widgets: 99 }]);
+  });
+
+  it('knows the widgets of an earlier look when a new record begins', async () => {
+    const app = phone();
+    await app.tracker.widgets(2); // before the app is in front
+    await app.tracker.appState('active');
+    await app.leave();
+    app.wait(DAY / 1000);
+    await app.comeBack();
+    expect((await app.tracker.unsent()).map((r) => [r.day, r.widgets])).toEqual([
+      ['2026-12-24', 2],
+      ['2026-12-25', 2],
+    ]);
+  });
+
+  it('adds up the launches of a day, and leaves out what is no launch time', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.launched(840);
+    await app.leave();
+    await app.relaunch();
+    await app.tracker.launched(1160);
+    for (const wrong of [20_001, -1, Number.NaN, '900', undefined]) await app.tracker.launched(wrong);
+    expect(await app.tracker.unsent()).toMatchObject([{ launches: 2, launchMs: 2000 }]);
+    await app.tracker.launched(20_000);
+    expect(await app.tracker.unsent()).toMatchObject([{ launches: 3, launchMs: 22_000 }]);
+  });
+
+  it('a launch that was measured before the app was in front waits for the session', async () => {
+    const app = phone();
+    await app.tracker.launched(840);
+    expect(await app.tracker.unsent()).toEqual([]);
+    await app.tracker.appState('active');
+    await app.leave();
+    app.wait(60);
+    await app.comeBack();
+    expect(await app.tracker.unsent()).toMatchObject([{ sessions: 2, launches: 1, launchMs: 840 }]);
+  });
+});
+
+describe('SessionTracker: everything in one record', () => {
+  /** A record with all that it can hold. */
+  async function full(options?: Options) {
+    const app = phone(options);
+    await app.tracker.appState('active');
+    await app.tracker.widgets(2);
+    await app.tracker.launched(840);
+    await app.tracker.screen('Home');
+    await app.tracker.screen('Paywall');
+    app.wait(12);
+    return app;
+  }
+
+  it('looks as in the contract', async () => {
+    const app = await full({ user: 'user_42' });
+    await app.leave();
+    expect(await app.tracker.unsent()).toEqual([
+      {
+        appUserId: 'user_42',
+        day: '2026-12-24',
+        key: expect.stringMatching(/^[0-9a-f]{16}$/),
+        sessions: 1,
+        cold: 1,
+        seconds: 12,
+        widgets: 2,
+        launches: 1,
+        launchMs: 840,
+        screens: { Home: [1, 0], Paywall: [1, 1] },
+      },
+    ]);
+  });
+
+  it('another person starts with the same widgets and the screen that is showing, without launches', async () => {
+    const app = await full({ user: 'user_1' });
+    app.user = 'user_2';
+    await app.tracker.userChanged('user_2');
+    const [old, fresh] = await app.tracker.unsent();
+    // Nobody has left the app, so the old record has no exit.
+    expect(old).toMatchObject({ launches: 1, screens: { Home: [1, 0], Paywall: [1, 0] } });
+    expect(fresh).toMatchObject({ sessions: 1, widgets: 2, screens: { Paywall: [1, 0] } });
+    expect(fresh).not.toHaveProperty('launches');
+    expect(fresh).not.toHaveProperty('launchMs');
+    await app.leave();
+    expect((await app.screens())[1]).toEqual({ Paywall: [1, 1] });
+  });
+
+  it('an exit is not taken from the record of somebody else', async () => {
+    const app = await full({ user: 'user_1' });
+    await app.leave();
+    app.user = 'user_2';
+    await app.tracker.userChanged('user_2');
+    app.wait(5);
+    await app.comeBack();
+    expect(await app.screens()).toEqual([{ Home: [1, 0], Paywall: [1, 1] }, { Paywall: [1, 0] }]);
+  });
+
+  it('moves along with an anonymous person who logs in', async () => {
+    const app = await full();
+    const [before] = await app.tracker.unsent();
+    await app.tracker.userChanged('user_1', '$anon_1');
+    expect(await app.tracker.unsent()).toEqual([{ ...before, appUserId: 'user_1' }]);
+  });
+
+  it.each([
+    ['a screen', (app: SessionTracker) => app.screen('Home')],
+    ['the widgets', (app: SessionTracker) => app.widgets(1)],
+    ['a launch', (app: SessionTracker) => app.launched(10)],
+  ])('goes out again when only %s changed', async (_what, change) => {
+    const app = await full();
+    await app.tracker.accepted(await app.tracker.unsent());
+    expect(await app.tracker.unsent()).toEqual([]);
+    await change(app.tracker);
+    expect(await app.tracker.unsent()).toHaveLength(1);
+  });
+
+  it('an answer does not count for a view that came after the request', async () => {
+    const app = await full();
+    const sent = await app.tracker.unsent();
+    await app.tracker.screen('Home');
+    await app.tracker.accepted(sent);
+    expect(await app.screens()).toEqual([{ Home: [2, 0], Paywall: [1, 0] }]);
+  });
+
+  it('is the same after the app was closed', async () => {
+    const app = await full();
+    await app.leave();
+    const before = await app.tracker.unsent();
+    app.launch();
+    expect(await app.tracker.unsent()).toEqual(before);
+    await app.tracker.accepted(before);
+    app.launch();
+    expect(await app.tracker.unsent()).toEqual([]);
+  });
+
+  it.each([
+    ['rh_screens', ['screens']],
+    ['rh_widgets', ['widgets']],
+    ['rh_launch_time', ['launches', 'launchMs']],
+  ])('throws away what was counted when %s is switched off', async (name, parts) => {
+    const app = await full();
+    await app.leave();
+    const [before] = await app.tracker.unsent();
+    app.off = [name];
+    await app.tracker.switched();
+    const expected = { ...before } as Record<string, unknown>;
+    for (const part of parts) delete expected[part];
+    expect(await app.tracker.unsent()).toEqual([expected]);
+    // Nothing of it comes back when it is switched on again.
+    app.off = [];
+    await app.tracker.switched();
+    expect(await app.tracker.unsent()).toEqual([expected]);
+  });
+
+  it('records none of the parts while they are switched off', async () => {
+    const app = phone();
+    app.off = ['rh_screens', 'rh_widgets', 'rh_launch_time'];
+    await app.tracker.appState('active');
+    await app.tracker.widgets(2);
+    await app.tracker.launched(840);
+    await app.tracker.screen('Home');
+    app.off = [];
+    await app.tracker.switched();
+    app.wait(5);
+    await app.leave();
+    expect(Object.keys((await app.tracker.unsent())[0]!)).toEqual([
+      'appUserId',
+      'day',
+      'key',
+      'sessions',
+      'cold',
+      'seconds',
+    ]);
+  });
+
+  it('does not send a record again only because a part is switched off', async () => {
+    const app = await full();
+    await app.leave();
+    await app.tracker.accepted(await app.tracker.unsent());
+    app.off = ['rh_screens'];
+    await app.tracker.switched();
+    expect(await app.tracker.unsent()).toEqual([]);
+  });
+
+  it('discard() forgets all of it, also the screen that is showing', async () => {
+    const app = await full();
+    await app.leave();
+    await app.tracker.discard();
+    expect(await app.storage.getItem(KEY)).toBeNull();
+    expect(await app.storage.getItem(SCREENS_KEY)).toBeNull();
+    app.wait(60);
+    await app.comeBack();
+    expect(Object.keys((await app.tracker.unsent())[0]!)).not.toContain('screens');
+    expect(Object.keys((await app.tracker.unsent())[0]!)).not.toContain('widgets');
+  });
+});
+
+describe('SessionTracker: how the screens are stored', () => {
+  const NAMES = Array.from({ length: 30 }, (_, i) => `Settings / notifications / ${'x'.repeat(30)}${10 + i}`);
+
+  it('keeps them beside the rows, which stay as short as before', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    await app.leave();
+    const [record] = await app.tracker.unsent();
+    expect(await app.storage.getItem(KEY)).not.toContain('Home');
+    expect(JSON.parse((await app.storage.getItem(SCREENS_KEY))!)).toEqual({
+      [record!.key]: { Home: [1, 1] },
+    });
+  });
+
+  it('an app without screens never asks storage for them', async () => {
+    const base = memoryStorage();
+    const asked: string[] = [];
+    const app = phone({
+      storage: {
+        getItem: async (k) => (asked.push(k), base.getItem(k)),
+        setItem: async (k, v) => (asked.push(k), base.setItem(k, v)),
+        removeItem: async (k) => (asked.push(k), base.removeItem(k)),
+      },
+    });
+    await app.tracker.appState('active');
+    await app.tracker.widgets(2);
+    await app.leave();
+    await app.relaunch();
+    await app.leave();
+    expect(new Set(asked)).toEqual(new Set([KEY]));
+  });
+
+  it('writes them when a session starts and when the app is left, not at every view', async () => {
+    const base = memoryStorage();
+    let writes = 0;
+    const app = phone({
+      storage: {
+        ...base,
+        setItem: async (k, v) => (k === SCREENS_KEY ? writes++ : 0, base.setItem(k, v)),
+      },
+    });
+    await app.tracker.appState('active');
+    for (const name of ['Home', 'Paywall', 'Home']) await app.tracker.screen(name);
+    expect(writes).toBe(0);
+    await app.leave();
+    expect(writes).toBe(1);
+    app.wait(60);
+    await app.comeBack();
+    expect(writes).toBe(2);
+  });
+
+  it('both values stay below 2 KB with everything there can be', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.widgets(99);
+    for (let i = 0; i < 14; i++) {
+      app.wait(86_400);
+      await app.tracker.userChanged(`$anon_7e0f9c1a-1c2d-4b3e-9f4a-0123456789${10 + i}`);
+      for (let j = 0; j < 9; j++) await app.tracker.launched(20_000);
+      for (const name of NAMES) await app.tracker.screen(name);
+      app.now = NOON;
+    }
+    await app.leave();
+    const records = await app.tracker.unsent();
+    expect(records).toHaveLength(14);
+    expect(records.every((r) => Object.keys(r.screens!).length === 30)).toBe(true);
+    expect(byteLength(JSON.parse((await app.storage.getItem(KEY))!))).toBeLessThan(2000);
+    const stored = (await app.storage.getItem(SCREENS_KEY))!;
+    expect(byteLength(JSON.parse(stored))).toBeLessThanOrEqual(2000);
+    // The newest record comes first.
+    expect(Object.keys(JSON.parse(stored) as object)).toEqual([records[13]!.key]);
+    // The rest is known until the app is closed. Then the sessions go on, and so do the names that fitted.
+    app.launch();
+    const after = await app.tracker.unsent();
+    expect(after.map(({ screens: _, ...record }) => record)).toEqual(
+      records.map(({ screens: _, ...record }) => record)
+    );
+    const kept = Object.keys(after[13]!.screens!);
+    expect(kept.length).toBeGreaterThan(20);
+    expect(kept).toEqual(Object.keys(records[13]!.screens!).slice(0, kept.length));
+    expect(after[12]).not.toHaveProperty('screens');
+  });
+
+  it('counts characters of other scripts as what they take', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    for (let i = 10; i < 40; i++) await app.tracker.screen(`${'設'.repeat(58)}${i}`);
+    await app.leave();
+    const stored = (await app.storage.getItem(SCREENS_KEY))!;
+    expect(new TextEncoder().encode(stored).length).toBeLessThanOrEqual(2000);
+    expect(stored).toContain('設');
+  });
+
+  it('counts sessions as ever when the screens cannot be stored', async () => {
+    const base = memoryStorage();
+    let full = false;
+    const app = phone({
+      storage: {
+        ...base,
+        setItem: async (k, v) => {
+          if (full && k === SCREENS_KEY) throw new Error('value too large');
+          await base.setItem(k, v);
+        },
+      },
+    });
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    app.wait(5);
+    await app.leave();
+    full = true;
+    app.wait(60);
+    await app.comeBack();
+    await app.tracker.screen('Paywall');
+    app.wait(5);
+    await app.leave();
+    expect(await app.tracker.unsent()).toMatchObject([
+      { sessions: 2, seconds: 10, screens: { Home: [2, 1], Paywall: [1, 1] } },
+    ]);
+    // Another launch goes on from what was stored last.
+    app.launch();
+    expect(await app.tracker.unsent()).toMatchObject([
+      { sessions: 2, seconds: 10, screens: { Home: [1, 1] } },
+    ]);
+  });
+
+  it('goes on without them when they cannot be read or used', async () => {
+    const broken: (() => Promise<string | null>)[] = [
+      async () => Promise.reject(new Error('storage is locked')),
+      async () => null,
+      async () => '{"',
+      async () => 'null',
+      async () => '7',
+    ];
+    for (const read of broken) {
+      const base = memoryStorage();
+      let isBroken = false;
+      const app = phone({
+        storage: {
+          ...base,
+          getItem: async (k) => (isBroken && k === SCREENS_KEY ? read() : base.getItem(k)),
+        },
+      });
+      await app.tracker.appState('active');
+      await app.tracker.screen('Home');
+      await app.leave();
+      isBroken = true;
+      await app.relaunch();
+      await app.tracker.screen('Paywall');
+      expect(await app.tracker.unsent()).toMatchObject([
+        { sessions: 2, cold: 2, screens: { Paywall: [1, 0] } },
+      ]);
+    }
+  });
+
+  it('takes only numbers that somebody can have counted', async () => {
+    const storage = memoryStorage();
+    const key = 'aaaaaaaaaaaaaaaa';
+    await storage.setItem(
+      KEY,
+      JSON.stringify({ users: ['u'], rows: [[0, '2026-12-24', key, 1, 1, 0, 0, 'many', 2, -5]], screens: 1 })
+    );
+    await storage.setItem(
+      SCREENS_KEY,
+      JSON.stringify({ [key]: { A: [1, 2], B: ['1', 0], C: [0, 0], D: 7, E: [2, 1], F: [1.5, 0], G: null } })
+    );
+    const app = phone({ storage });
+    const [record] = await app.tracker.unsent();
+    expect(record).toEqual({
+      appUserId: 'u',
+      day: '2026-12-24',
+      key,
+      sessions: 1,
+      cold: 1,
+      seconds: 0,
+      screens: { E: [2, 1] },
+    });
+  });
+
+  it('forgets the screens of records that are gone', async () => {
+    const app = phone();
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    await app.leave();
+    await app.tracker.accepted(await app.tracker.unsent());
+    app.off = ['rh_screens'];
+    app.wait(DAY / 1000);
+    await app.comeBack();
+    expect(await app.storage.getItem(SCREENS_KEY)).toBeNull();
+    expect(JSON.parse((await app.storage.getItem(KEY))!)).not.toHaveProperty('screens');
+  });
+});
+
+describe('SessionTracker: beside 0.11.0', () => {
+  /** How 0.11.0 reads what is stored, taken from its code. */
+  function decode011(raw: string | null) {
+    const { users, rows } = JSON.parse(raw ?? 'null') as {
+      users: string[];
+      rows: [number, string, string, number, number, number, 0 | 1][];
+    };
+    return rows.flatMap(([index, day, key, sessions, cold, ms, sent]) => {
+      const user = users[index];
+      if (!user || !day || !key || !(sessions > 0) || !(cold >= 0) || !(ms >= 0)) return [];
+      return [{ user, day, key, sessions, cold, ms, sent }];
+    });
+  }
+
+  it('reads its records, and sends nothing twice or never', async () => {
+    const storage = memoryStorage();
+    await storage.setItem(
+      KEY,
+      '{"users":["$anon_1","user_1"],"rows":[' +
+        '[0,"2026-12-23","aaaaaaaaaaaaaaaa",2,1,61500,0],' +
+        '[1,"2026-12-24","bbbbbbbbbbbbbbbb",3,1,812000,1]]}'
+    );
+    const app = phone({ storage, user: 'user_1' });
+    const waiting = { appUserId: '$anon_1', day: '2026-12-23', key: 'aaaaaaaaaaaaaaaa', sessions: 2, cold: 1, seconds: 61 };
+    expect(await app.tracker.unsent()).toEqual([waiting]);
+    await app.tracker.appState('active');
+    await app.tracker.screen('Home');
+    app.wait(8);
+    expect(await app.tracker.unsent()).toEqual([
+      waiting,
+      {
+        appUserId: 'user_1',
+        day: '2026-12-24',
+        key: 'bbbbbbbbbbbbbbbb',
+        sessions: 4,
+        cold: 2,
+        seconds: 820,
+        screens: { Home: [1, 0] },
+      },
+    ]);
+  });
+
+  it('writes what 0.11.0 can read, if an app goes back to it', async () => {
+    const app = phone({ user: 'user_1' });
+    await app.tracker.appState('active');
+    await app.tracker.widgets(2);
+    await app.tracker.launched(840);
+    await app.tracker.screen('Home');
+    app.wait(9);
+    await app.leave();
+    const [record] = await app.tracker.unsent();
+    const row = { user: 'user_1', day: '2026-12-24', key: record!.key, sessions: 1, cold: 1, ms: 9000 };
+    expect(decode011(await app.storage.getItem(KEY))).toEqual([{ ...row, sent: 0 }]);
+    await app.tracker.accepted([record!]);
+    expect(decode011(await app.storage.getItem(KEY))).toEqual([{ ...row, sent: 1 }]);
+  });
+
+  it('writes the same rows as 0.11.0 where nothing new is known', async () => {
+    const app = phone({ user: 'user_1' });
+    await app.tracker.appState('active');
+    app.wait(9);
+    await app.leave();
+    const [record] = (await app.tracker.unsent()) as [SessionTotals];
+    expect(await app.storage.getItem(KEY)).toBe(
+      `{"users":["user_1"],"rows":[[0,"2026-12-24","${record.key}",1,1,9000,0]]}`
+    );
   });
 });
 

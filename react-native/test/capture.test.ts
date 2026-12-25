@@ -21,6 +21,12 @@ const ALL = [
   'rh_manage_subscription_opened',
   'rh_shared',
   'rh_screenshot_taken',
+  'rh_sign_in_finished',
+  'rh_settings_opened',
+  'rh_app_store_page_opened',
+  'rh_outside_link_opened',
+  'rh_app_reinstalled',
+  'rh_widgets',
 ];
 const STATUSES = 'rh_permission_statuses';
 

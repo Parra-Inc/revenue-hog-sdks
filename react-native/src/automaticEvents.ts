@@ -3,7 +3,7 @@
  * switch on and off, and the gate that decides for each one whether it is
  * recorded. The contract for all three SDKs is docs/automatic-events.md.
  */
-import { utcDay } from './churnSurvey';
+import { fnv1a, utcDay } from './churnSurvey';
 import type { StorageAdapter } from './types';
 
 /** A group of automatic events, switched on and off together. */
@@ -14,10 +14,24 @@ export type AutomaticEvent =
   | 'purchases'
   | 'manageSubscription'
   | 'sharing'
-  | 'screenshots';
+  | 'screenshots'
+  | 'notifications'
+  | 'links'
+  | 'signIn'
+  | 'leaving'
+  | 'reinstalls'
+  | 'widgets'
+  | 'screens'
+  | 'launchTime'
+  | 'stability'
+  | 'copies';
 
 /** In a list of switches: the daily session totals, which are not an event. */
 export const SESSIONS = 'rh_session';
+/** Three parts of the totals with switches of their own. They need the sessions too. */
+export const WIDGETS = 'rh_widgets';
+export const SCREENS = 'rh_screens';
+export const LAUNCH_TIME = 'rh_launch_time';
 /** In the server's list of switches: every automatic event. */
 const EVERYTHING = '*';
 
@@ -39,31 +53,58 @@ const NAMES = {
   manageSubscription: ['rh_manage_subscription_opened'],
   sharing: ['rh_shared'],
   screenshots: ['rh_screenshot_taken'],
+  notifications: ['rh_notification_opened'],
+  links: ['rh_opened_from_link'],
+  signIn: ['rh_sign_in_finished'],
+  leaving: ['rh_settings_opened', 'rh_app_store_page_opened', 'rh_outside_link_opened'],
+  reinstalls: ['rh_app_reinstalled'],
+  widgets: [WIDGETS],
+  screens: [SCREENS],
+  launchTime: [LAUNCH_TIME],
+  stability: ['rh_app_crashed', 'rh_app_hung', 'rh_app_out_of_memory'],
+  copies: ['rh_content_copied'],
 } as const satisfies Record<AutomaticEvent, readonly string[]>;
 
-/** Everything that can be switched: the event names and `rh_session`. */
+/** Everything that can be switched: the event names, `rh_session` and the parts of the totals. */
 export type AutomaticSwitch = (typeof NAMES)[AutomaticEvent][number];
+export type SessionPart = (typeof NAMES)['widgets' | 'screens' | 'launchTime'][number];
 /** The events. `track` refuses these names; only the SDK itself uses them. */
-export type AutomaticEventName = Exclude<AutomaticSwitch, typeof SESSIONS>;
+export type AutomaticEventName = Exclude<AutomaticSwitch, typeof SESSIONS | SessionPart>;
 
-/** What the native module looks out for. Sessions and purchases are followed in JavaScript. */
-export const CAPTURED: readonly AutomaticEventName[] = [
+const PARTS: readonly string[] = [WIDGETS, SCREENS, LAUNCH_TIME];
+
+/**
+ * What the native module looks out for. Sessions, screens, purchases and
+ * notifications are followed in JavaScript, and so are links, unless the module
+ * can do that itself (see `followsLinks` in capture.ts).
+ */
+export const CAPTURED: readonly AutomaticSwitch[] = [
   ...NAMES.reviewPrompt,
   ...NAMES.permissions,
   ...NAMES.manageSubscription,
   ...NAMES.sharing,
   ...NAMES.screenshots,
+  ...NAMES.signIn,
+  ...NAMES.leaving,
+  ...NAMES.reinstalls,
+  ...NAMES.widgets,
+  ...NAMES.launchTime,
+  ...NAMES.stability,
+  ...NAMES.copies,
 ];
 
 const GROUPS = Object.keys(NAMES) as AutomaticEvent[];
 const SWITCHES: readonly AutomaticSwitch[] = GROUPS.flatMap((group) => [...NAMES[group]]);
+/** An app has to ask for these. */
+const NOT_STANDARD: readonly AutomaticEvent[] = ['screens', 'launchTime', 'stability', 'copies'];
 
 export const AutomaticEvent: { readonly standard: readonly AutomaticEvent[] } = {
   /**
    * What is recorded unless `automaticEvents` in `configure()` says otherwise:
-   * today every group. A group added later can start outside this list.
+   * every group but `screens`, `launchTime`, `stability` and `copies`. One more
+   * is `[...AutomaticEvent.standard, 'screens']`.
    */
-  standard: Object.freeze([...GROUPS]),
+  standard: Object.freeze(GROUPS.filter((group) => !NOT_STANDARD.includes(group))),
 };
 
 /** Whether an event is one of ours. An app cannot send these names with `track`. */
@@ -106,8 +147,14 @@ const MAX_PER_DAY = 50;
 const COUNTED_ONCE: readonly AutomaticEventName[] = [
   'rh_manage_subscription_opened',
   'rh_review_page_opened',
+  'rh_settings_opened',
+  'rh_app_store_page_opened',
+  'rh_notification_opened',
+  'rh_opened_from_link',
 ];
 const COUNTED_ONCE_MS = 5000;
+/** So many notifications and links are remembered. */
+const MAX_SEEN = 20;
 
 /** What is remembered across launches, in one small value. */
 interface GateState {
@@ -118,6 +165,8 @@ interface GateState {
   /** The UTC day `counts` belongs to. */
   day?: string;
   counts?: Record<string, number>;
+  /** The notifications and links that opened the app last, as `markOf` writes them. */
+  seen?: string[];
 }
 
 export interface GateDeps {
@@ -191,7 +240,8 @@ export class AutomaticEventGate {
     if (!this.state || !this.supported || !this.configured.has(name)) return false;
     const { off, server = [] } = this.state;
     if (this.switched === undefined ? off : !this.switched) return false;
-    return !server.includes(EVERYTHING) && !server.includes(name);
+    if (server.includes(EVERYTHING) || server.includes(name)) return false;
+    return !PARTS.includes(name) || this.allows(SESSIONS);
   }
 
   /** Whether `name` is certainly not allowed, and not just unknown because storage could not be read. */
@@ -199,35 +249,51 @@ export class AutomaticEventGate {
     return (this.state !== undefined || this.switched === false) && !this.allows(name);
   }
 
-  /** Whether to record one more `name`, which then counts toward its limits. */
-  async admit(name: AutomaticEventName, at: number): Promise<boolean> {
+  /**
+   * Whether to record one more `name`, which then counts toward its limits. An
+   * open has a `mark` as well and counts once, whatever happens to JavaScript
+   * in between. It does not count when the mark cannot be stored: one that is
+   * missing is better than one that counts at every launch.
+   */
+  async admit(name: AutomaticEventName, at: number, mark?: string): Promise<boolean> {
     await this.load();
     const { state } = this;
     if (!state || this.stopped || !this.allows(name)) return false;
-    if (COUNTED_ONCE.includes(name)) {
-      const last = this.lastAt.get(name);
-      if (last !== undefined && Math.abs(at - last) < COUNTED_ONCE_MS) return false;
-    }
-    const day = utcDay(this.deps.now());
-    if (state.day !== day) {
-      state.day = day;
-      state.counts = {};
-    }
-    const counts = (state.counts ??= {});
-    const count = counts[name] ?? 0;
-    if (count >= MAX_PER_DAY) return false;
-    counts[name] = count + 1;
-    this.lastAt.set(name, at);
+    if (mark !== undefined && !remember(state, mark)) return false;
+    const counts = this.count(state, name, at);
+    const stored = (counts || mark !== undefined) && (await this.save());
+    return counts && (stored || mark === undefined);
+  }
+
+  /** Whether the notification or link behind `mark` is known, from this launch or an earlier one. */
+  knows(mark: string): boolean {
+    return this.state?.seen?.includes(mark) === true;
+  }
+
+  /** From now on it is known, without being counted. */
+  async note(mark: string): Promise<void> {
+    if (this.state && !this.stopped && remember(this.state, mark)) await this.save();
+  }
+
+  /**
+   * The app was started with the link behind `mark`, or without one. Links from
+   * before are forgotten, so that somebody who opens the same one again counts.
+   */
+  async startedWith(mark?: string): Promise<void> {
+    if (!this.state || this.stopped) return;
+    const { seen = [] } = this.state;
+    const left = seen.filter((known) => known === mark || !known.startsWith(LINK_MARK));
+    if (left.length === seen.length) return;
+    this.state.seen = left;
     await this.save();
-    return true;
   }
 
   /** The switch at run time. Holds from this moment; resolves once it is stored. Never rejects. */
-  setEnabled(enabled: boolean): Promise<void> {
+  async setEnabled(enabled: boolean): Promise<void> {
     this.switched = enabled;
     // Reading first keeps the rest of what was remembered.
     void this.load();
-    return this.save();
+    await this.save();
   }
 
   /**
@@ -254,6 +320,25 @@ export class AutomaticEventGate {
     this.stopped = true;
   }
 
+  /** Whether one more is within the limits, and then counts it. */
+  private count(state: GateState, name: AutomaticEventName, at: number): boolean {
+    if (COUNTED_ONCE.includes(name)) {
+      const last = this.lastAt.get(name);
+      if (last !== undefined && Math.abs(at - last) < COUNTED_ONCE_MS) return false;
+    }
+    const day = utcDay(this.deps.now());
+    if (state.day !== day) {
+      state.day = day;
+      state.counts = {};
+    }
+    const counts = (state.counts ??= {});
+    const count = counts[name] ?? 0;
+    if (count >= MAX_PER_DAY) return false;
+    counts[name] = count + 1;
+    this.lastAt.set(name, at);
+    return true;
+  }
+
   private async read(): Promise<void> {
     const [raw, supported] = await Promise.all([
       this.deps.storage.getItem(GATE_KEY),
@@ -263,38 +348,62 @@ export class AutomaticEventGate {
     this.supported = supported;
   }
 
-  /** Writes the state as it is when its turn comes. */
-  private async save(): Promise<void> {
-    if (this.stopped) return;
+  /** Writes the state as it is when its turn comes. Returns whether that worked. */
+  private async save(): Promise<boolean> {
+    if (this.stopped) return false;
     try {
       await inTurn(() => {
-        const { off, server = [], day, counts = {} } = this.state ?? {};
+        const { off, server = [], day, counts = {}, seen = [] } = this.state ?? {};
         return this.deps.storage.setItem(
           GATE_KEY,
           JSON.stringify({
             ...((this.switched === undefined ? off : !this.switched) ? { off: true } : {}),
             ...(server.length > 0 ? { server } : {}),
             ...(Object.keys(counts).length > 0 ? { day, counts } : {}),
+            ...(seen.length > 0 ? { seen } : {}),
           })
         );
       });
+      return true;
     } catch {
       // storage failed: it holds for this launch at least
+      return false;
     }
   }
+}
+
+const LINK_MARK = 'l';
+const NOTIFICATION_MARK = 'n';
+
+/** What is remembered of a notification or a link: a short number in its place, so that neither is kept. */
+export function markOf(kind: 'link' | 'notification', id: string): string {
+  return (kind === 'link' ? LINK_MARK : NOTIFICATION_MARK) + fnv1a(id).toString(36);
+}
+
+/** Returns whether the mark is new. */
+function remember(state: GateState, mark: string): boolean {
+  const { seen = [] } = state;
+  if (seen.includes(mark)) return false;
+  state.seen = [...seen, mark].slice(-MAX_SEEN);
+  return true;
 }
 
 function decode(raw: string | null): GateState {
   try {
     const parsed = JSON.parse(raw ?? '{}') as GateState | null;
     if (!parsed || typeof parsed !== 'object') return {};
-    const { off, server, day, counts } = parsed;
+    const { off, server, day, counts, seen } = parsed;
     return {
       off: off === true,
-      server: Array.isArray(server) ? server.filter((name) => typeof name === 'string') : [],
+      server: texts(server),
       ...(typeof day === 'string' && counts && typeof counts === 'object' ? { day, counts } : {}),
+      seen: texts(seen),
     };
   } catch {
     return {};
   }
+}
+
+function texts(stored: unknown): string[] {
+  return Array.isArray(stored) ? stored.filter((text) => typeof text === 'string') : [];
 }

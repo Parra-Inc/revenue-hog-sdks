@@ -2,7 +2,6 @@ import { SDK_VERSION } from './version';
 import {
   AutomaticEventGate,
   isAutomatic,
-  SESSIONS,
   trySupportedPlatform,
   type AutomaticEvent,
   type AutomaticEventName,
@@ -21,7 +20,7 @@ import {
 import { EVENTS_PATH, MAX_QUEUED, PersistentQueue } from './queue';
 import { deviceEvents } from './reactNative';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
-import { detectAsyncStorage, memoryStorage } from './storage';
+import { byteLength, detectAsyncStorage, memoryStorage } from './storage';
 import { detectDevice, type DeviceContext } from './device';
 import {
   detectRuntimeContext,
@@ -134,16 +133,6 @@ export function validEventName(raw: unknown): string | null {
   return name;
 }
 
-function byteLength(value: unknown): number {
-  try {
-    const json = JSON.stringify(value);
-    // UTF-8 byte count without TextEncoder (not guaranteed on every RN runtime).
-    return encodeURIComponent(json).replace(/%[0-9A-F]{2}/g, 'x').length;
-  } catch {
-    return Number.POSITIVE_INFINITY;
-  }
-}
-
 declare const __DEV__: boolean | undefined;
 
 /** One cached paywall answer, persisted per entitlement. */
@@ -247,10 +236,7 @@ export class HogClient {
       storage: this.storage,
       now: this.now,
       log: this.log,
-      allowed: async () => {
-        await this.gate.load();
-        return this.gate.allows(SESSIONS);
-      },
+      gate: this.gate,
       appUserId: () => this.appUserId(),
       process: seams.sessionProcess,
     });

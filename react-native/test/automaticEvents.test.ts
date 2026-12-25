@@ -4,6 +4,7 @@ import {
   AutomaticEventGate,
   isAutomatic,
   isSupportedPlatform,
+  markOf,
   trySupportedPlatform,
   type AutomaticEventName,
   type GateDeps,
@@ -33,8 +34,25 @@ const NAMES: Record<AutomaticEvent, string[]> = {
   manageSubscription: ['rh_manage_subscription_opened'],
   sharing: ['rh_shared'],
   screenshots: ['rh_screenshot_taken'],
+  notifications: ['rh_notification_opened'],
+  links: ['rh_opened_from_link'],
+  signIn: ['rh_sign_in_finished'],
+  leaving: ['rh_settings_opened', 'rh_app_store_page_opened', 'rh_outside_link_opened'],
+  reinstalls: ['rh_app_reinstalled'],
+  widgets: ['rh_widgets'],
+  screens: ['rh_screens'],
+  launchTime: ['rh_launch_time'],
+  stability: ['rh_app_crashed', 'rh_app_hung', 'rh_app_out_of_memory'],
+  copies: ['rh_content_copied'],
 };
+const GROUPS = Object.keys(NAMES) as AutomaticEvent[];
 const ALL_NAMES = Object.values(NAMES).flat();
+/** An app has to ask for these. */
+const OFF: AutomaticEvent[] = ['screens', 'launchTime', 'stability', 'copies'];
+const STANDARD = GROUPS.filter((group) => !OFF.includes(group));
+const STANDARD_NAMES = STANDARD.flatMap((group) => NAMES[group]);
+/** Parts of the daily totals, which are nothing without the sessions. */
+const PARTS: AutomaticEvent[] = ['widgets', 'screens', 'launchTime'];
 
 function setup(deps: Partial<GateDeps> = {}) {
   const clock = { now: NOON };
@@ -53,8 +71,9 @@ function setup(deps: Partial<GateDeps> = {}) {
 const allowed = (gate: AutomaticEventGate) => ALL_NAMES.filter((name) => gate.allows(name));
 
 describe('AutomaticEvent', () => {
-  it('records every group unless the app says otherwise', () => {
-    expect(AutomaticEvent.standard).toEqual(Object.keys(NAMES));
+  it('records every group but four unless the app says otherwise', () => {
+    expect(AutomaticEvent.standard).toEqual(STANDARD);
+    expect(AutomaticEvent.standard).toHaveLength(13);
   });
 
   it('cannot be changed by accident', () => {
@@ -66,15 +85,37 @@ describe('AutomaticEventGate: the options in configure()', () => {
   it('allows all events of the standard set by default', async () => {
     const gate = setup().gate();
     await gate.load();
-    expect(allowed(gate)).toEqual(ALL_NAMES);
+    expect(allowed(gate)).toEqual(STANDARD_NAMES);
   });
 
-  it.each(Object.keys(NAMES) as AutomaticEvent[])('allows only %s when that is asked for', async (group) => {
-    const gate = setup().gate({ events: [group] });
+  it.each(GROUPS.filter((group) => !PARTS.includes(group)))(
+    'allows only %s when that is asked for',
+    async (group) => {
+      const gate = setup().gate({ events: [group] });
+      await gate.load();
+      expect(allowed(gate)).toEqual(NAMES[group]);
+      expect(gate.configures(group)).toBe(true);
+      expect(gate.configures(group === 'sessions' ? 'sharing' : 'sessions')).toBe(false);
+    }
+  );
+
+  it.each(PARTS)('allows %s together with the sessions only', async (group) => {
+    const alone = setup().gate({ events: [group] });
+    await alone.load();
+    expect(allowed(alone)).toEqual([]);
+    const both = setup().gate({ events: [group, 'sessions'] });
+    await both.load();
+    expect(allowed(both)).toEqual(['rh_session', ...NAMES[group]]);
+    await both.serverSaid(['rh_session']);
+    expect(allowed(both)).toEqual([]);
+    await both.serverSaid(NAMES[group]);
+    expect(allowed(both)).toEqual(['rh_session']);
+  });
+
+  it('adds one that is off by default to the standard set', async () => {
+    const gate = setup().gate({ events: [...AutomaticEvent.standard, 'screens'] });
     await gate.load();
-    expect(allowed(gate)).toEqual(NAMES[group]);
-    expect(gate.configures(group)).toBe(true);
-    expect(gate.configures(group === 'sessions' ? 'sharing' : 'sessions')).toBe(false);
+    expect(allowed(gate).sort()).toEqual([...STANDARD_NAMES, 'rh_screens'].sort());
   });
 
   it('allows nothing with enableAutomaticEvents: false, an empty list or unknown groups', async () => {
@@ -120,7 +161,7 @@ describe('AutomaticEventGate: the switch at run time', () => {
     const { gate, storage } = setup();
     const only = gate();
     await only.load();
-    expect(allowed(only)).toEqual(ALL_NAMES);
+    expect(allowed(only)).toEqual(STANDARD_NAMES);
     const stored = only.setEnabled(false);
     expect(allowed(only)).toEqual([]);
     expect(await storage.getItem(KEY)).toBeNull();
@@ -135,10 +176,10 @@ describe('AutomaticEventGate: the switch at run time', () => {
     await second.load();
     expect(allowed(second)).toEqual([]);
     await second.setEnabled(true);
-    expect(allowed(second)).toEqual(ALL_NAMES);
+    expect(allowed(second)).toEqual(STANDARD_NAMES);
     const third = gate();
     await third.load();
-    expect(allowed(third)).toEqual(ALL_NAMES);
+    expect(allowed(third)).toEqual(STANDARD_NAMES);
     expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({});
   });
 
@@ -177,7 +218,9 @@ describe('AutomaticEventGate: the switches of the server', () => {
   it('leaves out single names, sessions and everything', async () => {
     const gate = setup().gate();
     expect(await gate.serverSaid(['rh_shared', 'rh_session'])).toBe(true);
-    expect(allowed(gate)).toEqual(ALL_NAMES.filter((n) => n !== 'rh_shared' && n !== 'rh_session'));
+    // The widgets travel with the sessions, so they go too.
+    const off = ['rh_shared', 'rh_session', 'rh_widgets'];
+    expect(allowed(gate)).toEqual(STANDARD_NAMES.filter((name) => !off.includes(name)));
     expect(await gate.serverSaid(['*'])).toBe(true);
     expect(allowed(gate)).toEqual([]);
   });
@@ -192,7 +235,7 @@ describe('AutomaticEventGate: the switches of the server', () => {
     expect(await second.serverSaid([])).toBe(true);
     const third = gate();
     await third.load();
-    expect(allowed(third)).toEqual(ALL_NAMES);
+    expect(allowed(third)).toEqual(STANDARD_NAMES);
   });
 
   it('an answer without the list, or with something else, changes nothing', async () => {
@@ -246,7 +289,14 @@ describe('AutomaticEventGate: limits', () => {
     expect(await admit(relaunched, 'rh_screenshot_taken', 60)).toBe(50);
   });
 
-  it.each(['rh_manage_subscription_opened', 'rh_review_page_opened'] as const)(
+  it.each([
+    'rh_manage_subscription_opened',
+    'rh_review_page_opened',
+    'rh_settings_opened',
+    'rh_app_store_page_opened',
+    'rh_notification_opened',
+    'rh_opened_from_link',
+  ] as const)(
     'counts %s once within 5 seconds',
     async (name) => {
       const gate = setup().gate();
@@ -272,6 +322,137 @@ describe('AutomaticEventGate: limits', () => {
     await only.setEnabled(false);
     await only.admit('rh_shared', NOON);
     expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ off: true });
+  });
+});
+
+describe('AutomaticEventGate: what opened the app before', () => {
+  const TAP = markOf('notification', 'push-1');
+  const LINK = markOf('link', 'https://example.com/a');
+  const opened = 'rh_notification_opened';
+
+  it('counts one open once, also in the next launch', async () => {
+    const { gate } = setup();
+    const only = gate();
+    expect(await only.admit(opened, NOON, TAP)).toBe(true);
+    expect(await only.admit(opened, NOON + 60_000, TAP)).toBe(false);
+    expect(await only.admit(opened, NOON + 60_000, markOf('notification', 'push-2'))).toBe(true);
+    const relaunched = gate();
+    expect(await relaunched.admit(opened, NOON + 120_000, TAP)).toBe(false);
+    expect(relaunched.knows(TAP)).toBe(true);
+    expect(relaunched.knows(markOf('notification', 'push-3'))).toBe(false);
+  });
+
+  it('remembers one that the limits left out', async () => {
+    const { gate, clock } = setup();
+    const only = gate();
+    await only.admit(opened, NOON);
+    expect(await only.admit(opened, NOON + 1000, TAP)).toBe(false);
+    clock.now = NOON + 86_400_000;
+    expect(await gate().admit(opened, clock.now, TAP)).toBe(false);
+  });
+
+  it('remembers one without counting it', async () => {
+    const { gate, storage } = setup();
+    const only = gate();
+    await only.load();
+    await only.note(TAP);
+    expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ seen: [TAP] });
+    expect(await gate().admit(opened, NOON, TAP)).toBe(false);
+  });
+
+  it('keeps the last 20', async () => {
+    const { gate } = setup();
+    const only = gate();
+    await only.load();
+    for (let i = 0; i <= 20; i++) await only.note(markOf('notification', `push-${i}`));
+    const next = gate();
+    await next.load();
+    expect(next.knows(markOf('notification', 'push-0'))).toBe(false);
+    expect(next.knows(markOf('notification', 'push-1'))).toBe(true);
+  });
+
+  it('forgets the links from before a start with another one or with none', async () => {
+    const { gate } = setup();
+    const first = gate();
+    await first.startedWith(LINK);
+    expect(await first.admit('rh_opened_from_link', NOON, LINK)).toBe(true);
+    await first.note(TAP);
+    const again = gate();
+    await again.load();
+    await again.startedWith(LINK);
+    expect(again.knows(LINK)).toBe(true);
+    const without = gate();
+    await without.load();
+    await without.startedWith();
+    expect(without.knows(LINK)).toBe(false);
+    expect(without.knows(TAP)).toBe(true); // a notification is not a link
+    const third = gate();
+    expect(await third.admit('rh_opened_from_link', NOON + 60_000, LINK)).toBe(true);
+  });
+
+  it('counts none that it cannot remember, but everything else', async () => {
+    const base = memoryStorage();
+    const { gate } = setup({
+      storage: { ...base, setItem: async () => Promise.reject(new Error('disk full')) },
+    });
+    const only = gate();
+    expect(await only.admit(opened, NOON, TAP)).toBe(false);
+    expect(await only.admit(opened, NOON + 60_000)).toBe(true);
+  });
+
+  it('remembers nothing once another client has taken over, which then counts it', async () => {
+    const { gate } = setup();
+    const old = gate();
+    await old.load();
+    old.stop();
+    expect(await old.admit(opened, NOON, TAP)).toBe(false);
+    await old.note(TAP);
+    expect(await gate().admit(opened, NOON, TAP)).toBe(true);
+  });
+
+  it('writes only when there is something new', async () => {
+    const base = memoryStorage();
+    let writes = 0;
+    const { gate } = setup({
+      storage: { ...base, setItem: async (k, v) => (writes++, base.setItem(k, v)) },
+    });
+    const only = gate();
+    await only.load();
+    await only.startedWith();
+    await only.startedWith(LINK);
+    expect(writes).toBe(0);
+    await only.note(LINK);
+    await only.note(LINK);
+    await only.startedWith(LINK);
+    expect(writes).toBe(1);
+  });
+
+  it('keeps neither the link nor the ID, and 0.11.0 can still read the rest', async () => {
+    const { gate, storage } = setup();
+    const only = gate();
+    await only.admit(opened, NOON, markOf('notification', 'order-4711'));
+    const raw = (await storage.getItem(KEY))!;
+    expect(raw).not.toContain('4711');
+    expect(TAP).toMatch(/^n[a-z0-9]{1,7}$/);
+    expect(LINK).toMatch(/^l[a-z0-9]{1,7}$/);
+    // What 0.11.0 takes from it.
+    expect(JSON.parse(raw)).toMatchObject({ day: '2026-12-24', counts: { [opened]: 1 } });
+  });
+
+  it('reads what 0.11.0 stored', async () => {
+    const { gate, storage } = setup();
+    await storage.setItem(
+      KEY,
+      '{"off":true,"server":["rh_session"],"day":"2026-12-24","counts":{"rh_shared":50}}'
+    );
+    const only = gate();
+    await only.load();
+    expect(allowed(only)).toEqual([]);
+    await only.setEnabled(true);
+    expect(only.allows('rh_session')).toBe(false);
+    expect(only.allows('rh_widgets')).toBe(false); // needs the sessions
+    expect(await only.admit('rh_shared', NOON)).toBe(false);
+    expect(await only.admit(opened, NOON, TAP)).toBe(true);
   });
 });
 
@@ -334,16 +515,17 @@ describe('AutomaticEventGate: storage', () => {
     }
   });
 
-  it('stays small with every counter and switch in use', async () => {
+  it('stays below the 2 KB of a secure store with everything in use', async () => {
     const { gate, storage } = setup();
-    const only = gate();
-    await only.serverSaid(['rh_session']);
+    const only = gate({ events: GROUPS });
     for (const name of ALL_NAMES) {
-      if (name !== 'rh_session') await only.admit(name as AutomaticEventName, NOON);
+      for (let i = 0; i < 50; i++) {
+        await only.admit(name as AutomaticEventName, NOON + i * 5000, markOf('link', `${name}${i}`));
+      }
     }
     await only.serverSaid(ALL_NAMES);
     await only.setEnabled(false);
-    expect((await storage.getItem(KEY))!.length).toBeLessThan(1000);
+    expect((await storage.getItem(KEY))!.length).toBeLessThan(1700);
   });
 
   it('writes nothing once another client has taken over', async () => {

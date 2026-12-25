@@ -1,5 +1,14 @@
 import type { StorageAdapter } from './types';
 
+/** How many bytes `value` takes as JSON. Counted without TextEncoder, which not every React Native has. */
+export function byteLength(value: unknown): number {
+  try {
+    return encodeURIComponent(JSON.stringify(value)).replace(/%[0-9A-F]{2}/g, 'x').length;
+  } catch {
+    return Number.POSITIVE_INFINITY;
+  }
+}
+
 /** Fallback when async-storage isn't installed. Lives for the JS session. */
 export function memoryStorage(): StorageAdapter {
   const values = new Map<string, string>();

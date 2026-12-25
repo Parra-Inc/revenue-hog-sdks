@@ -402,11 +402,14 @@ to the front. Swiping one away is not an open.
 - A button counts when the app is in the foreground within 5 seconds. One and
   the same response counts once, also when a subclass passes it to its parent.
 - **React Native.** Read from `expo-notifications`, whichever version: the last
-  response, at the start, whenever the app becomes active, and once more a second
-  later. The SDK adds no listener. In older versions the first listener gets the
-  tap that started the app, and the app's own would miss it. Each response counts
-  once per process, also after the JavaScript was reloaded. Other libraries need
-  `notificationOpened()` in the app's own handler. Firebase's
+  response, at the start, whenever the app becomes active, once more a second
+  later, and when the app is left, because nothing else tells of a banner that was
+  tapped while the app was in use. The SDK adds no listener and clears nothing. In
+  older versions the first listener gets the tap that started the app, and the
+  app's own would miss it. Each response counts once per install: short numbers of
+  the last 20 opens are kept for that. One without an ID is ignored. A button
+  counts only when a category the app registered says that it opens the app. Other
+  libraries need `notificationOpened()` in the app's own handler. Firebase's
   `getInitialNotification` is never called, because it answers only once.
 - **Android.** A push that Firebase shows by itself opens the app with
   `google.message_id` in the intent. One the app builds itself looks like any
@@ -441,13 +444,17 @@ What does not count:
   `id_token`, `oauth_token`, `oauth_verifier` or `SAMLResponse`.
 - The way back from a page the app itself opened less than 10 minutes ago, where
   the SDK sees that: a checkout in the browser, for example.
-- The link of a notification that was just opened, within 5 seconds.
+- The link of a notification that was just opened, within 5 seconds, or when both
+  started the app.
+- The addresses of Expo's development tools: the schemes `exp`, `exps` and
+  `exp+...`, and the host `expo-development-client`.
 - On Android a `content:` or `file:` address, and an intent from the app itself,
   which is how a tap on its own notification or widget looks.
 - On iPhone and iPad a tap on the app's own widget, where the system says that it
   was one: the widget has no link, or one that starts with https. A link with the
-  app's own scheme in a widget looks like any other and counts as `app`. With
-  `utm_source=widget` in it those can be told apart.
+  app's own scheme in a widget looks like any other and counts as `app`. In React
+  Native nothing says how a link came, so there every link in a widget counts on
+  iOS. With `utm_source=widget` in it those can be told apart.
 
 What is sent is the kind, the domain of a `web` link and the two campaign tags.
 On Android the domain is left out below Android 12 and when it is not one the app

@@ -1,5 +1,21 @@
 import type { AutomaticEvent } from './automaticEvents';
 
+/** Who a person signed in with. `other` stands for everyone else, and is recorded as that. */
+export type SignInProvider =
+  | 'google'
+  | 'apple'
+  | 'facebook'
+  | 'microsoft'
+  | 'github'
+  | 'x'
+  | 'discord'
+  /** A passkey for the app itself. */
+  | 'passkey'
+  | 'other';
+
+/** How a sign-in ended. `finished` says that the provider sent the person back, not that your app let them in. */
+export type SignInResult = 'finished' | 'cancelled' | 'failed';
+
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error' | 'silent';
 
 /**
@@ -38,14 +54,28 @@ export interface RevenueHogConfig {
    * alone and calls `setAutomaticEventsEnabled(false)` until it has it.
    */
   enableAutomaticEvents?: boolean;
-  /** The groups of automatic events to record. Default `AutomaticEvent.standard`. */
+  /**
+   * The groups of automatic events to record. Default `AutomaticEvent.standard`,
+   * which is all of them but `screens`, `launchTime`, `stability` and `copies`.
+   * One more is `[...AutomaticEvent.standard, 'screens']`.
+   */
   automaticEvents?: readonly AutomaticEvent[];
   /**
-   * iOS only, default `true`: the SDK wraps three public methods, because no
-   * notification reports what they do: asking for a rating, opening a link and
-   * showing the share sheet. `false` leaves them alone. A rating prompt that
-   * did not appear, links to the review and subscription pages, and sharing
-   * are not recorded then.
+   * iOS only: pages of yours that your app opens in the browser, to tell them
+   * apart in `rh_outside_link_opened`. An entry is a host, or a host with the
+   * start of a path, without `https://`, like `'help.example.com'` and
+   * `'example.com/terms'`. The longest one that fits is recorded, and no other
+   * address ever is. At most 50 entries of 80 characters: lowercase letters,
+   * digits, dots, slashes, underscores and hyphens.
+   */
+  ownPages?: readonly string[];
+  /**
+   * iOS only, default `true`: the SDK wraps a few public methods, because no
+   * notification reports what they do: asking for a rating, opening a link,
+   * showing the share sheet or the App Store's sheet, and the system's sheets
+   * for a sign-in. `false` leaves them alone. A rating prompt that did not
+   * appear, sharing, sign-ins and the ways out of the app are not recorded
+   * then.
    */
   enableMethodWrapping?: boolean;
   /** Custom persistence. */

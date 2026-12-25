@@ -199,10 +199,13 @@ describe('readOwnPages', () => {
       'example.com/büro',
       '',
       `${'a'.repeat(77)}.com`,
-      7,
-      null,
     ];
     expect(readOwnPages([...bad, 'example.com'])).toEqual({ pages: ['example.com'], ignored: bad });
+  });
+
+  it('names what is not even text by its type', () => {
+    const odd = [7, null, undefined, Symbol('x'), Object.create(null), ['example.com']];
+    expect(readOwnPages(odd).ignored).toEqual(['number', 'object', 'undefined', 'symbol', 'object', 'object']);
   });
 
   it('takes the first 50', () => {

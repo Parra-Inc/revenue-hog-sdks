@@ -3,7 +3,7 @@ import { APP_STATE_EVENT, SEEN_EVENT, STATUSES_EVENT } from '../src/capture';
 import { fakeAttest } from './helpers';
 import { deviceEvents } from './storeLibraries';
 
-/** Stands in for the part of the native module that watches the system. */
+/** Stands in for the part of the native module that watches the system, as it was in 0.11.0. */
 export function captureModule(events = deviceEvents()) {
   const calls: unknown[][] = [];
   /** Whether it listens to the app, and what it finds when it begins to. */
@@ -16,8 +16,10 @@ export function captureModule(events = deviceEvents()) {
   const module: AttestModule = {
     ...attest,
     automaticEventsSupported: async () => true,
-    startAutomaticEvents: (names, methodWrapping, statuses) => {
-      calls.push(['start', names, methodWrapping, statuses]);
+    startAutomaticEvents: (...given) => {
+      // Every argument: React Native throws when an older module gets more than it takes.
+      calls.push(['start', ...given]);
+      const [names] = given;
       const before = app.followed;
       app.followed = names.includes('rh_session');
       // From another thread, so never before this call returns.
@@ -48,4 +50,12 @@ export function captureModule(events = deviceEvents()) {
     listeners: () =>
       events.count(SEEN_EVENT) + events.count(STATUSES_EVENT) + events.count(APP_STATE_EVENT),
   };
+}
+
+/** The same with what came in 0.12.0. */
+export function newCaptureModule(events = deviceEvents()) {
+  const native = captureModule(events);
+  native.module.configured = () => void native.calls.push(['configured']);
+  native.module.setOwnPages = (pages) => void native.calls.push(['ownPages', pages]);
+  return native;
 }

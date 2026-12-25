@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { Logger } from '../src/logger';
-import { screenName } from '../src/sessionRecords';
+import {
+  addExit,
+  addLaunch,
+  addView,
+  newRecord,
+  screenName,
+  totalsOf,
+  widgetCount,
+} from '../src/sessionRecords';
 import {
   newSessionProcess,
   SessionTracker,
@@ -921,6 +929,29 @@ describe('SessionTracker: everything in one record', () => {
     await app.comeBack();
     expect(Object.keys((await app.tracker.unsent())[0]!)).not.toContain('screens');
     expect(Object.keys((await app.tracker.unsent())[0]!)).not.toContain('widgets');
+  });
+});
+
+it('a record never says more than the server takes, however often something happens', () => {
+  const record = newRecord('user_1', '2026-12-24', true, widgetCount(100));
+  record.sessions = record.cold = 1001;
+  record.ms = DAY + 1000;
+  for (let i = 0; i < 1001; i++) addLaunch(record, 20_000);
+  for (let i = 0; i < 10_001; i++) addView(record, 'Home');
+  addView(record, 'Paywall');
+  addExit(record, 'Paywall', 1);
+  addExit(record, 'Paywall', 1);
+  expect(totalsOf(record)).toEqual({
+    appUserId: 'user_1',
+    day: '2026-12-24',
+    key: record.key,
+    sessions: 1000,
+    cold: 1000,
+    seconds: 86_400,
+    widgets: 99,
+    launches: 1000,
+    launchMs: 20_000_000,
+    screens: { Home: [10_000, 0], Paywall: [1, 1] },
   });
 });
 

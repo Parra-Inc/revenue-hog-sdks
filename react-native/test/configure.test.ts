@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AutomaticEvent } from '../src/automaticEvents';
 import { memoryStorage } from '../src/storage';
 import type { RevenueHogConfig, StorageAdapter } from '../src/types';
-import { captureModule } from './captureModule';
+import { captureModule, newCaptureModule } from './captureModule';
 import { mockFetch } from './helpers';
 import { installModules } from './modules';
+import { expoWithNotifications, fakeLinking, fakeNotifications, tap } from './openers';
 import {
   deviceEvents,
   expoIap,
@@ -47,8 +49,12 @@ beforeEach(() => {
 afterEach(() => {
   uninstall();
   uninstall = () => {};
+  delete (globalThis as { expo?: unknown }).expo;
   vi.restoreAllMocks();
 });
+
+/** Lets everything run that has been set off. */
+const settle = () => new Promise((r) => setTimeout(r, 0));
 
 /** A new process: the SDK's modules are loaded again, storage stays. */
 async function launch(
@@ -478,9 +484,6 @@ describe('what the native module watches for', () => {
 });
 
 describe('sessions on Android with the native module', () => {
-  /** Lets everything run that has been set off. */
-  const settle = () => new Promise((r) => setTimeout(r, 0));
-
   it('a purchase sheet or a permission question is not leaving, however long it is open', async () => {
     const { sdk, configure, rn, sessions, transport } = await withModule('android');
     configure();
@@ -611,6 +614,139 @@ describe('sessions on Android with the native module', () => {
   });
 });
 
+describe('what opened the app', () => {
+  const COLD_TAP = ['rh_notification_opened', { cold: true, button: false, remote: true }];
+  const WARM_LINK = ['rh_opened_from_link', { cold: false, kind: 'app' }];
+
+  /** A phone with an app that links and the notifications of `expo-notifications` can open. */
+  function openable(OS: 'ios' | 'android' = 'ios', native?: ReturnType<typeof captureModule>) {
+    const rn = reactNative(OS);
+    const linking = fakeLinking();
+    const notifications = fakeNotifications();
+    (globalThis as { expo?: unknown }).expo = expoWithNotifications;
+    const modules = {
+      'react-native': {
+        ...rn.module,
+        Linking: linking.module,
+        NativeModules: { LinkingManager: {}, RevenueHogAttest: native?.module },
+        DeviceEventEmitter: native?.events ?? rn.events,
+      },
+      'expo-notifications': notifications.module,
+    };
+    /** The person leaves, which decides everything that is still open. */
+    const leave = async (app: Awaited<ReturnType<typeof launch>>) => {
+      await settle();
+      clock += 5000;
+      rn.emit('background');
+      await settle();
+      await app.sdk.flush();
+      clock += 60_000;
+    };
+    return { rn, linking, notifications, modules, leave };
+  }
+
+  it('is sent: a notification without the link it brought, and a link on its own', async () => {
+    const { rn, linking, notifications, modules, leave } = openable();
+    linking.start = 'https://example.com/sale';
+    notifications.last = tap();
+    const app = await launch(modules);
+    app.configure();
+    await leave(app);
+    linking.open('myapp://daily');
+    rn.emit('active');
+    await leave(app);
+    expect(app.sent()).toEqual([COLD_TAP, WARM_LINK]);
+  });
+
+  it('is asked for only after configure() has returned', async () => {
+    const { linking, notifications, modules } = openable();
+    const app = await launch(modules);
+    app.configure();
+    expect([linking.asked, notifications.asked]).toEqual([0, 0]);
+    await settle();
+    expect([linking.asked, notifications.asked]).toEqual([1, 1]);
+  });
+
+  it('is found again after a reload and by the next process, and does not count again', async () => {
+    const { rn, linking, notifications, modules, leave } = openable('android');
+    const storage = memoryStorage();
+    /** Starts from nothing, and returns what was sent. */
+    const run = async () => {
+      rn.listeners.clear(); // the JavaScript from before is gone
+      const app = await launch(modules, { storage });
+      app.configure();
+      await leave(app);
+      return app.sent();
+    };
+    linking.start = 'https://example.com/sale?utm_source=mail';
+    const link = ['rh_opened_from_link', { cold: true, kind: 'web', source: 'mail' }];
+    expect([await run(), await run(), await run()]).toEqual([[link], [], []]);
+    notifications.last = tap();
+    expect([await run(), await run(), await run()]).toEqual([[COLD_TAP], [], []]);
+  });
+
+  it('counts once when configure() runs twice, with one listener', async () => {
+    const { linking, notifications, modules, leave } = openable();
+    notifications.last = tap();
+    const app = await launch(modules);
+    app.configure();
+    await settle();
+    app.configure();
+    await leave(app);
+    expect(app.sent()).toEqual([COLD_TAP]);
+    expect(linking.listeners.size).toBe(1);
+  });
+
+  it('is not even asked for before the person agrees, and what came before stays uncounted', async () => {
+    const { rn, linking, notifications, modules, leave } = openable();
+    linking.start = 'myapp://a';
+    notifications.last = tap();
+    const app = await launch(modules);
+    await app.sdk.setAutomaticEventsEnabled(false);
+    app.configure();
+    await settle();
+    expect([linking.asked, notifications.asked]).toEqual([0, 0]);
+    clock += 60_000;
+    await app.sdk.setAutomaticEventsEnabled(true);
+    await leave(app);
+    linking.open('myapp://b');
+    rn.emit('active');
+    await leave(app);
+    expect(app.sent()).toEqual([WARM_LINK]);
+  });
+
+  it('counts for an app that says at every launch that the person has agreed', async () => {
+    const { linking, notifications, modules, leave } = openable();
+    linking.start = 'myapp://a';
+    notifications.last = tap();
+    const app = await launch(modules);
+    await app.sdk.setAutomaticEventsEnabled(true);
+    app.configure();
+    await leave(app);
+    expect(app.sent()).toEqual([COLD_TAP]);
+  });
+
+  it('is told by the native module on Android, and by the app without expo-notifications', async () => {
+    const native = newCaptureModule();
+    const { linking, modules, leave } = openable('android', native);
+    linking.start = 'https://example.com/a';
+    const app = await launch({ ...modules, 'expo-notifications': new Error('Cannot find module') });
+    app.configure();
+    await app.sdk.flush();
+    native.see('rh_opened_from_link', { cold: true, kind: 'web', host: 'example.com' });
+    native.moved('background');
+    await leave(app);
+    native.moved('active');
+    await app.sdk.notificationOpened({ remote: true });
+    await app.sdk.flush();
+    expect(app.sent()).toEqual([
+      ['rh_opened_from_link', { cold: true, kind: 'web', host: 'example.com' }],
+      ['rh_notification_opened', { cold: false, remote: true }],
+    ]);
+    expect(linking.asked).toBe(0);
+  });
+});
+
 describe('the helpers', () => {
   it('record what the app reports', async () => {
     const app = await launch({ 'react-native': reactNative('android').module });
@@ -623,6 +759,8 @@ describe('the helpers', () => {
     await app.sdk.restoreFinished(true);
     await app.sdk.restoreFinished(false);
     await app.sdk.manageSubscriptionOpened();
+    await app.sdk.signInFinished('apple', 'finished');
+    await app.sdk.notificationOpened({ remote: false });
     await app.sdk.flush();
     expect(app.sent()).toEqual([
       ['rh_purchase_started', { product: 'pro' }],
@@ -631,7 +769,25 @@ describe('the helpers', () => {
       ['rh_restore_finished', { ok: true }],
       ['rh_restore_finished', { ok: false }],
       ['rh_manage_subscription_opened', undefined],
+      ['rh_sign_in_finished', { provider: 'apple', result: 'finished' }],
+      ['rh_notification_opened', { cold: false, remote: false }],
     ]);
+  });
+
+  it('screen() counts in the totals, in an app that asked for it', async () => {
+    const rn = reactNative('ios');
+    const app = await launch(
+      { 'react-native': rn.module },
+      { automaticEvents: ['sessions', 'screens'] }
+    );
+    app.configure();
+    await app.sdk.screen('Home');
+    await app.sdk.screen('Paywall');
+    clock += 5000;
+    rn.emit('background');
+    await app.sdk.flush();
+    expect(app.sent()).toEqual([]);
+    expect(app.sessions().at(-1)).toMatchObject({ screens: { Home: [1, 0], Paywall: [1, 1] } });
   });
 
   it('never reject and never throw, whatever they are given and whenever', async () => {
@@ -647,17 +803,26 @@ describe('the helpers', () => {
         app.sdk.restoreFinished(value),
         app.sdk.manageSubscriptionOpened(),
         app.sdk.reviewPromptRequested(),
+        app.sdk.screen(value),
+        app.sdk.signInFinished(value, value),
+        app.sdk.signInFinished(value, 'failed'),
+        app.sdk.notificationOpened(value),
+        app.sdk.notificationOpened({ remote: value }),
       ]);
     for (const result of await Promise.allSettled(all())) expect(result).toEqual({ status: 'fulfilled', value: undefined });
-    app.configure();
+    app.configure({ ownPages: odd, automaticEvents: [...AutomaticEvent.standard, 'screens'] });
     for (const result of await Promise.allSettled(all())) expect(result).toEqual({ status: 'fulfilled', value: undefined });
+    app.configure({ ownPages: odd[2] });
     await app.sdk.flush();
     // Nothing the server would have to refuse.
     expect(app.sent()).toContainEqual(['rh_purchase_started', undefined]);
     for (const [name, properties] of app.sent()) {
       if (name === 'rh_restore_finished') expect(properties).toEqual({ ok: expect.any(Boolean) });
       if (name === 'rh_purchase_failed') expect(properties).toEqual({ reason: 'unknown' });
+      if (name === 'rh_sign_in_finished') expect(properties).toEqual({ provider: 'other', result: 'failed' });
+      if (name === 'rh_notification_opened') expect(properties).toEqual({ cold: true });
     }
+    expect(app.sessions().at(-1)).not.toHaveProperty('screens');
   });
 });
 
@@ -669,7 +834,6 @@ describe('the churn survey check with expo-iap on Android', () => {
     autoRenewingAndroid: false,
     dataAndroid: '{"autoRenewing":false}',
   };
-  const settle = () => new Promise((r) => setTimeout(r, 0));
 
   it('asks again on the way back, until the library knows a subscription', async () => {
     const rn = reactNative('android');

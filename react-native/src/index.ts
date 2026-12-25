@@ -33,6 +33,8 @@ import type {
   PaywallSku,
   PaywallSkuKind,
   RevenueHogConfig,
+  SignInProvider,
+  SignInResult,
   StorageAdapter,
 } from './types';
 
@@ -375,6 +377,37 @@ export const RevenueHog = {
   },
 
   /**
+   * Say which screen is showing, so that the dashboard can tell what people look
+   * at and which screen they leave the app from. Counted only with `screens` in
+   * `automaticEvents`. Use fixed words of your own, like `'Paywall'` or
+   * `'user/[id]'`: never a title a person typed, a name or an ID. The first 30
+   * names of a day are counted, each up to 60 characters.
+   */
+  screen(name: string): Promise<void> {
+    return withClient('screen', (c) => c.screen(name));
+  },
+
+  /**
+   * Record how a sign-in ended. On iOS the SDK sees Sign in with Apple, passkeys
+   * and the system's web sign-in by itself, which is what most sign-in libraries
+   * use; everywhere else it needs this call. One it saw in the past 30 seconds is
+   * not counted again.
+   */
+  signInFinished(provider: SignInProvider, result: SignInResult): Promise<void> {
+    return withClient('signInFinished', (c) => c.signInFinished(provider, result));
+  },
+
+  /**
+   * Record that a notification opened the app. Call it where your app handles the
+   * tap, unless it uses `expo-notifications`, which the SDK reads by itself.
+   * `remote` is `true` for a push from a server and `false` for a notification
+   * your app scheduled.
+   */
+  notificationOpened(options?: { remote?: boolean }): Promise<void> {
+    return withClient('notificationOpened', (c) => c.notificationOpened(options));
+  },
+
+  /**
    * Call it when a purchase begins, with the store's product ID. Records
    * `rh_purchase_started`. The product also completes a cancelled or failed
    * purchase that is reported without one in the next 30 minutes.
@@ -527,5 +560,7 @@ export type {
   PaywallSku,
   PaywallSkuKind,
   RevenueHogConfig,
+  SignInProvider,
+  SignInResult,
   StorageAdapter,
 };

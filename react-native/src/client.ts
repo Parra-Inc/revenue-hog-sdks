@@ -2,13 +2,19 @@ import { SDK_VERSION } from './version';
 import {
   AutomaticEventGate,
   isAutomatic,
+  LAUNCH_TIME,
   trySupportedPlatform,
+  WIDGETS,
   type AutomaticEvent,
   type AutomaticEventName,
+  type AutomaticSwitch,
 } from './automaticEvents';
 import { NativeCapture } from './capture';
+import { Echoes } from './echoes';
 import { uuid } from './ids';
 import { Logger } from './logger';
+import { Openings, type OpeningProcess } from './openings';
+import { readOwnPages } from './ownPages';
 import {
   cleanProductId,
   isAttempt,
@@ -19,6 +25,7 @@ import {
 } from './purchaseErrors';
 import { EVENTS_PATH, MAX_QUEUED, PersistentQueue } from './queue';
 import { deviceEvents } from './reactNative';
+import { screenName } from './sessionRecords';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
 import { byteLength, detectAsyncStorage, memoryStorage } from './storage';
 import { detectDevice, type DeviceContext } from './device';
@@ -66,6 +73,8 @@ import type {
   PaywallSkuKind,
   PendingRequest,
   RevenueHogConfig,
+  SignInProvider,
+  SignInResult,
   StorageAdapter,
 } from './types';
 
@@ -91,6 +100,18 @@ const MAX_FEEDBACK_JSON = 8192;
 const EVENT_NAME_RE = /^[a-z][a-z0-9_]*$/;
 const MAX_ATTEMPTS = 3;
 const PAYWALL_CACHE_KEY = 'rh_paywall_cache';
+const SIGN_IN_PROVIDERS: readonly SignInProvider[] = [
+  'google',
+  'apple',
+  'facebook',
+  'microsoft',
+  'github',
+  'x',
+  'discord',
+  'passkey',
+  'other',
+];
+const SIGN_IN_RESULTS: readonly SignInResult[] = ['finished', 'cancelled', 'failed'];
 
 export interface ClientSeams {
   device?: DeviceContext;
@@ -112,6 +133,8 @@ export interface ClientSeams {
   nativeContextWaitMs?: number;
   /** What sessions share between two `configure()` calls. Tests start with a new one. */
   sessionProcess?: SessionProcess;
+  /** The same for what opened the app. */
+  openingProcess?: OpeningProcess;
 }
 
 /** An event of the app or of the SDK itself, persisted until the server or the queue has it. */
@@ -181,7 +204,9 @@ export class HogClient {
   private readonly gate: AutomaticEventGate;
   private readonly sessions: SessionTracker;
   private readonly capture: NativeCapture;
+  private readonly openings: Openings;
   private readonly purchases = new PurchaseAttempts();
+  private readonly signIns = new Echoes();
   /** Set while the anonymous id is looked up or made, so that everyone who asks gets the same one. */
   private anonIdLookup: Promise<string> | undefined;
   /** serializes all operations so identify/attribute keep their order */
@@ -240,16 +265,31 @@ export class HogClient {
       appUserId: () => this.appUserId(),
       process: seams.sessionProcess,
     });
+    const { pages, ignored } = readOwnPages(config.ownPages);
+    for (const page of ignored) {
+      this.log.warn(`ownPages: "${page}" is no page, or one too many, ignored`);
+    }
     this.capture = new NativeCapture({
       module: this.nativeModule,
       events: deviceEvents,
       storage: this.storage,
       gate: this.gate,
       methodWrapping: config.enableMethodWrapping !== false,
+      ownPages: pages,
       log: this.log,
-      report: (name, properties, at) => void this.recordAutomatic(name, properties, at),
-      followApp: this.device.platform === 'android',
+      report: (name, properties, at) => this.seen(name, properties ?? {}, at),
+      isAndroid: this.device.platform === 'android',
       moved: (state, at) => void this.appMoved(state, at),
+    });
+    this.openings = new Openings({
+      gate: this.gate,
+      now: this.now,
+      log: this.log,
+      os: this.device.platform,
+      followsLinks: () => this.capture.followsLinks,
+      record: (name, properties, at, mark) =>
+        void this.recordAutomatic(name, properties, at, mark),
+      process: seams.openingProcess,
     });
   }
 
@@ -258,11 +298,14 @@ export class HogClient {
     this.clearEventTimer();
     this.gate.stop();
     this.capture.stop();
+    this.openings.stop();
     void this.sessions.stop();
   }
 
-  /** Lets the native module watch for the automatic events that are allowed. Never rejects. */
+  /** Begins to look out for the automatic events that are allowed. Never rejects. */
   startCapture(): Promise<void> {
+    if (this.mayRecord('launchTime')) this.capture.configured();
+    this.openings.start();
     return this.capture.update();
   }
 
@@ -423,21 +466,34 @@ export class HogClient {
 
   /**
    * Records something the SDK noticed by itself, if every switch allows it and
-   * its limits are not used up. Never rejects.
+   * its limits are not used up. One with a `mark` counts once per install.
+   * Never rejects.
    */
   recordAutomatic(
     name: AutomaticEventName,
     properties?: EventProperties,
-    at: number = this.now()
+    at: number = this.now(),
+    mark?: string
   ): Promise<void> {
     // Asked now and when its turn comes: what happened while it was off stays
     // unrecorded, also when somebody switches it on in between.
     if (this.gate.forbids(name)) return Promise.resolve();
     return this.run(async () => {
-      if (!(await this.gate.admit(name, at))) return;
+      if (!(await this.gate.admit(name, at, mark))) return;
       this.log.debug(`recorded ${name}`);
       await this.bufferEvent(name, properties, at);
     });
+  }
+
+  /** The native module saw something: an event, or a part of the session totals. */
+  private seen(name: AutomaticSwitch, properties: EventProperties, at: number): void {
+    if (name === WIDGETS) void this.sessions.widgets(properties.count);
+    else if (name === LAUNCH_TIME) void this.sessions.launched(properties.ms);
+    else if (name === 'rh_sign_in_finished') void this.signInEnded(properties, 'sdk', at);
+    else if (name === 'rh_opened_from_link') void this.openings.openedFromLink(properties, at);
+    else void this.recordAutomatic(name as AutomaticEventName, properties, at);
+    const isPageOrApp = properties.kind === 'web' || properties.kind === 'app';
+    if (name === 'rh_outside_link_opened' && isPageOrApp) this.openings.leftForLink(at);
   }
 
   /**
@@ -450,10 +506,11 @@ export class HogClient {
     const on = Boolean(enabled);
     const stored = this.gate.setEnabled(on);
     const sessions = on ? this.sessions.switched() : this.sessions.discard();
+    const opened = this.openings.switched();
     const captured = this.capture.update();
     return this.run(async () => {
       if (!on) await this.dropAutomatic();
-      await Promise.all([stored, sessions, captured]);
+      await Promise.all([stored, sessions, opened, captured]);
     });
   }
 
@@ -467,11 +524,15 @@ export class HogClient {
     // Only finds something to do when storage could not be read before: a phone
     // that was locked while the app started in the background, for example.
     if (state === 'active') void this.capture.update();
-    return followsApp ? Promise.resolve() : this.appMoved(state);
+    const moved = followsApp ? Promise.resolve() : this.appMoved(state);
+    // Also when nobody has left: Android says it after a tap on a banner above the app.
+    if (state === 'active') void this.openings.becameActive();
+    return moved;
   }
 
   /** The app was left or came back. Leaving sends what is waiting, because it may not come back. */
-  private appMoved(state: string, at?: number): Promise<void> {
+  private appMoved(state: string, at: number = this.now()): Promise<void> {
+    this.openings.appState(state, at);
     const counted = this.sessions.appState(state, at);
     // JavaScript can be stopped at any moment in the background, so the
     // session is stored before anything is sent.
@@ -485,6 +546,42 @@ export class HogClient {
   reviewPromptRequested(): Promise<void> {
     if (this.device.platform === 'android') this.capture.reviewPromptRequested();
     return Promise.resolve();
+  }
+
+  /** The app shows this screen now. Counted in the session totals, when the app asked for `screens`. */
+  screen(name: string): Promise<void> {
+    const clean = screenName(name);
+    if (!clean) {
+      this.log.warn('screen called without a name, ignored');
+      return Promise.resolve();
+    }
+    return this.sessions.screen(clean);
+  }
+
+  /** A sign-in ended, says the app. `other` stands for a provider that has no name here. */
+  signInFinished(provider: SignInProvider, result: SignInResult): Promise<void> {
+    if (!SIGN_IN_RESULTS.includes(result)) {
+      this.log.warn(`signInFinished: the result has to be one of ${SIGN_IN_RESULTS.join(', ')}, ignored`);
+      return Promise.resolve();
+    }
+    const known = SIGN_IN_PROVIDERS.includes(provider) ? provider : 'other';
+    return this.signInEnded({ provider: known, result }, 'app', this.now());
+  }
+
+  private signInEnded(
+    properties: EventProperties,
+    by: 'sdk' | 'app',
+    at: number
+  ): Promise<void> {
+    if (this.gate.forbids('rh_sign_in_finished')) return Promise.resolve();
+    const { provider, result } = properties;
+    if (this.signIns.isEcho(`${provider}/${result}`, by, at)) return Promise.resolve();
+    return this.recordAutomatic('rh_sign_in_finished', properties, at);
+  }
+
+  /** A notification opened the app, says the app. */
+  notificationOpened(options?: { remote?: boolean }): Promise<void> {
+    return this.openings.notificationOpened(options?.remote);
   }
 
   purchaseStarted(productId?: string): Promise<void> {
@@ -1365,7 +1462,11 @@ export class HogClient {
       if (res.status < 200 || res.status >= 300 || typeof res.text !== 'function') return;
       const answer = JSON.parse(await res.text()) as { automaticOff?: unknown } | null;
       if (!(await this.gate.serverSaid(answer?.automaticOff))) return;
-      await Promise.all([this.sessions.switched(), this.capture.update()]);
+      await Promise.all([
+        this.sessions.switched(),
+        this.openings.switched(),
+        this.capture.update(),
+      ]);
     } catch {
       // the body is optional
     }

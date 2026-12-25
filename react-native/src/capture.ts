@@ -7,7 +7,9 @@
  * permission statuses the module compares with, so nothing is stored natively.
  *
  * On Android the module also says when the app is left and when it comes back,
- * because AppState calls a purchase sheet or a permission question leaving.
+ * because AppState calls a purchase sheet or a permission question leaving. Since
+ * 0.12.0 it tells about links there too: it sees which activity one opens, who
+ * sent it, and which domains are the app's own.
  */
 import type { AttestModule } from './attestation';
 import {
@@ -15,7 +17,6 @@ import {
   inTurn,
   SESSIONS,
   type AutomaticEventGate,
-  type AutomaticEventName,
   type AutomaticSwitch,
 } from './automaticEvents';
 import type { Logger } from './logger';
@@ -29,6 +30,7 @@ export const STATUSES_EVENT = 'RevenueHogPermissionStatuses';
 export const APP_STATE_EVENT = 'RevenueHogAppState';
 
 const PERMISSION_ANSWERED = 'rh_permission_answered';
+const OPENED_FROM_LINK = 'rh_opened_from_link';
 const STATUSES_KEY = 'rh_permission_statuses';
 
 export interface CaptureDeps {
@@ -38,10 +40,13 @@ export interface CaptureDeps {
   gate: AutomaticEventGate;
   /** `enableMethodWrapping` in configure(). */
   methodWrapping: boolean;
+  /** `ownPages` in configure(), those that can be sent. */
+  ownPages: string[];
   log: Logger;
-  report: (name: AutomaticEventName, properties: EventProperties | undefined, at: number) => void;
-  /** Whether the module is asked about the app too, while sessions are counted. On Android. */
-  followApp: boolean;
+  /** An event, or a part of the session totals. */
+  report: (name: AutomaticSwitch, properties: EventProperties | undefined, at: number) => void;
+  /** There the module is also asked when the app is left, while sessions are counted, and about links. */
+  isAndroid: boolean;
   /** The app is `active` or in the `background` since `at`, which can be a while ago. */
   moved: (state: string, at: number) => void;
 }
@@ -72,9 +77,23 @@ export class NativeCapture {
     return this.work;
   }
 
+  /** `configure()` was called, which is where the time a launch took ends. */
+  configured(): void {
+    try {
+      this.deps.module()?.configured?.();
+    } catch {
+      // then this launch is not measured
+    }
+  }
+
   /** Whether the module says when the app is left and comes back. Until then, and without it, AppState does. */
   get followsApp(): boolean {
     return this.hearsApp;
+  }
+
+  /** Whether the module tells about links. Without it, or before 0.12.0, JavaScript looks for them. */
+  get followsLinks(): boolean {
+    return this.deps.isAndroid && typeof this.deps.module()?.configured === 'function';
   }
 
   /** Another client takes over, and starts the module again if it needs it. */
@@ -106,7 +125,8 @@ export class NativeCapture {
     // Compared with statuses from before a pause, old answers would look new.
     if (gate.forbids(PERMISSION_ANSWERED)) await this.forgetStatuses();
     const names: AutomaticSwitch[] = CAPTURED.filter((name) => gate.allows(name));
-    if (this.deps.followApp && gate.allows(SESSIONS)) names.push(SESSIONS);
+    if (this.followsLinks && gate.allows(OPENED_FROM_LINK)) names.push(OPENED_FROM_LINK);
+    if (this.deps.isAndroid && gate.allows(SESSIONS)) names.push(SESSIONS);
     if (names.join() === this.watching.join()) return;
     if (names.length === 0) {
       this.rest();
@@ -117,6 +137,7 @@ export class NativeCapture {
       : null;
     if (this.stopped) return;
     if (this.listening.length === 0) this.listen(events);
+    native.setOwnPages?.(this.deps.ownPages);
     native.startAutomaticEvents(names, this.deps.methodWrapping, statuses ?? '');
     this.watching = names;
     if (!names.includes(SESSIONS)) this.hearsApp = false;
@@ -135,11 +156,11 @@ export class NativeCapture {
     };
     on(SEEN_EVENT, (payload) => {
       const { name, properties, at } = payload as {
-        name: AutomaticEventName;
+        name: AutomaticSwitch;
         properties?: EventProperties;
         at: number;
       };
-      if (CAPTURED.includes(name)) this.deps.report(name, properties, at);
+      if (this.watching.includes(name)) this.deps.report(name, properties, at);
     });
     on(STATUSES_EVENT, (statuses) => {
       if (typeof statuses !== 'string' || !this.deps.gate.allows(PERMISSION_ANSWERED)) return;

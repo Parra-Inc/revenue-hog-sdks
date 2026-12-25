@@ -1,13 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AttestModule } from '../src/attestation';
-import { AutomaticEventGate, type AutomaticEvent } from '../src/automaticEvents';
+import { AutomaticEvent, AutomaticEventGate } from '../src/automaticEvents';
 import { APP_STATE_EVENT, NativeCapture, type CaptureDeps } from '../src/capture';
 import type { ClientSeams } from '../src/client';
 import { Logger } from '../src/logger';
+import { newOpeningProcess } from '../src/openings';
 import { newSessionProcess } from '../src/sessions';
 import { memoryStorage } from '../src/storage';
 import type { RevenueHogConfig, StorageAdapter } from '../src/types';
-import { captureModule } from './captureModule';
+import { captureModule, newCaptureModule } from './captureModule';
 import { makeClient, mockFetch, type MockFetch } from './helpers';
 import { installModules } from './modules';
 
@@ -26,8 +27,9 @@ const ALL = [
   'rh_app_store_page_opened',
   'rh_outside_link_opened',
   'rh_app_reinstalled',
-  'rh_widgets',
 ];
+/** What it watches for without a word from the app: also the widgets, because sessions are on. */
+const STANDARD = [...ALL, 'rh_widgets'];
 const STATUSES = 'rh_permission_statuses';
 
 function capture(
@@ -49,9 +51,10 @@ function capture(
     storage,
     gate,
     methodWrapping: true,
+    ownPages: [],
     log: new Logger('silent'),
     report: (...report) => void reports.push(report),
-    followApp: false,
+    isAndroid: false,
     moved: (...move) => void moves.push(move),
     ...more,
   });
@@ -93,7 +96,7 @@ describe('starting the native module', () => {
   it('watches for everything it can see, and knows nothing on the first run', async () => {
     const { native, watch } = capture();
     await watch.update();
-    expect(native.calls).toEqual([['start', ALL, true, '']]);
+    expect(native.calls).toEqual([['start', STANDARD, true, '']]);
   });
 
   it('leaves out what configure() leaves out', async () => {
@@ -105,11 +108,58 @@ describe('starting the native module', () => {
     expect(native.calls).toEqual([['start', ['rh_shared', 'rh_screenshot_taken'], false, '']]);
   });
 
+  it('watches for the groups that are off by default when the app asks for them', async () => {
+    const { native, watch } = capture(undefined, {
+      groups: ['sessions', 'launchTime', 'stability', 'copies'],
+    });
+    await watch.update();
+    expect(native.names()).toEqual([
+      'rh_launch_time',
+      'rh_app_crashed',
+      'rh_app_hung',
+      'rh_app_out_of_memory',
+      'rh_content_copied',
+    ]);
+  });
+
+  it('is not asked for widgets and launch time without the sessions they are sent with', async () => {
+    const { native, watch } = capture(undefined, { groups: ['widgets', 'launchTime', 'copies'] });
+    await watch.update();
+    expect(native.names()).toEqual(['rh_content_copied']);
+  });
+
   it('is not started for groups that JavaScript follows by itself', async () => {
-    const { native, watch } = capture(undefined, { groups: ['sessions', 'purchases'] });
+    const { native, watch } = capture(undefined, {
+      groups: ['sessions', 'purchases', 'notifications', 'links', 'screens'],
+    });
     await watch.update();
     expect(native.calls).toEqual([]);
     expect(native.listeners()).toBe(0);
+  });
+
+  it('gets the pages of the app before it starts, unless it is an older build', async () => {
+    const ownPages = ['example.com/terms'];
+    const now = capture(undefined, { ownPages }, newCaptureModule());
+    await now.watch.update();
+    expect(now.native.calls.map(([call, first]) => [call, first])).toEqual([
+      ['ownPages', ownPages],
+      ['start', STANDARD],
+    ]);
+    const older = capture(undefined, { ownPages });
+    await older.watch.update();
+    expect(older.native.calls).toEqual([['start', STANDARD, true, '']]);
+  });
+
+  it('hears that configure() was called, unless it is an older build or throws', () => {
+    const { native, watch } = capture(undefined, {}, newCaptureModule());
+    watch.configured();
+    expect(native.calls).toEqual([['configured']]);
+    native.module.configured = () => {
+      throw new Error('native');
+    };
+    watch.configured();
+    capture().watch.configured();
+    capture(undefined, { module: () => undefined }).watch.configured();
   });
 
   it('is started once, however often the switches are looked at', async () => {
@@ -176,6 +226,8 @@ describe('what the module sees', () => {
     const { native, reports, watch } = capture();
     await watch.update();
     native.see('rh_purchase_failed'); // JavaScript follows those itself
+    native.see('rh_opened_from_link', { cold: true, kind: 'app' }); // the same
+    native.see('rh_content_copied'); // nobody asked for it
     native.see('own_event');
     native.events.emit('RevenueHogAutomaticEvent', undefined);
     native.events.emit('RevenueHogAutomaticEvent', 'text');
@@ -203,7 +255,7 @@ describe('the permission statuses', () => {
     expect(await first.storage.getItem(STATUSES)).toBe('camera=a');
     const next = capture(first.storage);
     await next.watch.update();
-    expect(next.native.calls).toEqual([['start', ALL, true, 'camera=a']]);
+    expect(next.native.calls).toEqual([['start', STANDARD, true, 'camera=a']]);
   });
 
   it('are only ever a text', async () => {
@@ -239,7 +291,7 @@ describe('the permission statuses', () => {
     expect(world.asked).toEqual([]);
     world.fails = false; // the phone was unlocked, and the app came to the front
     await watch.update();
-    expect(native.calls).toEqual([['start', ALL, true, 'camera=n']]);
+    expect(native.calls).toEqual([['start', STANDARD, true, 'camera=n']]);
   });
 
   it('are not mistaken for a first run when only they cannot be read', async () => {
@@ -255,7 +307,7 @@ describe('the permission statuses', () => {
     expect(native.calls).toEqual([]);
     broken = false;
     await watch.update();
-    expect(native.calls).toEqual([['start', ALL, true, 'camera=n']]);
+    expect(native.calls).toEqual([['start', STANDARD, true, 'camera=n']]);
   });
 
   it('failing to store them stays inside', async () => {
@@ -287,7 +339,7 @@ describe('switches at run time', () => {
     expect(native.calls).toHaveLength(2);
     void gate.setEnabled(true);
     await watch.update();
-    expect(native.calls.slice(2)).toEqual([['start', ALL, true, '']]);
+    expect(native.calls.slice(2)).toEqual([['start', STANDARD, true, '']]);
     expect(native.listeners()).toBe(3);
     // The same the second time.
     native.found('camera=a');
@@ -304,7 +356,7 @@ describe('switches at run time', () => {
     native.found('camera=n');
     await gate.serverSaid(['rh_shared']);
     await watch.update();
-    expect(native.names()).toEqual(ALL.filter((name) => name !== 'rh_shared'));
+    expect(native.names()).toEqual(STANDARD.filter((name) => name !== 'rh_shared'));
     expect(native.calls.at(-1)?.at(-1)).toBe('camera=n');
     await gate.serverSaid(['rh_permission_answered']);
     await watch.update();
@@ -315,7 +367,7 @@ describe('switches at run time', () => {
     expect(native.calls.at(-1)).toEqual(['stop']);
     await gate.serverSaid([]);
     await watch.update();
-    expect(native.calls.at(-1)).toEqual(['start', ALL, true, '']);
+    expect(native.calls.at(-1)).toEqual(['start', STANDARD, true, '']);
     expect(native.listeners()).toBe(3);
   });
 });
@@ -336,9 +388,9 @@ describe('configure() again', () => {
     const second = capture(storage, {}, native);
     await second.watch.update();
     expect(native.calls).toEqual([
-      ['start', ALL, true, ''],
+      ['start', STANDARD, true, ''],
       ['stop'],
-      ['start', ALL, true, 'camera=a'],
+      ['start', STANDARD, true, 'camera=a'],
     ]);
     native.see('rh_screenshot_taken');
     expect(first.reports).toHaveLength(0);
@@ -373,7 +425,7 @@ describe('configure() again', () => {
 });
 
 describe('the app on Android', () => {
-  const android = { groups: ['sessions'] as AutomaticEvent[], followApp: true };
+  const android = { groups: ['sessions'] as AutomaticEvent[], isAndroid: true };
 
   it('is followed while sessions are counted, also when there is nothing else to watch', async () => {
     const { moves, native, watch } = capture(undefined, android);
@@ -383,7 +435,7 @@ describe('the app on Android', () => {
     expect(watch.followsApp).toBe(true);
     native.moved('background', NOON);
     expect(moves.at(-1)).toEqual(['background', NOON]);
-    expect(capture(undefined, { ...android, followApp: false }).watch.followsApp).toBe(false);
+    expect(capture(undefined, { ...android, isAndroid: false }).watch.followsApp).toBe(false);
   });
 
   it('is left to AppState until the module is heard', async () => {
@@ -411,6 +463,32 @@ describe('the app on Android', () => {
     expect(watch.followsApp).toBe(true);
     watch.stop();
     expect(watch.followsApp).toBe(false);
+  });
+});
+
+describe('links on Android', () => {
+  const android = { groups: ['links'] as AutomaticEvent[], isAndroid: true };
+
+  it('are left to a module that can tell about them', async () => {
+    const { native, reports, watch } = capture(undefined, android, newCaptureModule());
+    expect(watch.followsLinks).toBe(true);
+    await watch.update();
+    expect(native.names()).toEqual(['rh_opened_from_link']);
+    native.see('rh_opened_from_link', { cold: true, kind: 'app' }, NOON);
+    expect(reports).toEqual([['rh_opened_from_link', { cold: true, kind: 'app' }, NOON]]);
+  });
+
+  it('are JavaScript\'s without it, in an older build, and on iOS', async () => {
+    for (const [deps, native] of [
+      [{ ...android, module: () => undefined }, captureModule()],
+      [android, captureModule()],
+      [{ ...android, isAndroid: false }, newCaptureModule()],
+    ] as const) {
+      const { watch } = capture(undefined, { ...deps, groups: ['links'] }, native);
+      expect(watch.followsLinks).toBe(false);
+      await watch.update();
+      expect(native.calls).toEqual([]);
+    }
   });
 });
 
@@ -442,7 +520,7 @@ describe('through the client', () => {
     transport: MockFetch = mockFetch(),
     seams: ClientSeams = {}
   ) {
-    const native = captureModule();
+    const native = newCaptureModule();
     uninstall();
     uninstall = installModules({
       'react-native': { Platform: { OS: 'ios' }, DeviceEventEmitter: native.events },
@@ -450,6 +528,7 @@ describe('through the client', () => {
     const { client, storage } = makeClient(transport, config, memoryStorage(), () => NOON, {
       attestModule: native.module,
       sessionProcess: newSessionProcess(),
+      openingProcess: newOpeningProcess(),
       ...seams,
     });
     const events = () =>
@@ -507,13 +586,93 @@ describe('through the client', () => {
     transport.script.push(answer());
     await client.track('own');
     await client.flush();
-    expect(native.names()).toEqual(ALL);
+    expect(native.names()).toEqual(STANDARD);
   });
 
-  it('enableMethodWrapping: false reaches the module', async () => {
-    const { client, native } = phone({ enableMethodWrapping: false });
+  it('enableMethodWrapping and ownPages reach the module', async () => {
+    const { client, native } = phone({
+      enableMethodWrapping: false,
+      ownPages: ['help.example.com', 'https://example.com', 'example.com/terms'],
+    });
     await client.startCapture();
-    expect(native.calls).toEqual([['start', ALL, false, '']]);
+    expect(native.calls).toEqual([
+      ['ownPages', ['help.example.com', 'example.com/terms']],
+      ['start', STANDARD, false, ''],
+    ]);
+  });
+
+  it('puts widgets and launch time into the session totals, not among the events', async () => {
+    const { client, events, native, transport } = phone({
+      automaticEvents: [...AutomaticEvent.standard, 'launchTime'],
+    });
+    await client.startCapture();
+    expect(native.calls[0]).toEqual(['configured']);
+    await client.appStateChanged('active');
+    native.see('rh_widgets', { count: 2 });
+    native.see('rh_launch_time', { ms: 840 });
+    await client.flush();
+    expect(events()).toEqual([]);
+    expect(transport.requests.at(-1)?.body.sessions).toMatchObject([
+      { sessions: 1, widgets: 2, launches: 1, launchMs: 840 },
+    ]);
+  });
+
+  describe('a sign-in', () => {
+    const SIGN_IN = 'rh_sign_in_finished';
+
+    it('that the module and the app both saw counts once, whoever is first', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      native.see(SIGN_IN, { provider: 'google', result: 'finished', seconds: 12.5 }, NOON - 30_000);
+      void client.signInFinished('google', 'finished');
+      void client.signInFinished('apple', 'cancelled');
+      native.see(SIGN_IN, { provider: 'apple', result: 'cancelled', seconds: 3 }, NOON + 2000);
+      await client.flush();
+      expect(events().map(({ properties }) => properties)).toEqual([
+        { provider: 'google', result: 'finished', seconds: 12.5 },
+        { provider: 'apple', result: 'cancelled' },
+      ]);
+    });
+
+    it('answers for one report, so two are two', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      const google = { provider: 'google', result: 'cancelled' };
+      native.see(SIGN_IN, google, NOON - 20_000);
+      native.see(SIGN_IN, google, NOON - 10_000);
+      for (let i = 0; i < 3; i++) void client.signInFinished('google', 'cancelled');
+      await client.flush();
+      expect(events()).toHaveLength(3);
+    });
+
+    it('is another one with another provider or result, and after 30 seconds', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      native.see(SIGN_IN, { provider: 'google', result: 'cancelled' }, NOON - 31_000);
+      void client.signInFinished('google', 'cancelled');
+      native.see(SIGN_IN, { provider: 'google', result: 'finished' }, NOON);
+      native.see(SIGN_IN, { provider: 'github', result: 'cancelled' }, NOON);
+      await client.flush();
+      expect(events()).toHaveLength(4);
+    });
+
+    it('that ended while they were off is not taken for the next one', async () => {
+      const { client, events, native } = phone();
+      await client.startCapture();
+      void client.setAutomaticEventsEnabled(false);
+      void client.signInFinished('google', 'finished');
+      await client.setAutomaticEventsEnabled(true);
+      native.see(SIGN_IN, { provider: 'google', result: 'finished' }, NOON);
+      await client.flush();
+      expect(events()).toHaveLength(1);
+    });
+  });
+
+  it('does not measure launches for an app that did not ask', async () => {
+    const { client, native } = phone();
+    await client.startCapture();
+    expect(native.calls.map(([call]) => call)).not.toContain('configured');
+    expect(native.names()).not.toContain('rh_launch_time');
   });
 
   it('enableAutomaticEvents: false leaves the module alone', async () => {
@@ -534,7 +693,7 @@ describe('through the client', () => {
     storage.getItem = read;
     await client.appStateChanged('active');
     await settle();
-    expect(native.calls).toHaveLength(1);
+    expect(native.names()).toEqual(STANDARD);
   });
 
   it('stop() lets go of the module, and nothing is recorded any more', async () => {

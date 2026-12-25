@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AutomaticEvent } from '../src/automaticEvents';
 import type { ClientSeams } from '../src/client';
+import { newOpeningProcess } from '../src/openings';
 import { newSessionProcess } from '../src/sessions';
 import { memoryStorage } from '../src/storage';
 import type { RevenueHogConfig, StorageAdapter } from '../src/types';
@@ -30,6 +32,7 @@ function phone(
     launch: (more: Partial<RevenueHogConfig> = {}) =>
       (world.client = makeClient(transport, { ...config, ...more }, storage, () => world.now, {
         sessionProcess: newSessionProcess(),
+        openingProcess: newOpeningProcess(),
         ...seams,
       }).client),
     client: undefined as unknown as ReturnType<typeof makeClient>['client'],
@@ -709,6 +712,105 @@ describe('purchases', () => {
       ['rh_purchase_started', { product: 'pro' }],
       ['rh_purchase_failed', { product: 'pro', reason: 'store_problem' }],
       ['rh_purchase_started', { product: 'pro' }],
+    ]);
+  });
+});
+
+describe('what the app says about a sign-in', () => {
+  it('is sent with the provider and the result', async () => {
+    const app = phone();
+    await app.client.signInFinished('google', 'finished');
+    await app.client.signInFinished('passkey', 'cancelled');
+    await app.client.flush();
+    expect(app.sent()).toEqual([
+      ['rh_sign_in_finished', { provider: 'google', result: 'finished' }],
+      ['rh_sign_in_finished', { provider: 'passkey', result: 'cancelled' }],
+    ]);
+  });
+
+  it('names no provider that has no name here', async () => {
+    const app = phone();
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    for (const provider of ['login.example.com', 'Google', '', undefined, null, 7]) {
+      await app.client.signInFinished(provider as never, 'failed');
+    }
+    await app.client.flush();
+    const other = ['rh_sign_in_finished', { provider: 'other', result: 'failed' }];
+    expect(app.sent()).toEqual([other, other, other, other, other, other]);
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+
+  it('is ignored without a result that there is, and the log says so', async () => {
+    const app = phone(mockFetch(), { logLevel: 'warn' });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    for (const result of ['success', '', undefined, null, {}]) {
+      await app.client.signInFinished('google', result as never);
+    }
+    expect(log).toHaveBeenCalledTimes(5);
+    expect(log.mock.calls[0]![0]).toContain('has to be one of finished, cancelled, failed');
+    log.mockRestore();
+    await app.client.flush();
+    expect(app.sent()).toEqual([]);
+  });
+
+  it('is recorded only with its group', async () => {
+    const app = phone(mockFetch(), { automaticEvents: ['purchases'] });
+    await app.client.signInFinished('google', 'finished');
+    await app.client.flush();
+    expect(app.sent()).toEqual([]);
+  });
+});
+
+describe('screens', () => {
+  const WITH_SCREENS = { automaticEvents: [...AutomaticEvent.standard, 'screens'] as const };
+
+  it('travel with the totals of the day, and are no events', async () => {
+    const app = phone(mockFetch(), WITH_SCREENS);
+    await app.client.appStateChanged('active');
+    await app.client.screen('Home');
+    await app.client.screen('  Paywall\n');
+    app.now += 5000;
+    await app.client.appStateChanged('background');
+    await app.client.flush();
+    expect(app.sent()).toEqual([]);
+    expect(app.batches().at(-1)!.sessions).toMatchObject([
+      { sessions: 1, seconds: 5, screens: { Home: [1, 0], Paywall: [1, 1] } },
+    ]);
+  });
+
+  it('are not counted for an app that did not ask', async () => {
+    const app = phone();
+    await app.client.appStateChanged('active');
+    await app.client.screen('Home');
+    await app.client.flush();
+    expect(app.batches().at(-1)!.sessions![0]).not.toHaveProperty('screens');
+  });
+
+  it('need a name, and the log says so', async () => {
+    const app = phone(mockFetch(), { ...WITH_SCREENS, logLevel: 'warn' });
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    await app.client.appStateChanged('active');
+    for (const name of ['', ' \n', undefined, null, 7, {}]) await app.client.screen(name as never);
+    expect(log.mock.calls.filter(([line]) => String(line).includes('screen called without a name'))).toHaveLength(6);
+    log.mockRestore();
+    await app.client.flush();
+    expect(app.batches().at(-1)!.sessions![0]).not.toHaveProperty('screens');
+  });
+});
+
+describe('ownPages', () => {
+  it('that are no pages are named in the log, once', () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    phone(mockFetch(), {
+      logLevel: 'warn',
+      ownPages: ['example.com/terms', 'https://example.com', 'Example.com'],
+    });
+    const lines = log.mock.calls.map(([line]) => String(line)).filter((line) => line.includes('ownPages'));
+    log.mockRestore();
+    expect(lines).toEqual([
+      '[revenuehog] ownPages: "https://example.com" is no page, or one too many, ignored',
+      '[revenuehog] ownPages: "Example.com" is no page, or one too many, ignored',
     ]);
   });
 });

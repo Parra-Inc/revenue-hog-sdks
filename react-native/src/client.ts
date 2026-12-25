@@ -7,9 +7,9 @@ import {
   WIDGETS,
   type AutomaticEvent,
   type AutomaticEventName,
-  type AutomaticSwitch,
+  type Sighting,
 } from './automaticEvents';
-import { NativeCapture } from './capture';
+import { NativeCapture, type Seen } from './capture';
 import { Echoes } from './echoes';
 import { uuid } from './ids';
 import { Logger } from './logger';
@@ -263,6 +263,7 @@ export class HogClient {
       log: this.log,
       gate: this.gate,
       appUserId: () => this.appUserId(),
+      isReload: () => this.capture.isReload,
       process: seams.sessionProcess,
     });
     const { pages, ignored } = readOwnPages(config.ownPages);
@@ -274,10 +275,11 @@ export class HogClient {
       events: deviceEvents,
       storage: this.storage,
       gate: this.gate,
+      configuredAt: this.now(),
       methodWrapping: config.enableMethodWrapping !== false,
       ownPages: pages,
       log: this.log,
-      report: (name, properties, at) => this.seen(name, properties ?? {}, at),
+      report: (seen) => this.seen(seen),
       isAndroid: this.device.platform === 'android',
       moved: (state, at) => void this.appMoved(state, at),
     });
@@ -286,9 +288,9 @@ export class HogClient {
       now: this.now,
       log: this.log,
       os: this.device.platform,
-      followsLinks: () => this.capture.followsLinks,
-      record: (name, properties, at, mark) =>
-        void this.recordAutomatic(name, properties, at, mark),
+      native: this.capture,
+      record: (name, properties, at, sighting) =>
+        void this.recordAutomatic(name, properties, at, sighting),
       process: seams.openingProcess,
     });
   }
@@ -304,7 +306,6 @@ export class HogClient {
 
   /** Begins to look out for the automatic events that are allowed. Never rejects. */
   startCapture(): Promise<void> {
-    if (this.mayRecord('launchTime')) this.capture.configured();
     this.openings.start();
     return this.capture.update();
   }
@@ -468,32 +469,33 @@ export class HogClient {
 
   /**
    * Records something the SDK noticed by itself, if every switch allows it and
-   * its limits are not used up. One with a `mark` counts once per install.
+   * its limits are not used up. A `sighting` tells whether it is known already.
    * Never rejects.
    */
   recordAutomatic(
     name: AutomaticEventName,
     properties?: EventProperties,
     at: number = this.now(),
-    mark?: string
+    sighting?: Sighting
   ): Promise<void> {
     // Asked now and when its turn comes: what happened while it was off stays
     // unrecorded, also when somebody switches it on in between.
     if (this.gate.forbids(name)) return Promise.resolve();
     return this.run(async () => {
-      if (!(await this.gate.admit(name, at, mark))) return;
+      if (!(await this.gate.admit(name, at, sighting))) return;
       this.log.debug(`recorded ${name}`);
       await this.bufferEvent(name, properties, at);
     });
   }
 
-  /** The native module saw something: an event, or a part of the session totals. */
-  private seen(name: AutomaticSwitch, properties: EventProperties, at: number): void {
+  private seen(seen: Seen): void {
+    const { name, properties = {}, at } = seen;
     if (name === WIDGETS) void this.sessions.widgets(properties.count);
     else if (name === LAUNCH_TIME) void this.sessions.launched(properties.ms);
     else if (name === 'rh_sign_in_finished') void this.signInEnded(properties, 'sdk', at);
-    else if (name === 'rh_opened_from_link') void this.openings.openedFromLink(properties, at);
-    else void this.recordAutomatic(name as AutomaticEventName, properties, at);
+    else if (name === 'rh_notification_opened' || name === 'rh_opened_from_link') {
+      void this.openings.seen(seen);
+    } else void this.recordAutomatic(name as AutomaticEventName, properties, at);
     const isPageOrApp = properties.kind === 'web' || properties.kind === 'app';
     if (name === 'rh_outside_link_opened' && isPageOrApp) this.openings.leftForLink(at);
   }
@@ -582,8 +584,8 @@ export class HogClient {
   }
 
   /** A notification opened the app, says the app. */
-  notificationOpened(options?: { remote?: boolean }): Promise<void> {
-    return this.openings.notificationOpened(options?.remote);
+  notificationOpened(options?: { remote?: boolean; button?: boolean }): Promise<void> {
+    return this.openings.notificationOpened(options?.remote, options?.button);
   }
 
   purchaseStarted(productId?: string): Promise<void> {

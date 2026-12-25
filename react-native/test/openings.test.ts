@@ -372,12 +372,15 @@ describe('notificationOpened(), for apps with another library', () => {
     await app.leave();
     await app.comeBack(() => void app.client.notificationOpened());
     await app.wait(60);
-    void app.client.notificationOpened({ remote: 'yes' as never });
+    void app.client.notificationOpened({ remote: 'yes' as never, button: 1 as never });
+    await app.wait(60);
+    void app.client.notificationOpened({ remote: false, button: true });
     await app.wait(1);
     expect(await app.opens()).toEqual([
       [NOTIFICATION, { cold: true, remote: true }],
       [NOTIFICATION, { cold: false }],
       [NOTIFICATION, { cold: false }],
+      [NOTIFICATION, { cold: false, button: true, remote: false }],
     ]);
   });
 
@@ -759,10 +762,20 @@ describe('a link', () => {
   });
 });
 
-describe('links on Android with the native module', () => {
-  it('come from there, and JavaScript does not look for them', async () => {
+describe('a link on Android with the native module', () => {
+  /** A phone, and what its module says about a link that opened the app. */
+  function android() {
     const native = newCaptureModule();
     const app = phone({ os: 'android', native });
+    const link = (address: string, cold: boolean, mayBeOld = false, at = Date.now()) =>
+      native.see(LINK, { cold, kind: 'app' }, at, { id: `7 ${address}`, mayBeOld });
+    return { app, native, link };
+  }
+  const cold = [LINK, { cold: true, kind: 'app' }];
+  const warm = [LINK, { cold: false, kind: 'app' }];
+
+  it('comes from there, and JavaScript does not look for it', async () => {
+    const { app, native } = android();
     app.linking.start = 'https://example.com/a';
     await app.launch();
     expect(app.linking.asked).toBe(0);
@@ -772,60 +785,271 @@ describe('links on Android with the native module', () => {
     expect(await app.opens()).toEqual([[LINK, { cold: true, kind: 'web', host: 'example.com' }]]);
   });
 
-  it('wait to see whether a notification brought them', async () => {
-    const native = newCaptureModule();
-    const app = phone({ os: 'android', native });
+  it('counts every time somebody follows it, also the same one', async () => {
+    const { app, link } = android();
+    await app.launch();
+    link('myapp://a', true, true);
+    await app.leave();
+    link('myapp://a', false);
+    await app.leave();
+    link('myapp://a', false);
+    await app.wait(1);
+    expect(await app.opens()).toEqual([cold, warm, warm]);
+  });
+
+  it('that may be from before counts only when nobody knows it', async () => {
+    const { app, native, link } = android();
+    await app.launch();
+    link('myapp://a', true, true);
+    await app.wait(1);
+    // The module tells a later JavaScript once more what opened the app.
+    native.isReload = true;
+    await app.launch();
+    link('myapp://a', true, true, NOON);
+    await app.wait(1);
+    expect(await app.opens()).toEqual([cold]);
+    // This one was reloaded while the link was waiting.
+    app.load();
+    link('myapp://b', false);
+    await app.wait(0.5);
+    await app.launch();
+    link('myapp://b', false, true);
+    await app.wait(1);
+    expect(await app.opens()).toEqual([cold, warm]);
+  });
+
+  it('counts once when configure() is called again and the module tells it twice', async () => {
+    const { app, link } = android();
+    app.load();
+    for (const seconds of [0.3, 1, 10]) {
+      await app.wait(0);
+      link('myapp://a', true, true, NOON);
+      await app.wait(seconds);
+      app.configure();
+    }
+    expect(await app.opens()).toEqual([cold]);
+  });
+
+  it('waits to see whether a notification brought it', async () => {
+    const { app, link } = android();
     app.load();
     app.say('active');
     await app.wait(0.2);
-    native.see(LINK, { cold: true, kind: 'app' });
+    link('myapp://a', true);
     app.notifications.last = tap();
     await app.wait(1);
     expect(await app.opens()).toEqual([[NOTIFICATION, { cold: true, button: false, remote: true }]]);
   });
 
-  it('belong to the notification that started the app, however long JavaScript took to load', async () => {
-    const native = newCaptureModule();
-    const app = phone({ os: 'android', native });
+  it('belongs to the notification that started the app, however long JavaScript took to load', async () => {
+    const { app, link } = android();
     app.notifications.last = tap();
     app.load();
     app.say('active');
     await app.wait(0.2);
-    native.see(LINK, { cold: true, kind: 'app' }, NOON - 9000);
+    link('myapp://a', true, true, NOON - 9000);
     await app.wait(1);
     // One that brings the app back later is another matter.
     await app.leave();
-    native.see(LINK, { cold: false, kind: 'app' });
+    link('myapp://a', false);
     await app.wait(1);
     expect(await app.opens()).toEqual([
       [NOTIFICATION, { cold: true, button: false, remote: true }],
-      [LINK, { cold: false, kind: 'app' }],
+      warm,
     ]);
   });
 
-  it('do not count when they came before somebody agreed', async () => {
-    const native = newCaptureModule();
-    const app = phone({ os: 'android', native });
+  it('does not count when it came before somebody agreed, also not after a reload', async () => {
+    const { app, link } = android();
     app.load();
     void app.client.setAutomaticEventsEnabled(false);
     app.say('active');
     await app.wait(30);
     void app.client.setAutomaticEventsEnabled(true);
     await app.wait(0);
-    native.see(LINK, { cold: true, kind: 'app' }, NOON);
+    link('myapp://a', true, true, NOON);
+    await app.wait(1);
+    await app.launch();
+    link('myapp://a', true, true, NOON);
     await app.wait(1);
     expect(await app.opens()).toEqual([]);
     await app.leave();
-    native.see(LINK, { cold: false, kind: 'app' });
+    link('myapp://a', false);
     await app.wait(1);
-    expect(await app.opens()).toHaveLength(1);
+    expect(await app.opens()).toEqual([warm]);
   });
 
-  it('an older module cannot, so JavaScript looks', async () => {
+  it('is looked for by JavaScript when the module is an older one', async () => {
     const app = phone({ os: 'android', native: captureModule() });
     app.linking.start = 'myapp://a';
     await app.launch();
-    expect(await app.opens()).toEqual([[LINK, { cold: true, kind: 'app' }]]);
+    expect(await app.opens()).toEqual([cold]);
+  });
+});
+
+describe('a push that Firebase shows by itself on Android', () => {
+  /** A phone, and what its module says about a tap on such a push. */
+  function android(options: Options = {}) {
+    const native = newCaptureModule();
+    const app = phone({ os: 'android', native, ...options });
+    const push = (id: string, isCold: boolean, mayBeOld = false, at = Date.now()) =>
+      native.see(NOTIFICATION, { cold: isCold, button: false, remote: true }, at, { id, mayBeOld });
+    return { app, native, push };
+  }
+  const cold = [NOTIFICATION, { cold: true, button: false, remote: true }];
+  const warm = [NOTIFICATION, { cold: false, button: false, remote: true }];
+
+  it('is seen by the module and the library, and counts once, whoever tells first', async () => {
+    const { app, push } = android();
+    app.notifications.last = tap({ id: '0:17%a' });
+    await app.launch();
+    push('0:17%a', true, true);
+    await app.leave();
+    await app.comeBack(() => {
+      push('0:17%b', false);
+      app.notifications.last = tap({ id: '0:17%b', date: 2 });
+    });
+    await app.leave();
+    expect(await app.opens()).toEqual([cold, warm]);
+    // The next process finds the last one again, in both ways.
+    await app.launch();
+    push('0:17%b', true, true);
+    await app.wait(60);
+    expect(await app.opens()).toEqual([cold, warm]);
+  });
+
+  it('counts without the library, and with a version of it that gives no ID', async () => {
+    const { app, push } = android();
+    app.notifications.last = tap({ id: null as never });
+    await app.launch();
+    push('0:17%a', true, true);
+    delete (globalThis as { expo?: unknown }).expo;
+    await app.leave();
+    await app.comeBack(() => push('0:17%b', false));
+    expect(await app.opens()).toEqual([cold, warm]);
+  });
+
+  it('counts when only the library knows it, because the system had ended the process', async () => {
+    const { app, push } = android();
+    await app.launch();
+    push('0:17%a', true, true);
+    await app.leave();
+    app.notifications.last = tap({ id: '0:17%b' });
+    await app.launch();
+    push('0:17%a', true, true); // the activity still has the old one
+    await app.wait(1);
+    expect(await app.opens()).toEqual([cold, cold]);
+  });
+
+  it('is told once more after a reload, and then neither counts nor is lost', async () => {
+    const { app, native, push } = android();
+    await app.launch();
+    push('0:17%a', true, true);
+    native.isReload = true;
+    await app.launch();
+    push('0:17%a', true, true, NOON);
+    await app.wait(1);
+    expect(await app.opens()).toEqual([cold]);
+    // JavaScript was reloaded before it heard of this one.
+    await app.launch();
+    push('0:17%b', false, true);
+    await app.wait(1);
+    expect(await app.opens()).toEqual([cold, warm]);
+  });
+
+  it('counts once when the app reports it as well', async () => {
+    const { app, push } = android();
+    await app.launch();
+    push('0:17%a', true, true);
+    await app.client.notificationOpened({ remote: true });
+    await app.leave();
+    await app.client.notificationOpened({ remote: true });
+    push('0:17%b', false);
+    await app.wait(60);
+    expect(await app.opens()).toEqual([cold, [NOTIFICATION, { cold: false, remote: true }]]);
+  });
+
+  it('that came before somebody agreed never counts', async () => {
+    const { app, push } = android();
+    app.load();
+    void app.client.setAutomaticEventsEnabled(false);
+    app.say('active');
+    await app.wait(30);
+    void app.client.setAutomaticEventsEnabled(true);
+    await app.wait(0);
+    push('0:17%a', true, true, NOON);
+    await app.wait(1);
+    await app.launch();
+    push('0:17%a', true, true, NOON);
+    await app.wait(1);
+    expect(await app.opens()).toEqual([]);
+  });
+
+  it('is told from one that the library shows, which can have the ID of an earlier one', async () => {
+    const { app } = android();
+    const shownByTheLibrary = { type: 'push', remoteMessage: {} };
+    app.notifications.last = tap({ id: 'sale', date: 1, trigger: shownByTheLibrary });
+    await app.launch();
+    await app.leave();
+    await app.comeBack(() => {
+      app.notifications.last = tap({ id: 'sale', date: 2, trigger: shownByTheLibrary });
+    });
+    expect(await app.opens()).toEqual([cold, warm]);
+  });
+});
+
+describe('what the native module knows about this JavaScript and this app', () => {
+  function iPhone() {
+    const native = newCaptureModule();
+    return { app: phone({ native }), native };
+  }
+  const link = [LINK, { cold: true, kind: 'app' }];
+
+  it('a link that started the app counts once, and again when it starts the next process', async () => {
+    const { app, native } = iPhone();
+    app.linking.start = 'myapp://a';
+    await app.launch();
+    native.isReload = true;
+    await app.launch();
+    app.configure();
+    await app.comeBack();
+    expect(await app.opens()).toEqual([link]);
+    native.isReload = false;
+    await app.leave(3600);
+    await app.launch();
+    app.configure();
+    await app.wait(60);
+    await app.comeBack();
+    expect(await app.opens()).toEqual([link, link]);
+  });
+
+  it('nothing opens the app for the first time after a reload', async () => {
+    const { app, native } = iPhone();
+    native.isReload = true;
+    app.notifications.last = tap();
+    await app.launch();
+    await app.wait(60);
+    app.notifications.last = null;
+    app.load();
+    app.say('active');
+    await app.client.notificationOpened();
+    expect(await app.opens()).toEqual([
+      [NOTIFICATION, { cold: false, button: false, remote: true }],
+      [NOTIFICATION, { cold: false }],
+    ]);
+  });
+
+  it('a browser sends only that a web address opened it', async () => {
+    const { app, native } = iPhone();
+    native.isBrowser = true;
+    app.linking.start = 'https://example.com/a?utm_source=mail';
+    await app.launch();
+    await app.leave();
+    await app.comeBack(() => app.linking.open('mybrowser://a?utm_source=mail'));
+    expect(await app.opens()).toEqual([
+      [LINK, { cold: true, kind: 'web' }],
+      [LINK, { cold: false, kind: 'app', source: 'mail' }],
+    ]);
   });
 });
 

@@ -66,6 +66,7 @@ export const calls: Promise<void>[] = [
   RevenueHog.signInFinished(provider, result),
   RevenueHog.notificationOpened(),
   RevenueHog.notificationOpened({ remote: true }),
+  RevenueHog.notificationOpened({ remote: false, button: true }),
   // @ts-expect-error a purchase starts with a product
   RevenueHog.purchaseStarted(),
   // @ts-expect-error a screen has a name

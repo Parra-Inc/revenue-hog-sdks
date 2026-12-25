@@ -1,15 +1,18 @@
 /**
  * The automatic events only native code can see: the rating prompt, answers to
- * permission questions, the share sheet, links to the App Store and
- * screenshots. The native module watches the system with the same code as the
- * Swift and Kotlin SDKs (ios/Capture and android/.../capture) and sends what it
- * sees as device events. This file switches it on and off. It also keeps the
- * permission statuses the module compares with, so nothing is stored natively.
+ * permission questions, the share sheet, the ways out of the app, sign-ins,
+ * widgets, crashes and more. The native module watches the system with the same
+ * code as the Swift and Kotlin SDKs (ios/Capture and android/.../capture) and
+ * sends what it sees as device events. This file switches it on and off. It also
+ * keeps the permission statuses the module compares with. Since 0.12.0 the module
+ * remembers a few things by itself, the number of widgets for example, and
+ * forgets them when it is told to watch for something else.
  *
  * On Android the module also says when the app is left and when it comes back,
  * because AppState calls a purchase sheet or a permission question leaving. Since
- * 0.12.0 it tells about links there too: it sees which activity one opens, who
- * sent it, and which domains are the app's own.
+ * 0.12.0 it tells there what opened the app too, a link or a push that Firebase
+ * showed: it sees which activity gets it, who sent it, and which domains are the
+ * app's own.
  */
 import type { AttestModule } from './attestation';
 import {
@@ -30,30 +33,44 @@ export const STATUSES_EVENT = 'RevenueHogPermissionStatuses';
 export const APP_STATE_EVENT = 'RevenueHogAppState';
 
 const PERMISSION_ANSWERED = 'rh_permission_answered';
-const OPENED_FROM_LINK = 'rh_opened_from_link';
+/** What the module on Android tells about since 0.12.0. */
+const OPENS: readonly AutomaticSwitch[] = ['rh_notification_opened', 'rh_opened_from_link'];
 const STATUSES_KEY = 'rh_permission_statuses';
+
+/** What the module saw: an event, a part of the session totals, or on Android what opened the app. */
+export interface Seen {
+  name: AutomaticSwitch;
+  properties?: EventProperties;
+  at: number;
+  /** Of an open: tells it from others, and stays on the device. */
+  id?: string;
+  /** Of an open: nobody can tell whether it happened just now. */
+  mayBeOld?: boolean;
+}
 
 export interface CaptureDeps {
   module: () => AttestModule | undefined;
   events: () => DeviceEvents | undefined;
   storage: StorageAdapter;
   gate: AutomaticEventGate;
+  /** When `configure()` was called, which is where the time a launch took ends. */
+  configuredAt: number;
   /** `enableMethodWrapping` in configure(). */
   methodWrapping: boolean;
   /** `ownPages` in configure(), those that can be sent. */
   ownPages: string[];
   log: Logger;
-  /** An event, or a part of the session totals. */
-  report: (name: AutomaticSwitch, properties: EventProperties | undefined, at: number) => void;
-  /** There the module is also asked when the app is left, while sessions are counted, and about links. */
+  report: (seen: Seen) => void;
+  /** There the module is also asked when the app is left, while sessions are counted, and what opened it. */
   isAndroid: boolean;
   /** The app is `active` or in the `background` since `at`, which can be a while ago. */
   moved: (state: string, at: number) => void;
 }
 
 export class NativeCapture {
-  /** The names the native module watches for right now. */
-  private watching: readonly AutomaticSwitch[] = [];
+  /** The names the native module watches for right now. Undefined until it was told. */
+  private watching: readonly AutomaticSwitch[] | undefined;
+  private saidConfigured = false;
   /** The module has said how things stand with the app, so it is there and is heard. */
   private hearsApp = false;
   private listening: (() => void)[] = [];
@@ -77,23 +94,32 @@ export class NativeCapture {
     return this.work;
   }
 
-  /** `configure()` was called, which is where the time a launch took ends. */
-  configured(): void {
-    try {
-      this.deps.module()?.configured?.();
-    } catch {
-      // then this launch is not measured
-    }
-  }
-
   /** Whether the module says when the app is left and comes back. Until then, and without it, AppState does. */
   get followsApp(): boolean {
     return this.hearsApp;
   }
 
-  /** Whether the module tells about links. Without it, or before 0.12.0, JavaScript looks for them. */
-  get followsLinks(): boolean {
+  /** Whether the module tells what opened the app. Without it, or before 0.12.0, JavaScript looks for links. */
+  get followsOpens(): boolean {
     return this.deps.isAndroid && typeof this.deps.module()?.configured === 'function';
+  }
+
+  /** Whether an earlier JavaScript of this process has set the SDK up. Undefined when nobody knows. */
+  get isReload(): boolean | undefined {
+    try {
+      return this.deps.module()?.isReload?.();
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Whether the app opens every web address, like a browser. False when nobody knows. */
+  get isBrowser(): boolean {
+    try {
+      return this.deps.module()?.isBrowser?.() === true;
+    } catch {
+      return false;
+    }
   }
 
   /** Another client takes over, and starts the module again if it needs it. */
@@ -108,7 +134,7 @@ export class NativeCapture {
    * did not come.
    */
   reviewPromptRequested(): void {
-    if (this.watching.length === 0) return;
+    if (!this.watching?.length) return;
     try {
       this.deps.module()?.reviewPromptRequested?.();
     } catch {
@@ -122,25 +148,31 @@ export class NativeCapture {
     const native = this.deps.module();
     const events = this.deps.events();
     if (typeof native?.startAutomaticEvents !== 'function' || !events?.addListener) return;
+    if (!gate.isKnown) return; // storage did not answer, and that is not a no
     // Compared with statuses from before a pause, old answers would look new.
     if (gate.forbids(PERMISSION_ANSWERED)) await this.forgetStatuses();
     const names: AutomaticSwitch[] = CAPTURED.filter((name) => gate.allows(name));
-    if (this.followsLinks && gate.allows(OPENED_FROM_LINK)) names.push(OPENED_FROM_LINK);
+    if (this.followsOpens) names.push(...OPENS.filter((name) => gate.allows(name)));
     if (this.deps.isAndroid && gate.allows(SESSIONS)) names.push(SESSIONS);
-    if (names.join() === this.watching.join()) return;
-    if (names.length === 0) {
-      this.rest();
+    if (names.length === 0 && !native.configured) {
+      this.rest(); // before 0.12.0 it has nothing to forget
       return;
     }
-    const statuses = names.includes(PERMISSION_ANSWERED)
-      ? await inTurn(() => storage.getItem(STATUSES_KEY))
-      : null;
-    if (this.stopped) return;
-    if (this.listening.length === 0) this.listen(events);
-    native.setOwnPages?.(this.deps.ownPages);
-    native.startAutomaticEvents(names, this.deps.methodWrapping, statuses ?? '');
-    this.watching = names;
-    if (!names.includes(SESSIONS)) this.hearsApp = false;
+    if (names.join() !== this.watching?.join()) {
+      const statuses = names.includes(PERMISSION_ANSWERED)
+        ? await inTurn(() => storage.getItem(STATUSES_KEY))
+        : null;
+      if (this.stopped) return;
+      if (names.length === 0) this.stopListening();
+      else if (this.listening.length === 0) this.listen(events);
+      native.setOwnPages?.(this.deps.ownPages);
+      native.startAutomaticEvents(names, this.deps.methodWrapping, statuses ?? '');
+      this.watching = names;
+      if (!names.includes(SESSIONS)) this.hearsApp = false;
+    }
+    if (this.stopped || this.saidConfigured) return;
+    this.saidConfigured = true;
+    native.configured?.(this.deps.configuredAt);
   }
 
   private listen(events: DeviceEvents): void {
@@ -155,12 +187,8 @@ export class NativeCapture {
       this.listening.push(removing(subscription));
     };
     on(SEEN_EVENT, (payload) => {
-      const { name, properties, at } = payload as {
-        name: AutomaticSwitch;
-        properties?: EventProperties;
-        at: number;
-      };
-      if (this.watching.includes(name)) this.deps.report(name, properties, at);
+      const seen = payload as Seen;
+      if (this.watching?.includes(seen.name)) this.deps.report(seen);
     });
     on(STATUSES_EVENT, (statuses) => {
       if (typeof statuses !== 'string' || !this.deps.gate.allows(PERMISSION_ANSWERED)) return;
@@ -168,18 +196,22 @@ export class NativeCapture {
       void inTurn(() => this.deps.storage.setItem(STATUSES_KEY, statuses)).catch(() => undefined);
     });
     on(APP_STATE_EVENT, (payload) => {
-      if (!this.watching.includes(SESSIONS)) return; // sent just before it was stopped
+      if (!this.watching?.includes(SESSIONS)) return; // sent just before it was stopped
       const { state, at } = payload as { state: string; at: number };
       this.hearsApp = true;
       this.deps.moved(state, at);
     });
   }
 
-  private rest(): void {
-    this.listening.forEach((stopListening) => stopListening());
+  private stopListening(): void {
+    this.listening.forEach((end) => end());
     this.listening = [];
     this.hearsApp = false;
-    if (this.watching.length === 0) return;
+  }
+
+  private rest(): void {
+    this.stopListening();
+    if (!this.watching?.length) return;
     this.watching = [];
     try {
       this.deps.module()?.stopAutomaticEvents?.();

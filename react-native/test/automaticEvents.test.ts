@@ -329,26 +329,48 @@ describe('AutomaticEventGate: what opened the app before', () => {
   const TAP = markOf('notification', 'push-1');
   const LINK = markOf('link', 'https://example.com/a');
   const opened = 'rh_notification_opened';
+  /** Seen in a way that does not tell when it happened, as after a reload. */
+  const maybeOld = (mark: string) => ({ mark, mayBeOld: true });
 
   it('counts one open once, also in the next launch', async () => {
     const { gate } = setup();
     const only = gate();
-    expect(await only.admit(opened, NOON, TAP)).toBe(true);
-    expect(await only.admit(opened, NOON + 60_000, TAP)).toBe(false);
-    expect(await only.admit(opened, NOON + 60_000, markOf('notification', 'push-2'))).toBe(true);
+    expect(await only.admit(opened, NOON, maybeOld(TAP))).toBe(true);
+    expect(await only.admit(opened, NOON + 60_000, maybeOld(TAP))).toBe(false);
+    expect(await only.admit(opened, NOON + 60_000, maybeOld(markOf('notification', 'push-2')))).toBe(true);
     const relaunched = gate();
-    expect(await relaunched.admit(opened, NOON + 120_000, TAP)).toBe(false);
+    expect(await relaunched.admit(opened, NOON + 120_000, maybeOld(TAP))).toBe(false);
     expect(relaunched.knows(TAP)).toBe(true);
     expect(relaunched.knows(markOf('notification', 'push-3'))).toBe(false);
+  });
+
+  it('counts a known one again when it surely happened just now', async () => {
+    const { gate } = setup();
+    const only = gate();
+    const sure = { mark: LINK, mayBeOld: false };
+    for (const minutes of [0, 1, 2]) {
+      expect(await only.admit('rh_opened_from_link', NOON + minutes * 60_000, sure)).toBe(true);
+    }
+    expect(await gate().admit('rh_opened_from_link', NOON + 180_000, maybeOld(LINK))).toBe(false);
+  });
+
+  it('keeps one that is seen again as the latest', async () => {
+    const { gate } = setup();
+    const only = gate();
+    await only.admit(opened, NOON, maybeOld(TAP));
+    for (let i = 0; i < 19; i++) await only.note(markOf('link', `a${i}`));
+    await only.admit(opened, NOON + 60_000, { mark: TAP, mayBeOld: false });
+    for (let i = 0; i < 19; i++) await only.note(markOf('link', `b${i}`));
+    expect(await gate().admit(opened, NOON + 120_000, maybeOld(TAP))).toBe(false);
   });
 
   it('remembers one that the limits left out', async () => {
     const { gate, clock } = setup();
     const only = gate();
     await only.admit(opened, NOON);
-    expect(await only.admit(opened, NOON + 1000, TAP)).toBe(false);
+    expect(await only.admit(opened, NOON + 1000, maybeOld(TAP))).toBe(false);
     clock.now = NOON + 86_400_000;
-    expect(await gate().admit(opened, clock.now, TAP)).toBe(false);
+    expect(await gate().admit(opened, clock.now, maybeOld(TAP))).toBe(false);
   });
 
   it('remembers one without counting it', async () => {
@@ -357,7 +379,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
     await only.load();
     await only.note(TAP);
     expect(JSON.parse((await storage.getItem(KEY))!)).toEqual({ seen: [TAP] });
-    expect(await gate().admit(opened, NOON, TAP)).toBe(false);
+    expect(await gate().admit(opened, NOON, maybeOld(TAP))).toBe(false);
   });
 
   it('keeps the last 20', async () => {
@@ -375,7 +397,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
     const { gate } = setup();
     const first = gate();
     await first.startedWith(LINK);
-    expect(await first.admit('rh_opened_from_link', NOON, LINK)).toBe(true);
+    expect(await first.admit('rh_opened_from_link', NOON, maybeOld(LINK))).toBe(true);
     await first.note(TAP);
     const again = gate();
     await again.load();
@@ -387,7 +409,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
     expect(without.knows(LINK)).toBe(false);
     expect(without.knows(TAP)).toBe(true); // a notification is not a link
     const third = gate();
-    expect(await third.admit('rh_opened_from_link', NOON + 60_000, LINK)).toBe(true);
+    expect(await third.admit('rh_opened_from_link', NOON + 60_000, maybeOld(LINK))).toBe(true);
   });
 
   it('counts none that it cannot remember, but everything else', async () => {
@@ -396,7 +418,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
       storage: { ...base, setItem: async () => Promise.reject(new Error('disk full')) },
     });
     const only = gate();
-    expect(await only.admit(opened, NOON, TAP)).toBe(false);
+    expect(await only.admit(opened, NOON, maybeOld(TAP))).toBe(false);
     expect(await only.admit(opened, NOON + 60_000)).toBe(true);
   });
 
@@ -405,9 +427,9 @@ describe('AutomaticEventGate: what opened the app before', () => {
     const old = gate();
     await old.load();
     old.stop();
-    expect(await old.admit(opened, NOON, TAP)).toBe(false);
+    expect(await old.admit(opened, NOON, maybeOld(TAP))).toBe(false);
     await old.note(TAP);
-    expect(await gate().admit(opened, NOON, TAP)).toBe(true);
+    expect(await gate().admit(opened, NOON, maybeOld(TAP))).toBe(true);
   });
 
   it('writes only when there is something new', async () => {
@@ -430,7 +452,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
   it('keeps neither the link nor the ID, and 0.11.0 can still read the rest', async () => {
     const { gate, storage } = setup();
     const only = gate();
-    await only.admit(opened, NOON, markOf('notification', 'order-4711'));
+    await only.admit(opened, NOON, maybeOld(markOf('notification', 'order-4711')));
     const raw = (await storage.getItem(KEY))!;
     expect(raw).not.toContain('4711');
     expect(TAP).toMatch(/^n[a-z0-9]{1,7}$/);
@@ -452,7 +474,7 @@ describe('AutomaticEventGate: what opened the app before', () => {
     expect(only.allows('rh_session')).toBe(false);
     expect(only.allows('rh_widgets')).toBe(false); // needs the sessions
     expect(await only.admit('rh_shared', NOON)).toBe(false);
-    expect(await only.admit(opened, NOON, TAP)).toBe(true);
+    expect(await only.admit(opened, NOON, maybeOld(TAP))).toBe(true);
   });
 });
 
@@ -520,7 +542,10 @@ describe('AutomaticEventGate: storage', () => {
     const only = gate({ events: GROUPS });
     for (const name of ALL_NAMES) {
       for (let i = 0; i < 50; i++) {
-        await only.admit(name as AutomaticEventName, NOON + i * 5000, markOf('link', `${name}${i}`));
+        await only.admit(name as AutomaticEventName, NOON + i * 5000, {
+          mark: markOf('link', `${name}${i}`),
+          mayBeOld: false,
+        });
       }
     }
     await only.serverSaid(ALL_NAMES);

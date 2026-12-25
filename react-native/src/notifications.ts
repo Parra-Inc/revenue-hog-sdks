@@ -5,6 +5,7 @@
  * the tap that started the app, and nothing is cleared, because the answer is
  * the app's.
  */
+import { platformOS } from './reactNative';
 import { isExpoGo } from './storeLibraries';
 
 /** What is looked at in a tap. Never what the notification says, its data or its category. */
@@ -68,9 +69,13 @@ function readTap(response: unknown): NotificationTap | undefined {
   // Some versions make a tap out of any start of the app that brings data along. That one has no ID.
   if (typeof identifier !== 'string' || !identifier) return undefined;
   if (typeof actionIdentifier !== 'string') return undefined;
-  const remote = isRemote(notification?.request?.trigger);
+  const trigger = notification?.request?.trigger;
+  const remote = isRemote(trigger);
   return {
-    id: [identifier, notification?.date, actionIdentifier].join('|'),
+    // Firebase's ID never comes twice, and the native module knows the push by it as well.
+    id: isFirebases(trigger)
+      ? identifier
+      : [identifier, notification?.date, actionIdentifier].join('|'),
     ...(actionIdentifier === NO_BUTTON ? {} : { button: actionIdentifier }),
     ...(remote === undefined ? {} : { remote }),
   };
@@ -80,6 +85,12 @@ function isRemote(trigger: unknown): boolean | undefined {
   if (trigger === null) return false; // the app showed it right away
   const type = (trigger as { type?: unknown } | undefined)?.type;
   return typeof type !== 'string' || type === 'unknown' ? undefined : type === 'push';
+}
+
+/** Android: Firebase showed the push by itself. One that the library showed brings its message along. */
+function isFirebases(trigger: unknown): boolean {
+  const isPush = isRemote(trigger) === true && platformOS() === 'android';
+  return isPush && !('remoteMessage' in (trigger as object));
 }
 
 /** `expo-notifications`, or undefined when this app, or this build of it, does not have it. */

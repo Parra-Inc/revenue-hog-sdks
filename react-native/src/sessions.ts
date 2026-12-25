@@ -85,6 +85,8 @@ export interface SessionDeps {
   /** Says what may be counted and sent right now. */
   gate: Pick<AutomaticEventGate, 'load' | 'allows' | 'forbids'>;
   appUserId: () => Promise<string>;
+  /** Whether JavaScript was loaded before in this process, as far as anybody knows. */
+  isReload?: () => boolean | undefined;
   process?: SessionProcess;
 }
 
@@ -244,7 +246,7 @@ export class SessionTracker {
     if (goesOn) {
       last.leftAt = undefined;
     } else {
-      process.session = { day: utcDay(at), cold: !process.seen };
+      process.session = { day: utcDay(at), cold: !process.seen && !this.deps.isReload?.() };
       process.seen = true;
       if (process.screen) process.screen.counted = false;
     }

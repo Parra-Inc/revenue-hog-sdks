@@ -49,17 +49,28 @@ export interface AttestModule {
   /**
    * Watches the system for `names`, or carries on with other names. On Android
    * `rh_session` among them asks for the `RevenueHogAppState` events. `statuses`
-   * is the last `RevenueHogPermissionStatuses` event, or `''`.
+   * is the last `RevenueHogPermissionStatuses` event, or `''`. Since 0.12.0 it
+   * also forgets what it remembers for names that are missing, so it is called
+   * with none as well.
    */
   startAutomaticEvents?(names: string[], methodWrapping: boolean, statuses: string): void;
   stopAutomaticEvents?(): void;
   /** Android: the app is about to ask for the rating prompt. */
   reviewPromptRequested?(): void;
   /**
-   * `configure()` was called, which is where the time a launch took ends. This
-   * one and the next are optional: binaries built before 0.12.0 do not have them.
+   * JavaScript called `configure()` at `at` (epoch ms) and has said what to watch
+   * for. Now the module looks up what began with the process, once: how long the
+   * launch took, and on Android the push or the link behind it. This one and the
+   * next three are optional: binaries built before 0.12.0 do not have them.
    */
-  configured?(): void;
+  configured?(at: number): void;
+  /**
+   * Synchronous, from memory. Whether an earlier JavaScript of this process came
+   * as far as `configured`. What this one finds has not started the app then.
+   */
+  isReload?(): boolean;
+  /** Synchronous, from memory. iOS: whether the app opens every web address, like a browser. */
+  isBrowser?(): boolean;
   /** iOS. The app's own pages, to tell apart in `rh_outside_link_opened`. Comes before `startAutomaticEvents`. */
   setOwnPages?(pages: string[]): void;
 }

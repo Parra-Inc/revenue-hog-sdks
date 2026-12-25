@@ -38,9 +38,13 @@ export function captureModule(events = deviceEvents()) {
     calls,
     /** The names it was told to watch for last. */
     names: () => (calls.filter(([call]) => call === 'start').at(-1)?.[1] ?? []) as string[],
-    /** The module saw something. */
-    see: (name: string, properties: object = {}, at: number = Date.now()) =>
-      events.emit(SEEN_EVENT, { name, properties, at }),
+    /** The module saw something. Of what opened the app it says a little more. */
+    see: (
+      name: string,
+      properties: object = {},
+      at: number = Date.now(),
+      open: { id?: string; mayBeOld?: boolean } = {}
+    ) => events.emit(SEEN_EVENT, { name, properties, at, ...open }),
     /** The module found permissions that differ from what it knew. */
     found: (statuses: unknown) => events.emit(STATUSES_EVENT, statuses),
     app,
@@ -54,8 +58,16 @@ export function captureModule(events = deviceEvents()) {
 
 /** The same with what came in 0.12.0. */
 export function newCaptureModule(events = deviceEvents()) {
-  const native = captureModule(events);
-  native.module.configured = () => void native.calls.push(['configured']);
+  const native = {
+    ...captureModule(events),
+    /** An earlier JavaScript of this process came as far as `configured`. */
+    isReload: false,
+    /** The app opens every web address. */
+    isBrowser: false,
+  };
+  native.module.configured = (at) => void native.calls.push(['configured', at]);
   native.module.setOwnPages = (pages) => void native.calls.push(['ownPages', pages]);
+  native.module.isReload = () => native.isReload;
+  native.module.isBrowser = () => native.isBrowser;
   return native;
 }

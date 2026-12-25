@@ -74,9 +74,9 @@ export type AutomaticEventName = Exclude<AutomaticSwitch, typeof SESSIONS | Sess
 const PARTS: readonly string[] = [WIDGETS, SCREENS, LAUNCH_TIME];
 
 /**
- * What the native module looks out for. Sessions, screens, purchases and
- * notifications are followed in JavaScript, and so are links, unless the module
- * can do that itself (see `followsLinks` in capture.ts).
+ * What the native module looks out for. Sessions, screens and purchases are
+ * followed in JavaScript, and so are notifications and links, unless the module
+ * can do that itself (see `followsOpens` in capture.ts).
  */
 export const CAPTURED: readonly AutomaticSwitch[] = [
   ...NAMES.reviewPrompt,
@@ -244,25 +244,30 @@ export class AutomaticEventGate {
     return !PARTS.includes(name) || this.allows(SESSIONS);
   }
 
+  /** Whether it is certain what is allowed. It is not before `load` is done, or when storage did not answer. */
+  get isKnown(): boolean {
+    return this.state !== undefined || this.switched === false;
+  }
+
   /** Whether `name` is certainly not allowed, and not just unknown because storage could not be read. */
   forbids(name: string): boolean {
-    return (this.state !== undefined || this.switched === false) && !this.allows(name);
+    return this.isKnown && !this.allows(name);
   }
 
   /**
    * Whether to record one more `name`, which then counts toward its limits. An
-   * open has a `mark` as well and counts once, whatever happens to JavaScript
-   * in between. It does not count when the mark cannot be stored: one that is
-   * missing is better than one that counts at every launch.
+   * open has a `sighting` as well. One that may be old counts only when its mark
+   * is new. None counts when the mark cannot be stored: one that is missing is
+   * better than one that counts at every launch.
    */
-  async admit(name: AutomaticEventName, at: number, mark?: string): Promise<boolean> {
+  async admit(name: AutomaticEventName, at: number, sighting?: Sighting): Promise<boolean> {
     await this.load();
     const { state } = this;
     if (!state || this.stopped || !this.allows(name)) return false;
-    if (mark !== undefined && !remember(state, mark)) return false;
+    if (sighting && !remember(state, sighting.mark) && sighting.mayBeOld) return false;
     const counts = this.count(state, name, at);
-    const stored = (counts || mark !== undefined) && (await this.save());
-    return counts && (stored || mark === undefined);
+    const stored = (counts || sighting !== undefined) && (await this.save());
+    return counts && (stored || sighting === undefined);
   }
 
   /** Whether the notification or link behind `mark` is known, from this launch or an earlier one. */
@@ -372,6 +377,13 @@ export class AutomaticEventGate {
   }
 }
 
+/** How an open is recognized when it is seen once more, after a reload of JavaScript for example. */
+export interface Sighting {
+  mark: string;
+  /** Nobody can tell whether it happened just now. */
+  mayBeOld: boolean;
+}
+
 const LINK_MARK = 'l';
 const NOTIFICATION_MARK = 'n';
 
@@ -380,12 +392,12 @@ export function markOf(kind: 'link' | 'notification', id: string): string {
   return (kind === 'link' ? LINK_MARK : NOTIFICATION_MARK) + fnv1a(id).toString(36);
 }
 
-/** Returns whether the mark is new. */
+/** Notes the mark as the latest one. Returns whether it is new. */
 function remember(state: GateState, mark: string): boolean {
   const { seen = [] } = state;
-  if (seen.includes(mark)) return false;
-  state.seen = [...seen, mark].slice(-MAX_SEEN);
-  return true;
+  const others = seen.filter((known) => known !== mark);
+  state.seen = [...others, mark].slice(-MAX_SEEN);
+  return others.length === seen.length;
 }
 
 function decode(raw: string | null): GateState {

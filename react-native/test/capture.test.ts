@@ -43,17 +43,18 @@ function capture(
     now: () => NOON,
     supported: async () => true,
   });
-  const reports: unknown[][] = [];
+  const reports: unknown[] = [];
   const moves: unknown[][] = [];
   const watch = new NativeCapture({
     module: () => native.module,
     events: events ?? (() => native.events),
     storage,
     gate,
+    configuredAt: NOON - 500,
     methodWrapping: true,
     ownPages: [],
     log: new Logger('silent'),
-    report: (...report) => void reports.push(report),
+    report: (seen) => void reports.push(seen),
     isAndroid: false,
     moved: (...move) => void moves.push(move),
     ...more,
@@ -141,25 +142,54 @@ describe('starting the native module', () => {
     const ownPages = ['example.com/terms'];
     const now = capture(undefined, { ownPages }, newCaptureModule());
     await now.watch.update();
-    expect(now.native.calls.map(([call, first]) => [call, first])).toEqual([
+    expect(now.native.calls).toEqual([
       ['ownPages', ownPages],
-      ['start', STANDARD],
+      ['start', STANDARD, true, ''],
+      ['configured', NOON - 500],
     ]);
     const older = capture(undefined, { ownPages });
     await older.watch.update();
     expect(older.native.calls).toEqual([['start', STANDARD, true, '']]);
   });
 
-  it('hears that configure() was called, unless it is an older build or throws', () => {
-    const { native, watch } = capture(undefined, {}, newCaptureModule());
-    watch.configured();
-    expect(native.calls).toEqual([['configured']]);
-    native.module.configured = () => {
+  it('hears of configure() once, and only when it is clear what is allowed', async () => {
+    const world = watchedStorage();
+    world.fails = true;
+    const { native, watch } = capture(world.storage, {}, newCaptureModule());
+    const said = () => native.calls.filter(([call]) => call === 'configured');
+    await watch.update();
+    expect(native.calls).toEqual([]);
+    world.fails = false;
+    await watch.update();
+    await watch.update();
+    expect(said()).toEqual([['configured', NOON - 500]]);
+    const throwing = newCaptureModule();
+    throwing.module.configured = () => {
       throw new Error('native');
     };
-    watch.configured();
-    capture().watch.configured();
-    capture(undefined, { module: () => undefined }).watch.configured();
+    const other = capture(undefined, {}, throwing);
+    await other.watch.update();
+    expect(throwing.names()).toEqual(STANDARD);
+  });
+
+  it('is told when there is nothing to watch for, so that it forgets what it knew', async () => {
+    const { gate, native, watch } = capture(undefined, { groups: [] }, newCaptureModule());
+    await watch.update();
+    const nothing = [
+      ['ownPages', []],
+      ['start', [], true, ''],
+    ];
+    expect(native.calls).toEqual([...nothing, ['configured', NOON - 500]]);
+    expect(native.listeners()).toBe(0);
+    await watch.update();
+    expect(native.calls).toHaveLength(3);
+    const other = capture(undefined, {}, newCaptureModule());
+    await other.watch.update();
+    void other.gate.setEnabled(false);
+    await other.watch.update();
+    expect(other.native.calls.slice(-2)).toEqual(nothing);
+    expect(other.native.listeners()).toBe(0);
+    void gate.stop();
   });
 
   it('is started once, however often the switches are looked at', async () => {
@@ -217,8 +247,8 @@ describe('what the module sees', () => {
     native.see('rh_review_prompt_closed', { seconds: 12.3 }, NOON - 5000);
     native.see('rh_screenshot_taken', {}, NOON);
     expect(reports).toEqual([
-      ['rh_review_prompt_closed', { seconds: 12.3 }, NOON - 5000],
-      ['rh_screenshot_taken', {}, NOON],
+      { name: 'rh_review_prompt_closed', properties: { seconds: 12.3 }, at: NOON - 5000 },
+      { name: 'rh_screenshot_taken', properties: {}, at: NOON },
     ]);
   });
 
@@ -466,28 +496,63 @@ describe('the app on Android', () => {
   });
 });
 
-describe('links on Android', () => {
-  const android = { groups: ['links'] as AutomaticEvent[], isAndroid: true };
+describe('what opened the app, on Android', () => {
+  const android = { groups: ['notifications', 'links'] as AutomaticEvent[], isAndroid: true };
+  const OPENS = ['rh_notification_opened', 'rh_opened_from_link'];
 
-  it('are left to a module that can tell about them', async () => {
-    const { native, reports, watch } = capture(undefined, android, newCaptureModule());
-    expect(watch.followsLinks).toBe(true);
+  it('is left to a module that can tell', async () => {
+    const { gate, native, reports, watch } = capture(undefined, android, newCaptureModule());
+    expect(watch.followsOpens).toBe(true);
+    await watch.update();
+    expect(native.names()).toEqual(OPENS);
+    native.see('rh_opened_from_link', { cold: true, kind: 'app' }, NOON, { id: '7 myapp://a', mayBeOld: true });
+    expect(reports).toEqual([
+      {
+        name: 'rh_opened_from_link',
+        properties: { cold: true, kind: 'app' },
+        at: NOON,
+        id: '7 myapp://a',
+        mayBeOld: true,
+      },
+    ]);
+    await gate.serverSaid(['rh_notification_opened']);
     await watch.update();
     expect(native.names()).toEqual(['rh_opened_from_link']);
-    native.see('rh_opened_from_link', { cold: true, kind: 'app' }, NOON);
-    expect(reports).toEqual([['rh_opened_from_link', { cold: true, kind: 'app' }, NOON]]);
   });
 
-  it('are JavaScript\'s without it, in an older build, and on iOS', async () => {
+  it("is JavaScript's without it, in an older build, and on iOS", async () => {
     for (const [deps, native] of [
       [{ ...android, module: () => undefined }, captureModule()],
       [android, captureModule()],
       [{ ...android, isAndroid: false }, newCaptureModule()],
     ] as const) {
-      const { watch } = capture(undefined, { ...deps, groups: ['links'] }, native);
-      expect(watch.followsLinks).toBe(false);
+      const { watch } = capture(undefined, { ...deps, groups: ['notifications', 'links'] }, native);
+      expect(watch.followsOpens).toBe(false);
       await watch.update();
-      expect(native.calls).toEqual([]);
+      expect(native.names()).toEqual([]);
+    }
+  });
+});
+
+describe('what only the module knows', () => {
+  it('is asked for when it is needed', () => {
+    const { native, watch } = capture(undefined, {}, newCaptureModule());
+    expect([watch.isReload, watch.isBrowser]).toEqual([false, false]);
+    native.isReload = native.isBrowser = true;
+    expect([watch.isReload, watch.isBrowser]).toEqual([true, true]);
+  });
+
+  it('stays unknown without it, in an older build, and when it throws', () => {
+    const throwing = newCaptureModule();
+    throwing.module.isReload = throwing.module.isBrowser = () => {
+      throw new Error('native');
+    };
+    for (const { watch } of [
+      capture(undefined, { module: () => undefined }),
+      capture(),
+      capture(undefined, {}, throwing),
+    ]) {
+      expect([watch.isReload, watch.isBrowser]).toEqual([undefined, false]);
     }
   });
 });
@@ -566,9 +631,9 @@ describe('through the client', () => {
     const off = client.setAutomaticEventsEnabled(false);
     late.emit('RevenueHogAutomaticEvent', { name: 'rh_shared', properties: { completed: true }, at: NOON });
     await off;
-    expect(native.calls.at(-1)).toEqual(['stop']);
+    expect(native.names()).toEqual([]);
     await client.setAutomaticEventsEnabled(true);
-    expect(native.calls.at(-1)?.[0]).toBe('start');
+    expect(native.names()).toEqual(STANDARD);
     await client.flush();
     expect(events()).toEqual([]);
   });
@@ -598,6 +663,7 @@ describe('through the client', () => {
     expect(native.calls).toEqual([
       ['ownPages', ['help.example.com', 'example.com/terms']],
       ['start', STANDARD, false, ''],
+      ['configured', NOON],
     ]);
   });
 
@@ -606,7 +672,6 @@ describe('through the client', () => {
       automaticEvents: [...AutomaticEvent.standard, 'launchTime'],
     });
     await client.startCapture();
-    expect(native.calls[0]).toEqual(['configured']);
     await client.appStateChanged('active');
     native.see('rh_widgets', { count: 2 });
     native.see('rh_launch_time', { ms: 840 });
@@ -668,18 +733,25 @@ describe('through the client', () => {
     });
   });
 
-  it('does not measure launches for an app that did not ask', async () => {
-    const { client, native } = phone();
+  it('a session after a reload of JavaScript is not a cold one', async () => {
+    const { client, native, transport } = phone();
+    native.isReload = true;
     await client.startCapture();
-    expect(native.calls.map(([call]) => call)).not.toContain('configured');
-    expect(native.names()).not.toContain('rh_launch_time');
+    await client.appStateChanged('active');
+    await client.flush();
+    expect(transport.requests.at(-1)?.body.sessions).toMatchObject([{ sessions: 1, cold: 0 }]);
   });
 
-  it('enableAutomaticEvents: false leaves the module alone', async () => {
+  it('enableAutomaticEvents: false has the module watch for nothing', async () => {
     const { client, native } = phone({ enableAutomaticEvents: false });
     await client.startCapture();
     await client.appStateChanged('active');
-    expect(native.calls).toEqual([]);
+    expect(native.calls).toEqual([
+      ['ownPages', []],
+      ['start', [], true, ''],
+      ['configured', NOON],
+    ]);
+    expect(native.listeners()).toBe(0);
   });
 
   it('a phone that was locked at launch is watched when the app comes forward', async () => {

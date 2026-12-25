@@ -37,6 +37,8 @@ function phone({ storage = memoryStorage(), now = NOON, user = '$anon_1' }: Opti
     allowed: true,
     /** What the switches say could not be read. */
     unknown: false,
+    /** What the native module says about it. An older one says nothing. */
+    isReload: undefined as boolean | undefined,
     /** Parts of the records that are switched off by themselves. */
     off: [] as string[],
     storage,
@@ -84,6 +86,7 @@ function phone({ storage = memoryStorage(), now = NOON, user = '$anon_1' }: Opti
         forbids: (name) => !world.unknown && (!world.allowed || world.off.includes(name)),
       },
       appUserId: async () => world.user,
+      isReload: () => world.isReload,
       process: world.process,
     }));
   create();
@@ -198,6 +201,23 @@ describe('SessionTracker: what counts as a session', () => {
     await app.leave();
     const [second] = await app.tracker.unsent();
     expect(second).toEqual({ ...first, sessions: 2, cold: 2, seconds: 20 });
+  });
+});
+
+describe('SessionTracker: a reload of JavaScript', () => {
+  it('begins a session that is not cold, when somebody can tell', async () => {
+    const app = phone();
+    app.isReload = false;
+    await app.tracker.appState('active');
+    app.wait(10);
+    await app.leave();
+    app.isReload = true;
+    await app.relaunch();
+    app.wait(60);
+    await app.leave();
+    app.isReload = false;
+    await app.relaunch();
+    expect(await app.numbers()).toEqual([['2026-12-24', 3, 2, 70]]);
   });
 });
 

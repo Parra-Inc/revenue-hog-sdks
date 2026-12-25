@@ -4,9 +4,16 @@
  * library of the notifications answers when it is asked, but nobody says that
  * there is something new, and a link does not say who followed it. So the SDK
  * looks whenever the app becomes active and once more a moment later, and a
- * link waits that long to see whether a notification brought it.
+ * link waits that long to see whether a notification brought it. On Android the
+ * native module says what it saw in the intents, where there is one.
  */
-import { markOf, type AutomaticEventGate, type AutomaticEventName } from './automaticEvents';
+import {
+  markOf,
+  type AutomaticEventGate,
+  type AutomaticEventName,
+  type Sighting,
+} from './automaticEvents';
+import type { NativeCapture, Seen } from './capture';
 import { Echoes } from './echoes';
 import { readLink } from './links';
 import type { Logger } from './logger';
@@ -29,8 +36,8 @@ const WAY_BACK_MS = 600_000;
 interface WaitingLink {
   properties: EventProperties;
   at: number;
-  /** Given to the link that started the app, because it is found again after a reload. */
-  mark?: string;
+  /** Given to one that can be seen again, after a reload for example. */
+  sighting?: Sighting;
 }
 
 /** What belongs to the process and not to one `configure()`: calling that again opens nothing. */
@@ -67,14 +74,13 @@ export interface OpeningsDeps {
   now: () => number;
   log: Logger;
   os: 'ios' | 'android';
-  /** Whether the native module tells about links. JavaScript does not look for them then. */
-  followsLinks: () => boolean;
-  /** One with a `mark` counts once, whatever happens to JavaScript in between. */
+  native: Pick<NativeCapture, 'followsOpens' | 'isReload' | 'isBrowser'>;
+  /** The `sighting` tells whether it is known already. */
   record: (
     name: AutomaticEventName,
     properties: EventProperties,
     at: number,
-    mark?: string
+    sighting?: Sighting
   ) => void;
   process?: OpeningProcess;
 }
@@ -97,7 +103,7 @@ export class Openings {
 
   /** Hears the links that arrive from now on. */
   start(): void {
-    if (!this.deps.gate.configures('links') || this.deps.followsLinks()) return;
+    if (!this.deps.gate.configures('links') || this.deps.native.followsOpens) return;
     try {
       this.stopListening = removing(
         linking()?.addEventListener?.('url', (event) => this.linkArrived(event?.url))
@@ -128,10 +134,10 @@ export class Openings {
     return this.look(false);
   }
 
-  /** The app says that a notification opened it. */
-  notificationOpened(remote?: boolean): Promise<void> {
+  /** The app says that a notification opened it, a push from a server or not, and by one of its buttons or not. */
+  notificationOpened(remote?: boolean, button?: boolean): Promise<void> {
     const at = this.deps.now();
-    const cold = this.process.presence.isCold(at);
+    const cold = this.isCold(at);
     return this.run(async () => {
       this.process.opened = { at, cold };
       const { gate, record } = this.deps;
@@ -140,14 +146,25 @@ export class Openings {
       // The library may have it as well, and knows more about it.
       await this.lookForTap(at, cold);
       if (this.process.echoes.isEcho(NOTIFICATION, 'app', at)) return;
-      record(NOTIFICATION, { cold, ...(typeof remote === 'boolean' ? { remote } : {}) }, at);
+      record(
+        NOTIFICATION,
+        {
+          cold,
+          ...(typeof button === 'boolean' ? { button } : {}),
+          ...(typeof remote === 'boolean' ? { remote } : {}),
+        },
+        at
+      );
     });
   }
 
-  /** The native module saw a link that opened the app, which can be a while ago. */
-  openedFromLink(properties: EventProperties, at: number): Promise<void> {
+  /** The native module on Android saw what opened the app, which can be a while ago. */
+  seen({ name, properties = {}, at, id = '', mayBeOld = false }: Seen): Promise<void> {
     return this.run(async () => {
-      if (at >= this.process.onSince) await this.expect({ properties, at });
+      const sighting = { mark: markOf(name === LINK ? 'link' : 'notification', id), mayBeOld };
+      if (at < this.process.onSince) await this.deps.gate.note(sighting.mark);
+      else if (name === LINK) await this.expect({ properties, at, sighting });
+      else await this.tapped(properties, at, sighting);
     });
   }
 
@@ -166,6 +183,11 @@ export class Openings {
     return this.look(false);
   }
 
+  /** What arrives now opens the app for the first time since its process began. */
+  private isCold(at: number): boolean {
+    return this.process.presence.isCold(at) && this.deps.native.isReload !== true;
+  }
+
   private turnedOff(name: AutomaticEventName): void {
     this.process.off.add(name);
     if (name !== LINK) return;
@@ -182,7 +204,7 @@ export class Openings {
     }
     // Taken now, because the work before it can take a while.
     const at = this.deps.now();
-    const cold = this.process.presence.isCold(at);
+    const cold = this.isCold(at);
     if (isLast) this.clearTimer();
     return this.run(async () => {
       await this.deps.gate.load();
@@ -211,7 +233,7 @@ export class Openings {
   }
 
   private async lookForTap(at: number, cold: boolean): Promise<void> {
-    const { gate, record } = this.deps;
+    const { gate } = this.deps;
     const mode = this.mode(NOTIFICATION);
     if (mode === 'off') return;
     const tap = await lastTap();
@@ -219,39 +241,60 @@ export class Openings {
     const mark = markOf('notification', tap.id);
     if (mode === 'note') return gate.note(mark);
     if (mark === this.lastTap) return;
-    const isButton = tap.button !== undefined;
-    const opened = tap.button === undefined || (await opensApp(tap.button));
+    const { button, remote } = tap;
+    const isOpen = button === undefined || (await opensApp(button));
     if (this.stopped) return;
+    const properties = {
+      cold,
+      button: button !== undefined,
+      ...(remote === undefined ? {} : { remote }),
+    };
+    // The library gives the same answer until there is another one.
+    await this.tapped(properties, at, { mark, mayBeOld: true }, isOpen);
+  }
+
+  /**
+   * Somebody tapped a notification. When Firebase showed it by itself, both the
+   * library and the native module can tell. They give it the same mark and say
+   * the same about it, so the first word counts.
+   */
+  private async tapped(
+    properties: EventProperties,
+    at: number,
+    sighting: Sighting,
+    isOpen = true
+  ): Promise<void> {
+    const { gate, now, record } = this.deps;
+    const { mark, mayBeOld } = sighting;
+    if (mark === this.lastTap) return;
     this.lastTap = mark;
     // Also for one from before a reload, because the app may report that again as well.
-    const isEcho = this.process.echoes.isEcho(NOTIFICATION, 'sdk', at);
-    if (gate.knows(mark)) return;
-    if (isEcho || !opened) return gate.note(mark);
-    this.process.opened = { at, cold };
-    const { remote } = tap;
-    record(
-      NOTIFICATION,
-      { cold, button: isButton, ...(remote === undefined ? {} : { remote }) },
-      at,
-      mark
-    );
+    const isEcho = this.process.echoes.isEcho(NOTIFICATION, 'sdk', now());
+    if (mayBeOld && gate.knows(mark)) return;
+    if (isEcho || !isOpen) return gate.note(mark);
+    this.process.opened = { at, cold: properties.cold === true };
+    record(NOTIFICATION, properties, at, sighting);
   }
 
   /** Asks for the link that started the app. Android answers when there is an activity, so nobody waits for it. */
   private lookForStart(at: number): void {
-    if (this.startIsRead || this.deps.followsLinks()) return;
+    const { native } = this.deps;
+    if (this.startIsRead || native.followsOpens) return;
     const mode = this.mode(LINK);
     if (mode === 'off') return;
     this.startIsRead = true;
+    // It has been asked for before after a second configure(), and after a reload.
+    const mayBeOld = this.process.start !== undefined || native.isReload !== false;
     this.process.start ??= askForStart();
     void this.process.start.then((address) =>
-      this.run(() => this.startedWith(address, at, mode === 'note'))
+      this.run(() => this.startedWith(address, at, mayBeOld, mode === 'note'))
     );
   }
 
   private async startedWith(
     address: string | null | undefined,
     at: number,
+    mayBeOld: boolean,
     onlyNote: boolean
   ): Promise<void> {
     const { gate } = this.deps;
@@ -260,9 +303,9 @@ export class Openings {
     const mark = properties && markOf('link', address!);
     const isKnown = mark !== undefined && gate.knows(mark);
     await gate.startedWith(mark);
-    if (!properties || !mark || isKnown) return;
+    if (!properties || !mark || (mayBeOld && isKnown)) return;
     if (onlyNote) await gate.note(mark);
-    else await this.expect({ properties, at, mark });
+    else await this.expect({ properties, at, sighting: { mark, mayBeOld } });
   }
 
   /** A link arrived while JavaScript was running. */
@@ -270,7 +313,7 @@ export class Openings {
     const { gate, now, os } = this.deps;
     const { presence } = this.process;
     const at = now();
-    const cold = presence.isCold(at);
+    const cold = this.isCold(at);
     const isInUse = presence.isInUse(at);
     void this.run(async () => {
       await gate.load();
@@ -285,11 +328,14 @@ export class Openings {
 
   /** What is sent about a link, or undefined for one that nobody followed. */
   private read(address: string, cold: boolean): EventProperties | undefined {
+    const { native, os } = this.deps;
     const link = readLink(address);
     if (!link) return undefined;
     const { host, ...rest } = link;
+    // In a browser the rest would tell where people go.
+    if (rest.kind === 'web' && native.isBrowser) return { cold, kind: rest.kind };
     // Only native code knows which domains an Android app calls its own.
-    return { cold, ...rest, ...(host && this.deps.os === 'ios' ? { host } : {}) };
+    return { cold, ...rest, ...(host && os === 'ios' ? { host } : {}) };
   }
 
   private async expect(link: WaitingLink): Promise<void> {
@@ -300,8 +346,9 @@ export class Openings {
 
   private async settle(link: WaitingLink): Promise<void> {
     const { gate, record } = this.deps;
-    if (!this.isExplained(link)) record(LINK, link.properties, link.at, link.mark);
-    else if (link.mark) await gate.note(link.mark);
+    const { properties, at, sighting } = link;
+    if (!this.isExplained(link)) record(LINK, properties, at, sighting);
+    else if (sighting) await gate.note(sighting.mark);
   }
 
   /** Whether a notification brought the link, or it is the way back from a page the app opened. */

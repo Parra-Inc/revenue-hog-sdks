@@ -399,11 +399,13 @@ export const RevenueHog = {
 
   /**
    * Record that a notification opened the app. Call it where your app handles the
-   * tap, unless it uses `expo-notifications`, which the SDK reads by itself.
-   * `remote` is `true` for a push from a server and `false` for a notification
-   * your app scheduled.
+   * tap. An app with `expo-notifications` does not need it, because the SDK reads
+   * that by itself, and neither do the pushes that Firebase shows on Android.
+   * Say what you know: `remote` is `true` for a push from a server and `false`
+   * for a notification your app scheduled, and `button` is `true` when it was
+   * opened with one of its buttons.
    */
-  notificationOpened(options?: { remote?: boolean }): Promise<void> {
+  notificationOpened(options?: { remote?: boolean; button?: boolean }): Promise<void> {
     return withClient('notificationOpened', (c) => c.notificationOpened(options));
   },
 

@@ -7,8 +7,8 @@ import java.util.concurrent.atomic.AtomicReference
 
 /**
  * What the SDK records by itself, in groups an app can choose from with
- * [Options.automaticEvents]. No group holds any content: no text, no links and
- * nothing a permission protects.
+ * [Options.automaticEvents]. No group holds any content: no text, no whole
+ * links and nothing a permission protects.
  */
 enum class AutomaticEvent(internal vararg val names: String) {
     /**
@@ -31,13 +31,79 @@ enum class AutomaticEvent(internal vararg val names: String) {
 
     /** The app opened subscription management, see [RevenueHog.manageSubscriptionOpened]. */
     MANAGE_SUBSCRIPTION(AutomaticGate.SUBSCRIPTION_OPENED),
+
+    /**
+     * Someone opened the app from a notification. Pushes that Firebase shows
+     * itself are seen, others need [RevenueHog.notificationOpened].
+     */
+    NOTIFICATIONS(AutomaticGate.NOTIFICATION_OPENED),
+
+    /**
+     * A link opened the app: that it did, which of the app's own domains it
+     * was on, and `utm_source` and `utm_campaign`. Never the rest of it.
+     */
+    LINKS(AutomaticGate.LINK_OPENED),
+
+    /** Sign-ins, see [RevenueHog.signInFinished]. Never who signed in. */
+    SIGN_IN("rh_sign_in_finished"),
+
+    /** How many of the app's widgets are on the home screen. Sent with [SESSIONS], so it needs them. */
+    WIDGETS(AutomaticGate.WIDGETS),
+
+    /**
+     * Which screens people see and which one they leave the app from. Off
+     * until the app asks for it. Activities are counted by the name of their
+     * class, everything else with [RevenueHog.screen]. Needs [SESSIONS].
+     */
+    SCREENS(AutomaticGate.SCREENS),
+
+    /** How long the app takes to start. Off until the app asks for it. Needs [SESSIONS]. */
+    LAUNCH_TIME(AutomaticGate.LAUNCH_TIME),
+
+    /**
+     * That the app crashed, stopped responding or ran out of memory, and in
+     * which version. Off until the app asks for it. Android 11 and later.
+     */
+    STABILITY("rh_app_crashed", "rh_app_hung", "rh_app_out_of_memory"),
+
+    /** That something was copied in the app, never what. Off until the app asks for it. */
+    COPIES("rh_content_copied"),
     ;
 
     companion object {
-        /** The groups that are on unless an app chooses its own. All of them today. */
+        /**
+         * The groups that are on unless an app chooses its own: all but
+         * [SCREENS], [LAUNCH_TIME], [STABILITY] and [COPIES]. One more is
+         * `AutomaticEvent.STANDARD + AutomaticEvent.SCREENS`.
+         */
         @JvmField
-        val STANDARD: Set<AutomaticEvent> = Collections.unmodifiableSet(values().toSet())
+        val STANDARD: Set<AutomaticEvent> =
+            Collections.unmodifiableSet(values().toSet() - setOf(SCREENS, LAUNCH_TIME, STABILITY, COPIES))
     }
+}
+
+/** Who a person signs in with, for [RevenueHog.signInFinished]. */
+enum class SignInProvider(internal val wire: String) {
+    GOOGLE("google"),
+    APPLE("apple"),
+    FACEBOOK("facebook"),
+    MICROSOFT("microsoft"),
+    GITHUB("github"),
+    X("x"),
+    DISCORD("discord"),
+    PASSKEY("passkey"),
+
+    /** Any other way, also with a mail address and a password. */
+    OTHER("other"),
+}
+
+/** How a sign-in ended, for [RevenueHog.signInFinished]. */
+enum class SignInResult(internal val wire: String) {
+    FINISHED("finished"),
+
+    /** The person closed it. */
+    CANCELLED("cancelled"),
+    FAILED("failed"),
 }
 
 /**
@@ -54,7 +120,9 @@ internal class AutomaticGate(options: Options, private val store: KeyValueStore)
     private val switch = AtomicReference<Boolean?>(null)
 
     private var serverOff: Set<String>? = null
-    private var subscriptionOpenedAt: Long? = null
+
+    /** When each of [ONCE] was last recorded. */
+    private val recordedAt = HashMap<String, Long>()
 
     /** The run time switch. Setting it takes effect at once, [rememberSwitch] keeps it. */
     var enabled: Boolean
@@ -69,8 +137,11 @@ internal class AutomaticGate(options: Options, private val store: KeyValueStore)
 
     fun rememberSwitch(enabled: Boolean) = store.put(KEY_SWITCHED_OFF, if (enabled) null else "1")
 
+    /** Whether the options leave [name] on. Reads no storage either. */
+    fun isChosen(name: String): Boolean = name in chosen
+
     /** Whether the app lets the SDK record [name]. */
-    fun allowedByApp(name: String): Boolean = enabled && name in chosen
+    fun allowedByApp(name: String): Boolean = enabled && isChosen(name)
 
     /** Whether the app and the server let the SDK record [name]. */
     fun allows(name: String): Boolean {
@@ -80,24 +151,27 @@ internal class AutomaticGate(options: Options, private val store: KeyValueStore)
     }
 
     /**
-     * Whether one more event is recorded, which counts it. [at] is the wall
-     * clock when it happened, [tick] a clock that never jumps.
+     * Whether one more event is recorded, which counts it. [now] is the wall
+     * clock, [tick] a clock that never jumps when it happened. The day is the
+     * one it is recorded on: a crash of yesterday is only heard of today.
      */
     @Synchronized
-    fun admit(name: String, at: Long, tick: Long): Boolean {
+    fun admit(name: String, now: Long, tick: Long): Boolean {
         if (!allows(name)) return false
-        if (name == SUBSCRIPTION_OPENED) {
-            // Two calls for one tap, from a button and the screen behind it.
-            subscriptionOpenedAt?.let { if (tick - it < REPEAT_MS) return false }
-        }
-        val day = ChurnSurveyRules.utcDay(at)
+        // Two reports of one tap, from a button and the screen behind it.
+        if (name in ONCE && isJustRecorded(name, tick)) return false
+        // The link is what the notification opened, not an open of its own.
+        if (name == LINK_OPENED && isJustRecorded(NOTIFICATION_OPENED, tick)) return false
+        val day = ChurnSurveyRules.utcDay(now)
         val counts = counts(day)
         val before = counts.optInt(name)
         if (before >= MAX_PER_DAY) return false
         store.put(KEY_COUNTS, counts.put(name, before + 1).toString())
-        if (name == SUBSCRIPTION_OPENED) subscriptionOpenedAt = tick
+        if (name in ONCE) recordedAt[name] = tick
         return true
     }
+
+    private fun isJustRecorded(name: String, tick: Long): Boolean = recordedAt[name]?.let { tick - it < REPEAT_MS } == true
 
     private fun counts(day: String): JSONObject {
         val stored = try {
@@ -131,10 +205,20 @@ internal class AutomaticGate(options: Options, private val store: KeyValueStore)
     private fun JSONArray.strings(): Set<String> = (0 until length()).mapNotNullTo(LinkedHashSet()) { opt(it) as? String }
 
     companion object {
-        /** What the server calls the daily totals in its list. */
+        /** What the server calls the daily totals in its list, and the parts of them it can switch off alone. */
         const val SESSION = "rh_session"
+        const val WIDGETS = "rh_widgets"
+        const val SCREENS = "rh_screens"
+        const val LAUNCH_TIME = "rh_launch_time"
+        val EXTRAS = listOf(WIDGETS, SCREENS, LAUNCH_TIME)
+
         const val SUBSCRIPTION_OPENED = "rh_manage_subscription_opened"
+        const val NOTIFICATION_OPENED = "rh_notification_opened"
+        const val LINK_OPENED = "rh_opened_from_link"
         const val MAX_PER_DAY = 50
+
+        /** Of these, one within [REPEAT_MS] of the last is the same one again. */
+        private val ONCE = setOf(SUBSCRIPTION_OPENED, NOTIFICATION_OPENED, LINK_OPENED)
         private const val EVERYTHING = "*"
         private const val REPEAT_MS = 5_000L
         private const val KEY_SWITCHED_OFF = "rh_automatic_off"

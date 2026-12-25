@@ -12,28 +12,52 @@ class AutomaticGateTest {
 
     // 2026-12-11 12:00:00 UTC
     private val noon = 1_796_990_400_000L
-    private val names = AutomaticEvent.values().flatMap { it.names.asList() }
+    private val all = AutomaticEvent.values().flatMap { it.names.asList() }
+
+    /** What is on when an app chooses nothing. */
+    private val names = AutomaticEvent.STANDARD.flatMap { it.names.asList() }
 
     private fun gate(options: Options = Options()) = AutomaticGate(options, store)
-    private fun AutomaticGate.allowed() = names.filter { allows(it) }
+    private fun AutomaticGate.allowed() = all.filter { allows(it) }
 
     @Test
-    fun `everything is on unless someone says otherwise`() {
-        assertEquals(names, gate().allowed())
+    fun `the standard groups are on unless someone says otherwise`() {
         assertEquals(
             listOf(
                 "rh_review_prompt_shown", "rh_review_prompt_closed", "rh_review_prompt_not_shown", "rh_session",
                 "rh_permission_answered", "rh_purchase_started", "rh_purchase_cancelled", "rh_purchase_failed",
-                "rh_restore_finished", "rh_manage_subscription_opened",
+                "rh_restore_finished", "rh_manage_subscription_opened", "rh_notification_opened",
+                "rh_opened_from_link", "rh_sign_in_finished", "rh_widgets",
             ),
-            names,
+            gate().allowed(),
         )
         assertFalse("a name nobody knows", gate().allows("rh_screenshot_taken"))
     }
 
     @Test
+    fun `four groups are off until the app asks for them`() {
+        assertEquals(
+            listOf(
+                "rh_screens", "rh_launch_time", "rh_app_crashed", "rh_app_hung", "rh_app_out_of_memory",
+                "rh_content_copied",
+            ),
+            all - names.toSet(),
+        )
+        val more = Options(automaticEvents = AutomaticEvent.STANDARD + AutomaticEvent.SCREENS)
+        assertEquals(names + "rh_screens", gate(more).allowed())
+        assertEquals(all, gate(Options(automaticEvents = AutomaticEvent.values().toSet())).allowed())
+    }
+
+    @Test
+    fun `the server cannot switch on what the app did not ask for`() {
+        val gate = gate()
+        gate.serverSays(JSONArray("""["rh_screens"]"""))
+        gate.serverSays(JSONArray("[]"))
+        assertEquals(names, gate.allowed())
+    }
+
+    @Test
     fun `the standard groups cannot be changed by accident`() {
-        assertEquals(AutomaticEvent.values().toSet(), AutomaticEvent.STANDARD)
         try {
             @Suppress("UNCHECKED_CAST")
             (AutomaticEvent.STANDARD as MutableSet<AutomaticEvent>).clear()
@@ -124,12 +148,31 @@ class AutomaticGateTest {
     }
 
     @Test
-    fun `opening subscription management twice within five seconds counts once`() {
+    fun `opening the same thing twice within five seconds counts once`() {
+        for (name in listOf("rh_manage_subscription_opened", "rh_notification_opened", "rh_opened_from_link")) {
+            val gate = gate()
+            val counted = listOf(100_000L, 100_300L, 104_999L, 105_000L, 109_000L, 110_000L)
+                .filter { gate.admit(name, noon, it) }
+            assertEquals(name, listOf(100_000L, 105_000L, 110_000L), counted)
+        }
         val gate = gate()
-        val counted = listOf(100_000L, 100_300L, 104_999L, 105_000L, 109_000L, 110_000L)
-            .filter { gate.admit("rh_manage_subscription_opened", noon, it) }
-        assertEquals(listOf(100_000L, 105_000L, 110_000L), counted)
         assertTrue(gate.admit("rh_restore_finished", noon, 200_000))
         assertTrue("other names have no such rule", gate.admit("rh_restore_finished", noon, 200_000))
+    }
+
+    @Test
+    fun `a link right after a notification is what the notification opened`() {
+        val gate = gate()
+        assertTrue(gate.admit("rh_opened_from_link", noon, 100_000))
+        assertTrue("a link says nothing about notifications", gate.admit("rh_notification_opened", noon, 101_000))
+        assertFalse(gate.admit("rh_opened_from_link", noon, 105_999))
+        assertTrue(gate.admit("rh_opened_from_link", noon, 106_000))
+    }
+
+    @Test
+    fun `a notification that is not recorded hides no link`() {
+        val gate = gate(Options(automaticEvents = setOf(AutomaticEvent.LINKS)))
+        assertFalse(gate.admit("rh_notification_opened", noon, 100_000))
+        assertTrue(gate.admit("rh_opened_from_link", noon, 100_000))
     }
 }

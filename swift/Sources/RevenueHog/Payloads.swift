@@ -23,6 +23,9 @@ struct IdentifyPayload: Codable, Equatable, UserPayload {
     var anonymousAppUserId: String? = nil
     var previousAppUserId: String? = nil
     var previousReason: String? = nil
+    /// This install (`Storage.installId`), so a purchase finds the Apple Ads
+    /// install it came from. Optional: what an older version stored has none.
+    var installId: String? = nil
 }
 
 /// Body for `POST /api/sdk/v1/open`, the once-a-day open ping that makes
@@ -58,6 +61,8 @@ struct OpenPayload: Codable, Equatable {
     /// The pre-login id, once there is a user id. The server keeps it with a
     /// user this ping creates, as it does on identify.
     var anonymousAppUserId: String? = nil
+    /// See `IdentifyPayload.installId`.
+    var installId: String? = nil
 }
 
 /// Response from `GET /api/sdk/v1/churn-survey`. Everything is optional so a
@@ -125,6 +130,8 @@ struct AttributePayload: Codable, Equatable, UserPayload {
     var originalTransactionId: String
     var productId: String?
     var jws: String?
+    /// See `IdentifyPayload.installId`.
+    var installId: String? = nil
 }
 
 /// Body for `POST /api/sdk/v1/paywall`. `environment` is StoreKit's

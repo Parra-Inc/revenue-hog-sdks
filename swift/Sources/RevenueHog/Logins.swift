@@ -307,8 +307,8 @@ extension HogClient {
     }
 
     /// Forgets the identified user and anonymous id (e.g. on logout).
-    /// Device enrollment survives; it is not tied to a user, and so does
-    /// the installId (it keys experiment assignment to the DEVICE).
+    /// Device enrollment survives; it is not tied to a user, and so does the
+    /// installId: it names the device, for paywall experiments and Apple Ads.
     /// Only identity rotates: queued requests and buffered events keep the
     /// appUserId they were created with and still deliver.
     func reset() {

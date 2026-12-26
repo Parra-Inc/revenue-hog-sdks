@@ -295,7 +295,8 @@ actor HogClient {
             pushPermission: context.pushPermission,
             deviceClass: context.deviceClass,
             installSource: ContextMappers.installSource(environment: storeEnvironment),
-            anonymousAppUserId: anonymousId
+            anonymousAppUserId: anonymousId,
+            installId: storage.installId
         )
         guard let body = try? Payloads.encoder.encode(payload) else { return }
         if await deliver(path: Self.openPath, body: body, attempts: 2) {
@@ -379,7 +380,8 @@ actor HogClient {
             bundleId: device.bundleId,
             originalTransactionId: originalTransactionId,
             productId: productId,
-            jws: jws
+            jws: jws,
+            installId: storage.installId
         )
     }
 
@@ -627,7 +629,8 @@ actor HogClient {
             deviceModel: device.deviceModel,
             locale: device.locale,
             attributes: attributes,
-            userHash: userHash
+            userHash: userHash,
+            installId: storage.installId
         )
     }
 

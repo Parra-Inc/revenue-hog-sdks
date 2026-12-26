@@ -165,8 +165,9 @@ struct Storage: Sendable {
     }
 
     /// One UUID per install, minted lazily and kept in the Keychain so it
-    /// survives reinstalls. It exists ONLY so paywall experiment assignment
-    /// sticks to this device; it is not an identity and survives `reset()`.
+    /// survives reinstalls. Paywall experiments stick to it, and the server
+    /// finds the Apple Ads install of a user and of a purchase by it. It names
+    /// a device, not a person, and survives `reset()`.
     /// The Keychain items are non-synchronizable and device-only (see
     /// KeychainStore): an iCloud-synced installId would clone one
     /// assignment across a person's devices.

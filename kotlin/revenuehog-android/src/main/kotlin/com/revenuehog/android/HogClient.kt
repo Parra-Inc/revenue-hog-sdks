@@ -179,7 +179,7 @@ internal class HogClient(
     }
 
     fun setAttributes(attributes: Map<String, String>) = run {
-        send(Payloads.IDENTIFY_PATH, Payloads.identify(appUserId(), device, attributes, store.get(KEY_USER_HASH)))
+        send(Payloads.IDENTIFY_PATH, currentUser(attributes))
     }
 
     fun setUserProperties(properties: Map<String, Any?>) = run {
@@ -571,7 +571,7 @@ internal class HogClient(
             return@run
         }
         val context = runCatching(openContext).getOrDefault(OpenContext())
-        val payload = withProof(Payloads.open(appUserId(), device, context))
+        val payload = withProof(Payloads.open(appUserId(), device, context, installId()))
         if (deliver(Payloads.OPEN_PATH, payload.toString(), attempts = 2)) store.put(KEY_LAST_OPEN_DAY, today)
     }
 
@@ -709,8 +709,7 @@ internal class HogClient(
                     store.put(KEY_GUEST, guest?.wire)
                     if (userHash != null) store.put(KEY_USER_HASH, userHash)
                 }
-                val payload = Payloads.identify(appUserId(), device, attributes, store.get(KEY_USER_HASH))
-                send(Payloads.IDENTIFY_PATH, payload)
+                send(Payloads.IDENTIFY_PATH, currentUser(attributes))
                 reattributeSentTransactions()
                 return
             }
@@ -734,7 +733,8 @@ internal class HogClient(
         // The server merges the user it knows under the anonymous ID (opens,
         // purchases) into the new one. It is also the proof that a previous
         // user is ours.
-        val request = Payloads.identify(id, device, attributes, userHash).put("anonymousAppUserId", anonymousId())
+        val request = Payloads.identify(id, device, attributes, userHash, installId())
+            .put("anonymousAppUserId", anonymousId())
         if (person == LoginRules.Person.GUEST || person == LoginRules.Person.SOON) {
             val previous = appUserId()
             request.put("previousAppUserId", previous).put("previousReason", person.wire)
@@ -840,10 +840,10 @@ internal class HogClient(
         store.put(KEY_USER_HASH, null)
         store.put(KEY_EARLIER_IDS, null)
         loggedInAt = null
-        // rh_install_id survives on purpose: it keys paywall experiment
-        // assignment to the DEVICE, not to a user. So does the device token
-        // from enrollment, which identifies the install. Queued requests and
-        // buffered events keep the appUserId they were created with.
+        // rh_install_id survives on purpose: it names the device, not a person,
+        // for paywall experiments and to find an ad install by. So does the
+        // device token from enrollment, which identifies the install. Queued
+        // requests and buffered events keep the appUserId they were created with.
         synchronized(sessions) {
             // With the old one the server would take the next user for the same person.
             store.put(KEY_ANON_ID, freshAnonId())
@@ -1057,6 +1057,9 @@ internal class HogClient(
     private fun withProof(payload: JSONObject): JSONObject =
         if (store.get(KEY_USER_ID) == null) payload else payload.put("anonymousAppUserId", anonymousId())
 
+    private fun currentUser(attributes: Map<String, String>?): JSONObject =
+        Payloads.identify(appUserId(), device, attributes, store.get(KEY_USER_HASH), installId())
+
     private fun attributeNow(originalTransactionId: String, productId: String?) {
         if (originalTransactionId.isEmpty()) {
             log.warn("attributePurchase called without a purchase token — ignored")
@@ -1068,7 +1071,8 @@ internal class HogClient(
             notePurchases { it.apply { remove(originalTransactionId) } }
             return
         }
-        send(Payloads.ATTRIBUTE_PATH, Payloads.attribute(user, device.bundleId, originalTransactionId, productId)) {
+        val payload = Payloads.attribute(user, device.bundleId, originalTransactionId, productId, installId())
+        send(Payloads.ATTRIBUTE_PATH, payload) {
             // Said any earlier, a purchase would be lost with a process that
             // ends in between, because nobody would report it again.
             store.put(KEY_SENT_TXNS, sentTransactions().put(originalTransactionId, user).toString())
@@ -1157,9 +1161,10 @@ internal class HogClient(
         if (paywall.skus.isNotEmpty()) paywall else Paywall.fallback(paywall.entitlement, fallback)
 
     /**
-     * One UUID per install, persisted so paywall experiment assignment
-     * sticks to this device. SharedPreferences survives logout but not
-     * reinstall — the documented degraded stickiness vs the iOS Keychain.
+     * One UUID per install. Paywall experiments stick to it, and the server
+     * finds the ad install of a user and of a purchase by it. It names a device,
+     * not a person, and survives [reset]. SharedPreferences doesn't survive a
+     * reinstall, unlike the iOS Keychain, so a new install gets a new one.
      */
     @Synchronized
     internal fun installId(): String {

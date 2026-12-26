@@ -96,18 +96,24 @@ internal object Payloads {
         .put("platform", "android")
         .put("renderedSkus", org.json.JSONArray(renderedSkus.take(50)))
 
+    /**
+     * [installId] is the one that paywall requests carry. By it the server finds
+     * the ad install of a user and of a purchase.
+     */
     fun identify(
         appUserId: String,
         device: DeviceInfo,
         attributes: Map<String, String>? = null,
         userHash: String? = null,
+        installId: String? = null,
     ): JSONObject {
         val json = JSONObject()
             .put("appUserId", appUserId)
             .put("bundleId", device.bundleId)
             .put("platform", device.platform)
-            // Leaves the key out when there is none.
+            // Both leave the key out when there is none.
             .put("userHash", userHash)
+            .put("installId", installId)
         device.osVersion?.let { json.put("osVersion", it) }
         device.deviceModel?.let { json.put("deviceModel", it) }
         device.locale?.let { json.put("locale", it) }
@@ -127,8 +133,13 @@ internal object Payloads {
      * The rest is device and app context for the dashboard's audience
      * breakdowns; unknown values are omitted.
      */
-    fun open(appUserId: String, device: DeviceInfo, context: OpenContext = OpenContext()): JSONObject {
-        val json = identify(appUserId, device, null)
+    fun open(
+        appUserId: String,
+        device: DeviceInfo,
+        context: OpenContext = OpenContext(),
+        installId: String? = null,
+    ): JSONObject {
+        val json = identify(appUserId, device, installId = installId)
         device.appVersion?.let { json.put("appVersion", it) }
         if (device.debuggable) json.put("environment", "Sandbox")
         ContextMappers.nonEmpty(device.buildNumber)?.let { json.put("buildNumber", it) }
@@ -182,6 +193,7 @@ internal object Payloads {
         bundleId: String,
         originalTransactionId: String,
         productId: String? = null,
+        installId: String? = null,
     ): JSONObject {
         val json = JSONObject()
             .put("appUserId", appUserId)
@@ -190,6 +202,7 @@ internal object Payloads {
             // purchase to the Google Play app's subscription lineage.
             .put("platform", "android")
             .put("originalTransactionId", originalTransactionId)
+            .put("installId", installId)
         productId?.let { json.put("productId", it) }
         return json
     }

@@ -283,6 +283,8 @@ export class HogClient {
   private readonly purchasesAhead = new Set<string>();
   /** Set while the anonymous id is looked up or made, so that everyone who asks gets the same one. */
   private anonIdLookup: Promise<string> | undefined;
+  /** The same for the install ID. */
+  private installIdLookup: Promise<string> | undefined;
   /** serializes all operations so identify/attribute keep their order */
   private ops: Promise<void> = Promise.resolve();
 
@@ -435,7 +437,7 @@ export class HogClient {
 
   setAttributes(attributes: Record<string, string>): Promise<void> {
     return this.run(async () => {
-      await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes, await this.userHash()));
+      await this.send(IDENTIFY_PATH, await this.currentUserPayload(attributes));
     });
   }
 
@@ -895,6 +897,7 @@ export class HogClient {
         ...(this.device.appVersion ? { appVersion: this.device.appVersion } : {}),
         ...(this.paywallEnvironment() ? { environment: this.paywallEnvironment() } : {}),
         ...context,
+        ...(await this.withInstall()),
       });
       if (await this.deliver(OPEN_PATH, body, 2)) {
         await this.storage.setItem(LAST_OPEN_KEY, today);
@@ -1022,7 +1025,7 @@ export class HogClient {
           await this.keep(GUEST_KEY, guest);
           if (userHash) await this.keep(HASH_KEY, userHash);
         }
-        await this.send(IDENTIFY_PATH, this.identifyPayload(await this.appUserId(), attributes, await this.userHash()));
+        await this.send(IDENTIFY_PATH, await this.currentUserPayload(attributes));
         await this.reattributeSentTransactions();
         return;
       case 'first':
@@ -1048,7 +1051,7 @@ export class HogClient {
         await this.startOver({ keepsPurchases: true });
     }
     const request: IdentifyPayload = {
-      ...this.identifyPayload(id, attributes, userHash),
+      ...(await this.identifyPayload(id, attributes, userHash)),
       // The server merges the user it knows under this ID (opens, purchases)
       // into the new one. It is also the proof that a previous user is ours.
       anonymousAppUserId: await this.anonymousId(),
@@ -1168,10 +1171,10 @@ export class HogClient {
     await this.identity.removeItem(ANON_KEY);
     await this.identity.removeItem(USER_KEY);
     this.loggedInAt = undefined;
-    // rh_install_id survives on purpose: it keys experiment assignment
-    // to the DEVICE, not to a user. Device enrollment (the device token
-    // and the App Attest key id) survives too: it is not tied to a user.
-    // Queued requests and buffered events keep the appUserId they were
+    // rh_install_id survives on purpose: it names the device, not a person,
+    // for paywall experiments and Apple Ads. Device enrollment (the device
+    // token and the App Attest key id) survives too: it is not tied to a
+    // user. Queued requests and buffered events keep the appUserId they were
     // created with and still deliver.
     await this.sessions.userChanged(await this.anonymousId());
   }
@@ -1678,16 +1681,33 @@ export class HogClient {
   }
 
   /**
-   * One UUID per install, persisted so paywall experiment assignment sticks
-   * to this device. AsyncStorage survives logout but not reinstall — the
-   * documented degraded stickiness vs the iOS Keychain.
+   * One UUID per install. Paywall experiments stick to it, and the server finds
+   * the Apple Ads install of a user and of a purchase by it. It names a device,
+   * not a person, and survives `reset()`. AsyncStorage doesn't survive a
+   * reinstall, unlike the iOS Keychain, so a new install gets a new one.
    */
-  async installId(): Promise<string> {
+  installId(): Promise<string> {
+    this.installIdLookup ??= this.loadInstallId().finally(() => {
+      this.installIdLookup = undefined;
+    });
+    return this.installIdLookup;
+  }
+
+  private async loadInstallId(): Promise<string> {
     const existing = await this.storage.getItem('rh_install_id');
     if (existing) return existing;
     const fresh = uuid().toUpperCase();
     await this.storage.setItem('rh_install_id', fresh);
     return fresh;
+  }
+
+  /** For reports, which go out without it when storage does not answer. */
+  private async withInstall(): Promise<{ installId?: string }> {
+    try {
+      return { installId: await this.installId() };
+    } catch {
+      return {};
+    }
   }
 
   private async paywallCache(): Promise<Record<string, CachedPaywall>> {
@@ -1765,11 +1785,11 @@ export class HogClient {
     return fresh;
   }
 
-  private identifyPayload(
+  private async identifyPayload(
     appUserId: string,
     attributes: Record<string, string> | undefined,
     userHash: string | undefined
-  ): IdentifyPayload {
+  ): Promise<IdentifyPayload> {
     return {
       appUserId,
       bundleId: this.device.bundleId ?? 'unknown',
@@ -1779,7 +1799,12 @@ export class HogClient {
       ...(this.device.locale ? { locale: this.device.locale } : {}),
       ...(attributes ? { attributes } : {}),
       ...(userHash ? { userHash } : {}),
+      ...(await this.withInstall()),
     };
+  }
+
+  private async currentUserPayload(attributes: Record<string, string> | undefined): Promise<IdentifyPayload> {
+    return this.identifyPayload(await this.appUserId(), attributes, await this.userHash());
   }
 
   private async attributeNow(input: AttributePurchaseInput): Promise<void> {
@@ -1801,6 +1826,7 @@ export class HogClient {
       originalTransactionId: txn,
       ...(input.productId ? { productId: input.productId } : {}),
       ...(input.jws ? { jws: input.jws } : {}),
+      ...(await this.withInstall()),
     };
     await this.send(ATTRIBUTE_PATH, payload, async () => {
       // Said any earlier, a purchase would be lost with an app that ends in

@@ -229,6 +229,11 @@ export interface IdentifyPayload {
   /** The ID this person had until now: they were a guest, or it came a moment ago. */
   previousAppUserId?: string;
   previousReason?: 'guest' | 'soon';
+  /**
+   * This install, so a purchase finds the Apple Ads install it came from. What an
+   * older version stored has none.
+   */
+  installId?: string;
 }
 
 export interface IdentifyOptions {
@@ -255,6 +260,8 @@ export interface AttributePayload {
   originalTransactionId: string;
   productId?: string;
   jws?: string;
+  /** See `IdentifyPayload.installId`. */
+  installId?: string;
 }
 
 export interface PendingRequest {

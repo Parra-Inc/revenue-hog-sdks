@@ -31,7 +31,8 @@ tell a server: who your users are, and what your paywall shows them.
   trial milestones. `sendFeedback` sends bug reports and ideas with device
   context attached.
 - **Apple Ads attribution.** On iOS the SDK sends the AdServices token once
-  per install, so RevenueHog can tie an install to its campaign.
+  per install, and the install ID with every purchase, so RevenueHog can tie an
+  install and what it paid to its campaign.
 - **Every user, not only payers.** One open ping per device per day makes
   each person who opens the app a user in the dashboard, and counts the day
   toward daily, weekly and monthly active users.

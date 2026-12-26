@@ -42,7 +42,7 @@ Then add `mavenLocal()` to your repositories and depend on it:
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.revenuehog:revenuehog-android:0.13.0")
+    implementation("com.revenuehog:revenuehog-android:0.14.0")
 }
 ```
 
@@ -156,7 +156,7 @@ SDK. To leave it out, exclude it. The SDK checks for it at runtime and
 runs unattested without it:
 
 ```kotlin
-implementation("com.revenuehog:revenuehog-android:0.13.0") {
+implementation("com.revenuehog:revenuehog-android:0.14.0") {
     exclude(group = "com.google.android.play", module = "integrity")
 }
 ```
@@ -306,9 +306,10 @@ from inside the app either; skip `configure` in the builds you test that way.
 
 ### Install ID
 
-`RevenueHog.installId` is the same per-install UUID the iOS SDK hands to
-StoreKit as `appAccountToken`. Play Billing has no `appAccountToken`; if you
-want a per-install key on Play purchases, pass it to
+`RevenueHog.installId` is a per-install UUID. From 0.14.0 on the SDK reports it
+with each purchase, as the iOS SDK does, and there is nothing to change in your
+code. Play Billing has no `appAccountToken`; if you want the ID on the Play
+purchase itself, pass it to
 `BillingFlowParams.Builder.setObfuscatedAccountId(...)` (64 characters max,
 which a UUID fits).
 
@@ -677,10 +678,10 @@ next UTC day.
   locale and app version; attributes you pass; the events, feedback and
   churn survey answers your app sends; what the SDK records by itself (see
   [Automatic events](#automatic-events)); Play purchase tokens and product
-  IDs; a per-install ID with each paywall request and with enrollment; and,
-  once per install, the Play Integrity token Google Play issues about the
-  app and the device. The [API contract](../docs/api-contract.md) lists
-  every field.
+  IDs; a per-install ID with each `identify`, open and purchase, each paywall
+  request and with enrollment; and, once per install, the Play Integrity
+  token Google Play issues about the app and the device. The
+  [API contract](../docs/api-contract.md) lists every field.
 - **Verified by Play Integrity.** An enrolled install sends a device token
   with every request. One that could not enroll sends none, and its
   identity data is labeled unverified in the dashboard (see

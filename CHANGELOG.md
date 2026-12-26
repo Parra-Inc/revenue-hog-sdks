@@ -3,6 +3,22 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## 0.14.0 (unreleased)
+
+A purchase finds the Apple Ads install it came from, also in an app that needs
+`appAccountToken` for an ID of its own.
+
+### Added
+- All SDKs: `identify`, the daily open and every purchase say which install they
+  come from. RevenueHog matches purchases to ads by it. Until now that took the
+  install ID as the `appAccountToken` of each purchase. There is nothing to change
+  in your code. It is the ID that already goes along with paywall requests and the
+  Apple Ads token, so your privacy answers stay the same.
+
+### Fixed
+- React Native: two calls at the very first launch could each make an install ID.
+  Now there is one.
+
 ## 0.13.0 (2026-12-25)
 
 An app that gives guests an ID of its own, before they sign in, no longer counts

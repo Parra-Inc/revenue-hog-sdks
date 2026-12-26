@@ -20,17 +20,18 @@ POST /attest             iOS:     { keyId, attestation, challenge, bundleId }
 POST /identify           { appUserId, bundleId, platform?, userHash?,
                            anonymousAppUserId?,
                            previousAppUserId?, previousReason?,
-                           osVersion?, deviceModel?, locale?, attributes? }
+                           osVersion?, deviceModel?, locale?, attributes?,
+                           installId? }
                          -> { ok, id }
 POST /attribute          { appUserId, bundleId, originalTransactionId,
-                           platform?, productId?, jws? }
+                           platform?, productId?, jws?, installId? }
                          -> { ok }
 POST /open               { appUserId, bundleId, platform?, osVersion?,
                            deviceModel?, locale?, appVersion?,
                            environment?, buildNumber?, storefront?,
                            timeZone?, framework?, appLanguage?,
                            pushPermission?, deviceClass?, installSource?,
-                           anonymousAppUserId? }
+                           anonymousAppUserId?, installId? }
                          -> { ok, id, counted, automaticOff? }
 
 POST /paywall            { appUserId, bundleId, installId, entitlement,
@@ -168,6 +169,17 @@ out when unknown:
 | `deviceClass` | `phone`, `tablet`, `mac`, `vision`, `tv`, `watch`, `foldable` or `desktop` |
 | `installSource` | iOS `app_store`, `testflight` or `xcode`: the first says `Production`, the other two make a test user. Android the installer package (`com.android.vending`) or `sideload`, which say neither |
 
+**Install ID (0.14.0 and later).** `/identify`, `/open` and `/attribute` carry the
+`installId` that `/paywall` and `/adservices` carry as well. With it a purchase
+finds the Apple Ads install it came from, whatever the app passes as
+`appAccountToken`. It has to be a UUID, and anything else is ignored. The server
+keeps it only with proof: a device token, a `jws` that verifies, a valid
+`userHash`, or a user known by an anonymous ID, which only that phone knows. For
+`/attribute` only the first two count. Without proof the request counts as always,
+and its install ID is not kept. The server keeps the install of a purchase's first
+report. Later reports don't change that. The Android SDK sends the ID as well, but
+Apple Ads is Apple's, so the server does not keep it.
+
 **Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
 transaction in `jws`. When Apple's signature verifies, the purchase link is
 trusted even from an unattested caller, and the bundle ID, transaction ID
@@ -200,7 +212,7 @@ A request whose response was lost may be sent again. What happens then:
 | Endpoint | A repeat is |
 |---|---|
 | `/identify` | Merged. Attributes are shallow-merged into what is stored. What moved to the user the first time stays there. |
-| `/attribute` | Merged. The last write for a transaction wins. |
+| `/attribute` | Merged. The last write for a transaction wins. The install is the one of the first. |
 | `/open` | Counted once per user per UTC day |
 | `/adservices` | Ignored after the first for an install |
 | `/churn-survey/response` | Ignored when it carries the same `responseId` |

@@ -249,9 +249,11 @@ make the same call with that library's values.
 
 ### StoreKit `appAccountToken`
 
-Pass the install ID as StoreKit's `appAccountToken` so App Store server
-notifications for the purchase carry it. It is an uppercase UUID string,
-which StoreKit accepts (it must be a UUID):
+From 0.14.0 on the SDK reports the install with each purchase, and RevenueHog
+finds the Apple Ads install behind it that way. You can still pass the install ID
+as the `appAccountToken`, so that App Store server notifications carry it as well,
+and you don't have to: the token is free for an ID of your own. The install ID is
+an uppercase UUID string, which StoreKit accepts (it must be a UUID):
 
 ```ts
 import { requestPurchase } from 'react-native-iap';
@@ -953,10 +955,10 @@ next UTC day.
   and churn survey answers your app sends; what the SDK records by itself
   (see [Automatic events](#automatic-events)); purchase and product IDs, with
   the Apple-signed transaction on iOS or the Play purchase token on
-  Android; a per-install ID with each paywall request and the Apple Ads
-  token; the Apple Ads token itself if your app passes one; and, once per
-  install, the App Attest attestation or the Play Integrity token that
-  enrolls it. The
+  Android; a per-install ID with each `identify`, open and purchase, each
+  paywall request and the Apple Ads token; the Apple Ads token itself if
+  your app passes one; and, once per install, the App Attest attestation or
+  the Play Integrity token that enrolls it. The
   [API contract](https://github.com/Parra-Inc/revenue-hog-sdks/blob/main/docs/api-contract.md)
   lists every field.
 - **Verified by attestation.** An enrolled install sends a device token

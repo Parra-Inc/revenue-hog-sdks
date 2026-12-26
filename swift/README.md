@@ -33,7 +33,7 @@ https://github.com/Parra-Inc/revenue-hog-sdks
 Select the `RevenueHog` product. Or in `Package.swift`:
 
 ```swift
-.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.13.0")
+.package(url: "https://github.com/Parra-Inc/revenue-hog-sdks", from: "0.14.0")
 ```
 
 This guide describes `main`. Anything listed under "Unreleased" in the
@@ -257,8 +257,10 @@ XCUITest cannot be seen from inside the app; set the same variable there.
 
 ### StoreKit `appAccountToken`
 
-Pass the install ID with the purchase so App Store server notifications
-carry it:
+From 0.14.0 on the SDK reports the install with each purchase, and RevenueHog
+finds the Apple Ads install behind it that way. You can still pass the install ID
+as the `appAccountToken`, so that App Store server notifications carry it as well,
+and you don't have to: the token is free for an ID of your own.
 
 ```swift
 var options: Set<Product.PurchaseOption> = []
@@ -685,9 +687,9 @@ next UTC day.
   session totals; purchase and product IDs, with the Apple-signed
   transaction JWS and StoreKit's environment; the App Attest enrollment and
   the device token it earns; a per-install ID (a Keychain UUID that
-  survives reinstalls) with each paywall request and the Apple Ads token;
-  and, unless `enableAdServicesAttribution` is off, the Apple Ads
-  attribution token with the storefront country. The
+  survives reinstalls) with each `identify`, open and purchase, each paywall
+  request and the Apple Ads token; and, unless `enableAdServicesAttribution`
+  is off, the Apple Ads attribution token with the storefront country. The
   [API contract](../docs/api-contract.md) lists every field.
 
 ## Privacy manifest

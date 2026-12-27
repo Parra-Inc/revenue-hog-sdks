@@ -32,6 +32,22 @@ final class DiskQueueTests: XCTestCase {
         XCTAssertEqual(reloaded.map(\.path), ["/a"])
     }
 
+    /// An app can keep its files closed while the device is locked, and still
+    /// be allowed to write new ones.
+    func testAQueueThatCannotBeReadIsNotReplaced() throws {
+        let queue = DiskQueue(directory: directory)
+        let old = PendingRequest(path: "/old", body: Data())
+        queue.append(old)
+        try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: queue.fileURL.path)
+
+        XCTAssertFalse(queue.append(PendingRequest(path: "/new", body: Data())))
+        XCTAssertFalse(queue.removeHead(old))
+        queue.rewrite { _ in nil }
+
+        try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: queue.fileURL.path)
+        XCTAssertEqual(queue.load(), [old])
+    }
+
     /// An app that calls `configure()` again has two clients for a moment.
     func testTwoClientsDoNotUndoEachOther() {
         let queues = [DiskQueue(directory: directory), DiskQueue(directory: directory)]

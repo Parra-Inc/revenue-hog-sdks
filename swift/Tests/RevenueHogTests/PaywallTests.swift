@@ -34,11 +34,12 @@ final class PaywallTests: XCTestCase {
         XCTAssertEqual(request?.json["platform"] as? String, "ios")
     }
 
-    func testInstallIdIsAUUIDMatchingThePaywallRequest() async {
+    func testInstallIdIsAUUIDMatchingThePaywallRequest() async throws {
         let secure = TestSupport.enrolledSecureStore()
         let transport = MockTransport(script: [.json(200, experimentJSON)])
         let client = TestSupport.makeClient(transport: transport, secureStore: secure)
-        let id = await client.installId
+        let installId = await client.installId
+        let id = try XCTUnwrap(installId)
         XCTAssertNotNil(UUID(uuidString: id))
         XCTAssertEqual(id, id.uppercased())
         _ = await client.paywall(entitlement: "pro", fallback: [])

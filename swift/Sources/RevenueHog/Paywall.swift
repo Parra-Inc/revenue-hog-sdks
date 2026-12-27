@@ -103,7 +103,8 @@ extension HogClient {
     /// The paywall is the money path, so this resolves FAST and never
     /// fails: fresh cache -> network (short timeout, no enrollment wait) ->
     /// stale cache -> compiled-in fallback. An empty server answer (unknown
-    /// entitlement, unresolvable bundle id) also means the fallback.
+    /// entitlement, unresolvable bundle id) also means the fallback, and so does
+    /// an install without an ID, which has no place in an experiment.
     func paywall(
         entitlement rawEntitlement: String,
         fallback: [String],
@@ -126,16 +127,19 @@ extension HogClient {
         }
 
         await awaitStoreEnvironment(upTo: Self.storeEnvironmentWait)
-        let payload = PaywallRequestPayload(
-            appUserId: user,
-            bundleId: device.bundleId,
-            entitlement: entitlement,
-            environment: storeEnvironment,
-            forceVariant: forceVariant,
-            installId: storage.installId,
-            platform: device.platform
-        )
-        if let response = await fetchPaywall(payload) {
+        let payload = storage.installId.map {
+            PaywallRequestPayload(
+                appUserId: user,
+                bundleId: device.bundleId,
+                entitlement: entitlement,
+                environment: storeEnvironment,
+                forceVariant: forceVariant,
+                installId: $0,
+                platform: device.platform
+            )
+        }
+        if payload == nil { log.warn("paywall(\(entitlement)): the Keychain cannot be read, so the server is not asked") }
+        if let payload, let response = await fetchPaywall(payload) {
             let paywall = Paywall(
                 entitlement: response.entitlement ?? entitlement,
                 skus: (response.skus ?? []).map {
@@ -178,11 +182,13 @@ extension HogClient {
     /// StoreKit product loading, with the product ids that really rendered.
     /// Fetching assigns; impressions expose. No-op outside an experiment.
     func paywallShown(_ paywall: Paywall, rendered: [String]) async {
-        guard let experimentId = paywall.experimentId, !paywall.isPreview else { return }
+        guard let experimentId = paywall.experimentId, !paywall.isPreview,
+              let installId = storage.installId
+        else { return }
         let payload = PaywallImpressionPayload(
             bundleId: device.bundleId,
             experimentId: experimentId,
-            installId: storage.installId,
+            installId: installId,
             platform: device.platform,
             renderedSkus: Array(rendered.prefix(50))
         )

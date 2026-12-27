@@ -37,8 +37,8 @@ enum AttestationOutcome: Equatable, Sendable {
 }
 
 /// One-time App Attest enrollment: challenge → attestKey → device token.
-/// Run once per install by `HogClient`; every outcome is final for the
-/// session and never throws to the caller.
+/// Run once per install by `HogClient`; every outcome but `.pending` is final
+/// for the session, and none throws to the caller.
 struct Attestation: Sendable {
     let service: AttestService
     let transport: Transport
@@ -68,6 +68,12 @@ struct Attestation: Sendable {
         }
         guard service.isSupported else {
             return .unattested(.unsupported)
+        }
+        // The token and the key are where the install ID is. When that cannot be
+        // read there may be both, and another key would enroll this device twice.
+        guard storage.installId != nil else {
+            log.debug("the Keychain cannot be read, enrollment waits")
+            return .unattested(.pending)
         }
         if let until = storage.attestBackoffUntil, until > now() {
             log.debug("enrollment backing off until \(until)")

@@ -477,7 +477,8 @@ extension HogClient {
     ]
 
     /// Captures the Apple Ads token once per install. A launch without a
-    /// token (framework missing, transient error) simply tries next launch.
+    /// token (framework missing, transient error) or without an install ID
+    /// simply tries next launch.
     func sendAdServicesTokenIfNeeded() async {
         guard !storage.adServicesSent else { return }
         if let key = Self.legacyAdServicesReportedKeys.first(where: { legacyAdServicesFlag($0) }) {
@@ -489,6 +490,10 @@ extension HogClient {
         // If the queue later evicts it, the flag stays unset and the next
         // launch captures the token again.
         guard !queue.load().contains(where: { $0.path == Self.adServicesPath }) else { return }
+        guard let installId = storage.installId else {
+            log.debug("the Keychain cannot be read, no AdServices token this launch")
+            return
+        }
         guard let token = await adServicesToken(), !token.isEmpty else {
             log.debug("no AdServices token this launch")
             return
@@ -496,7 +501,7 @@ extension HogClient {
         let payload = AdServicesPayload(
             bundleId: device.bundleId,
             platform: device.platform,
-            installId: storage.installId,
+            installId: installId,
             token: token,
             environment: adServicesEnvironment,
             appVersion: device.appVersion,

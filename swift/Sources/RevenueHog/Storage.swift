@@ -7,13 +7,58 @@ import Security
 protocol KeyValueStore: Sendable {
     func get(_ key: String) -> String?
     func set(_ value: String?, forKey key: String)
+
+    /// The value under `key`. When there is none, `fresh` becomes it.
+    func find(_ key: String, orKeep fresh: String) -> Found
+
+    /// Whether no answer for `key` means that there is none.
+    func isSure(of key: String) -> Bool
+}
+
+/// What a store says about a value that is always there once somebody asked.
+enum Found: Equatable {
+    case value(String)
+    /// Nobody has unlocked the device since it started, and until then nothing
+    /// can be read.
+    case locked
+    /// It cannot be read or kept, for some other reason.
+    case unreadable
+}
+
+extension KeyValueStore {
+    func find(_ key: String, orKeep fresh: String) -> Found {
+        if let value = get(key) { return .value(value) }
+        set(fresh, forKey: key)
+        return get(key).map(Found.value) ?? .unreadable
+    }
+
+    func isSure(of key: String) -> Bool { true }
 }
 
 final class DefaultsStore: KeyValueStore, @unchecked Sendable {
     private let defaults: UserDefaults
+    private let file: URL?
 
-    init(suiteName: String = "dev.revenuehog.sdk") {
+    /// `file` is where the system keeps them. Tests have another one.
+    init(suiteName: String = "dev.revenuehog.sdk", file: URL? = nil) {
         defaults = UserDefaults(suiteName: suiteName) ?? .standard
+        self.file = file ?? FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Preferences/\(suiteName).plist")
+    }
+
+    /// Before the first unlock the settings look empty, and nothing in their API
+    /// says why. Their file does.
+    func isSure(of key: String) -> Bool {
+        guard get(key) == nil, let file else { return true }
+        // Asks for them again, if the device was unlocked since.
+        defaults.synchronize()
+        guard get(key) == nil else { return true }
+        do {
+            let saved = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil)
+            return (saved as? [String: Any])?[key] == nil
+        } catch {
+            return (error as? CocoaError)?.code != .fileReadNoPermission
+        }
     }
 
     func get(_ key: String) -> String? { defaults.string(forKey: key) }
@@ -37,15 +82,42 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
         self.service = service
     }
 
-    func get(_ key: String) -> String? {
+    func get(_ key: String) -> String? { read(key).value }
+
+    func find(_ key: String, orKeep fresh: String) -> Found {
+        var (status, value) = read(key)
+        if status == errSecItemNotFound {
+            status = add(fresh, forKey: key)
+            if status == errSecSuccess { return .value(fresh) }
+            // Somebody else was faster.
+            if status == errSecDuplicateItem { (status, value) = read(key) }
+        }
+        if let value { return .value(value) }
+        // A build without entitlements has no Keychain at all, for example one
+        // for the simulator that nobody signed.
+        if status == errSecMissingEntitlement { return DefaultsStore(suiteName: service).find(key, orKeep: fresh) }
+        return Self.found(nothingBecauseOf: status)
+    }
+
+    /// Why there is no value. Everything in here can be read from the first
+    /// unlock on, so on an iPhone "not allowed" means that it is still to come.
+    /// A Mac says the same about a Keychain that somebody locked, and reads its
+    /// settings all the same.
+    static func found(nothingBecauseOf status: OSStatus) -> Found {
+        #if !os(macOS) && !targetEnvironment(macCatalyst)
+        if status == errSecInteractionNotAllowed { return .locked }
+        #endif
+        return .unreadable
+    }
+
+    private func read(_ key: String) -> (status: OSStatus, value: String?) {
         var query = baseQuery(key)
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-              let data = item as? Data
-        else { return nil }
-        return String(data: data, encoding: .utf8)
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        guard status == errSecSuccess, let data = item as? Data else { return (status, nil) }
+        return (status, String(data: data, encoding: .utf8))
     }
 
     func set(_ value: String?, forKey key: String) {
@@ -53,16 +125,19 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
             SecItemDelete(baseQuery(key) as CFDictionary)
             return
         }
-        let data = Data(value.utf8)
-        var add = baseQuery(key)
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        if SecItemAdd(add as CFDictionary, nil) == errSecDuplicateItem {
+        if add(value, forKey: key) == errSecDuplicateItem {
             SecItemUpdate(
                 baseQuery(key) as CFDictionary,
-                [kSecValueData as String: data] as CFDictionary
+                [kSecValueData as String: Data(value.utf8)] as CFDictionary
             )
         }
+    }
+
+    private func add(_ value: String, forKey key: String) -> OSStatus {
+        var new = baseQuery(key)
+        new[kSecValueData as String] = Data(value.utf8)
+        new[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(new as CFDictionary, nil)
     }
 
     private func baseQuery(_ key: String) -> [String: Any] {
@@ -171,12 +246,22 @@ struct Storage: Sendable {
     /// The Keychain items are non-synchronizable and device-only (see
     /// KeychainStore): an iCloud-synced installId would clone one
     /// assignment across a person's devices.
-    var installId: String {
-        if let existing = secure.get("rh_install_id") { return existing }
-        let fresh = UUID().uuidString
-        secure.set(fresh, forKey: "rh_install_id")
-        return fresh
+    ///
+    /// Nil when the Keychain can neither be read nor keep a new one. An ID made
+    /// up for the moment would count the phone as one more install, and no ad
+    /// would ever be found behind what was reported with it.
+    var installId: String? {
+        guard case .value(let id) = install else { return nil }
+        return id
     }
+
+    private var install: Found { secure.find("rh_install_id", orKeep: UUID().uuidString) }
+
+    /// False when nobody has unlocked the device since it started. Without a
+    /// Keychain the settings decide.
+    var isReadable: Bool { install != .locked && settingsAreReadable }
+
+    var settingsAreReadable: Bool { store.isSure(of: "rh_anonymous_id") }
 
     /// Per-entitlement paywall answers (see CachedPaywall in Paywall.swift).
     /// Lives in defaults, not the Keychain: it is a config cache, and a

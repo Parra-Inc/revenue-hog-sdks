@@ -18,11 +18,17 @@ struct DiskQueue {
         )
     }
 
-    func load() -> [PendingRequest] {
-        guard let data = try? Data(contentsOf: fileURL),
-              let items = try? JSONDecoder().decode([PendingRequest].self, from: data)
-        else { return [] }
-        return items
+    func load() -> [PendingRequest] { read() ?? [] }
+
+    /// Nil when there is a queue that cannot be read now, because the app keeps
+    /// its files closed while the device is locked. Writing would replace it.
+    private func read() -> [PendingRequest]? {
+        do {
+            let data = try Data(contentsOf: fileURL)
+            return (try? JSONDecoder().decode([PendingRequest].self, from: data)) ?? []
+        } catch {
+            return (error as? CocoaError)?.code == .fileReadNoPermission ? nil : []
+        }
     }
 
     /// Writes the queue. Returns whether the write landed: a full disk fails
@@ -44,7 +50,7 @@ struct DiskQueue {
     func append(_ item: PendingRequest) -> Bool {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        var items = load()
+        guard var items = read() else { return false }
         if items.count >= maxCount, item.isOnlyEvents { return false }
         items.append(item)
         while items.count > maxCount {
@@ -62,7 +68,7 @@ struct DiskQueue {
     func removeHead(_ item: PendingRequest) -> Bool {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        var items = load()
+        guard var items = read() else { return false }
         guard items.first == item else { return true }
         items.removeFirst()
         return save(items)
@@ -73,7 +79,7 @@ struct DiskQueue {
     func rewrite(_ change: (PendingRequest) -> PendingRequest?) {
         Self.lock.lock()
         defer { Self.lock.unlock() }
-        let items = load()
+        guard let items = read() else { return }
         let kept = items.compactMap(change)
         if kept != items { save(kept) }
     }

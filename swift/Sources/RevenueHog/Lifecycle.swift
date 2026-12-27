@@ -46,6 +46,7 @@ enum Lifecycle {
         }
         on(didBecomeActive) {
             let at = Date()
+            Task { await client.lookForUnlock(isActive: true) }
             client.mailbox.post { await client.cameToForeground(at: at) }
             // The purchase sheet is one of the things the app comes back from.
             Task { await client.lookForPurchasesSoon() }
@@ -73,6 +74,9 @@ enum Lifecycle {
                     time.end()
                 }
             }
+        }
+        on(UIApplication.protectedDataDidBecomeAvailableNotification) {
+            Task { await client.lookForUnlock() }
         }
         #elseif canImport(AppKit)
         // A purchase sheet can belong to a window, and the app stays active.

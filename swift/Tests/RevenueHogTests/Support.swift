@@ -62,6 +62,35 @@ final class StuckStore: KeyValueStore, @unchecked Sendable {
     }
 }
 
+/// Storage of a device that nobody has unlocked since it started: it answers
+/// nothing and takes nothing. After `unlock()` everything is there again.
+final class LockedStore: KeyValueStore, @unchecked Sendable {
+    let store: MemoryStore
+    private let lock = NSLock()
+    private var isLocked = true
+    private let answer: Found
+
+    init(_ store: MemoryStore, answer: Found = .locked) {
+        self.store = store
+        self.answer = answer
+    }
+
+    func unlock() {
+        lock.lock(); defer { lock.unlock() }
+        isLocked = false
+    }
+
+    private var opened: MemoryStore? {
+        lock.lock(); defer { lock.unlock() }
+        return isLocked ? nil : store
+    }
+
+    func get(_ key: String) -> String? { opened?.get(key) }
+    func set(_ value: String?, forKey key: String) { opened?.set(value, forKey: key) }
+    func find(_ key: String, orKeep fresh: String) -> Found { opened?.find(key, orKeep: fresh) ?? answer }
+    func isSure(of key: String) -> Bool { opened != nil }
+}
+
 struct RecordedRequest {
     let url: URL
     let body: Data

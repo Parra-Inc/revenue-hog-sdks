@@ -98,6 +98,16 @@ actor HogClient {
     /// Whether the last flush of events left a login behind that was not sent.
     var loginWaits = false
 
+    // Whether anything can be read yet: FirstUnlock.swift extends this actor.
+
+    var wasUnlocked = false
+    /// Whether the app has been in front of somebody in this launch.
+    var wasActive = false
+    /// Whether this launch began before the first unlock.
+    var hadToWait = false
+    /// Who waits for the first unlock.
+    var unlockWaiters: [CheckedContinuation<Void, Never>] = []
+
     // What StoreKit 2 has: TransactionObserver.swift extends this actor.
 
     /// Everything that was bought. Injectable, because tests have no StoreKit.
@@ -224,7 +234,7 @@ actor HogClient {
     var appUserId: String { storage.userId ?? storage.anonymousId }
 
     /// The persisted install id (see `Storage.installId`).
-    var installId: String { storage.installId }
+    var installId: String? { storage.installId }
 
     // MARK: - Operations
 
@@ -232,6 +242,7 @@ actor HogClient {
     /// replays anything still queued from a previous launch, and sends the
     /// daily open ping if the app is already in the foreground.
     func start() async {
+        await waitForFirstUnlock()
         ensureEnrollmentStarted()
         startStoreEnvironmentResolution()
         prepareAutomaticEvents()
@@ -272,6 +283,7 @@ actor HogClient {
     /// background launch does not. Best-effort and never queued: a
     /// missed day is simply retried on the next launch or foreground.
     func sendDailyOpen() async {
+        await waitForFirstUnlock()
         await sendLogins()
         let today = Self.openKey(day: Self.utcDay(now()), device: device)
         guard storage.lastOpenDay != today else {
@@ -581,7 +593,8 @@ actor HogClient {
     }
 
     private func enrollmentResolved(_ outcome: AttestationOutcome) {
-        attestationOutcome = outcome
+        // The Keychain could not be read. It may when the next request asks.
+        if outcome == .unattested(.pending) { enrollmentTask = nil } else { attestationOutcome = outcome }
         for continuation in waiters.values { continuation.resume() }
         waiters.removeAll()
     }

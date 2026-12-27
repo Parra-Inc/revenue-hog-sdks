@@ -253,7 +253,11 @@ extension HogClient {
     /// in the mailbox may.
     @discardableResult
     func startAutomaticEvents(replacing previous: HogClient? = nil) async -> Task<Void, Never> {
+        // Everything else in the mailbox waits behind it.
+        await waitForFirstUnlock()
         if let previous {
+            // The system tells only this client of the unlock.
+            await previous.stopWaiting()
             await previous.mailbox.settle()
             // This client starts the capture again in a moment. Stopping it in
             // between would lose what it has just seen.
@@ -295,6 +299,8 @@ extension HogClient {
     /// remembered the choice. Switching off also forgets what was recorded and
     /// not sent, because that is what withdrawing consent means.
     func switchAutomaticEvents(on: Bool) {
+        // The settings took nothing before the first unlock.
+        if hadToWait { storage.automaticEventsEnabled = on }
         guard gate.switchedOn != on else { return }
         gate.switchedOn = on
         log.info("automatic events are \(on ? "on" : "off")")

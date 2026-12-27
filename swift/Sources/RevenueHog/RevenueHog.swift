@@ -196,7 +196,7 @@ public enum RevenueHog {
         guard let client else {
             return .rejected(reason: warnNoClient())
         }
-        await client.mailbox.settle()
+        guard await settled(client) else { return .rejected(reason: lockedReason) }
         return await client.sendFeedback(
             kind: kind, message: message, rating: rating, data: data, metadata: metadata
         )
@@ -231,14 +231,14 @@ public enum RevenueHog {
             warnNoClient()
             return
         }
-        await client.mailbox.settle()
-        await client.flushAll()
+        if await settled(client) { await client.flushAll() }
     }
 
     /// This install's id: a UUID string (`UUID().uuidString`, uppercase),
     /// minted on first use, kept in the Keychain and unchanged by
-    /// `reset()`. `nil` before `configure()`. Prefer `appAccountToken`
-    /// when handing it to StoreKit.
+    /// `reset()`. `nil` before `configure()`, and while the Keychain cannot be
+    /// read: before the first unlock after a restart. Prefer
+    /// `appAccountToken` when handing it to StoreKit.
     public static var installId: String? {
         get async {
             guard let client = currentClient() else { return nil }
@@ -248,8 +248,8 @@ public enum RevenueHog {
 
     /// `installId` as a `UUID`, ready for StoreKit's
     /// `Product.PurchaseOption.appAccountToken(_:)` so App Store
-    /// notifications for the purchase join this install. `nil` before
-    /// `configure()`.
+    /// notifications for the purchase join this install. `nil` when `installId`
+    /// is.
     public static var appAccountToken: UUID? {
         get async {
             guard let id = await installId else { return nil }
@@ -287,7 +287,7 @@ public enum RevenueHog {
             warnNoClient()
             return .fallback(entitlement: entitlement, productIds: fallback)
         }
-        await client.mailbox.settle()
+        guard await settled(client) else { return .fallback(entitlement: entitlement, productIds: fallback) }
         return await client.paywall(
             entitlement: entitlement, fallback: fallback, forceVariant: forceVariant
         )
@@ -315,6 +315,7 @@ public enum RevenueHog {
             warnNoClient()
             return .notShown
         }
+        guard await client.isUnlocked() else { return .notShown }
         return await present(client, ignoreTrigger: true, productId: productId)
     }
 
@@ -346,6 +347,16 @@ public enum RevenueHog {
             await client.markSubscriptionHandled(cancelled.originalId)
         }
     }
+
+    /// Waits until the calls made so far have taken effect. False when they
+    /// cannot yet, before the first unlock, and then the app must not wait.
+    private static func settled(_ client: HogClient) async -> Bool {
+        guard await client.isUnlocked() else { return false }
+        await client.mailbox.settle()
+        return true
+    }
+
+    private static let lockedReason = "nobody has unlocked the device since it started"
 
     /// Synchronous so it is callable from async contexts without holding
     /// the lock across a suspension point.

@@ -56,6 +56,7 @@ enum TransactionObserver {
             async let look: Void = client.lookForPurchases()
             for await result in Transaction.updates {
                 guard let purchase = StorePurchase(result) else { continue }
+                await client.waitForFirstUnlock()
                 await client.report(purchase)
             }
             await look
@@ -104,6 +105,7 @@ extension HogClient {
     }
 
     private func lookOnce() async {
+        await waitForFirstUnlock()
         for purchase in await storePurchases() where !purchasesSeen.contains(purchase.id) {
             if !hasRoomForPurchases { await flush() }
             guard !isRetired, hasRoomForPurchases else { return }

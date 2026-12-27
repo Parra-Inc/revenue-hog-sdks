@@ -81,6 +81,7 @@ final class PurchaseReportsTests: XCTestCase {
         XCTAssertEqual(sent.first?.json["jws"] as? String, "jws1")
         XCTAssertEqual(sent.first?.json["productId"] as? String, "pro")
         let id = await client.installId
+        XCTAssertNotNil(id)
         XCTAssertEqual(sent.first?.json["installId"] as? String, id)
     }
 

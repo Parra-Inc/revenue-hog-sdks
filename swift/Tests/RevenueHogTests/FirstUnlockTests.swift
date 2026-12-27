@@ -234,5 +234,23 @@ final class FirstUnlockTests: XCTestCase {
         XCTAssertEqual(KeychainStore.found(nothingBecauseOf: errSecInteractionNotAllowed), .unreadable)
         XCTAssertEqual(KeychainStore.found(nothingBecauseOf: errSecAuthFailed), .unreadable)
     }
+
+    /// The login Keychain asks for a password when another app made the item.
+    func testAMacKeepsTheInstallIDOutOfTheLoginKeychain() {
+        // Always the same, because the system keeps an empty file under it.
+        let service = "dev.revenuehog.tests"
+        let store = KeychainStore(service: service)
+        defer {
+            store.set(nil, forKey: "rh_install_id")
+            UserDefaults.standard.removePersistentDomain(forName: service)
+        }
+        XCTAssertEqual(store.find("rh_install_id", orKeep: "FIRST"), .value("FIRST"))
+        XCTAssertEqual(store.find("rh_install_id", orKeep: "SECOND"), .value("FIRST"))
+        let login: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+        ]
+        XCTAssertEqual(SecItemCopyMatching(login as CFDictionary, nil), errSecItemNotFound)
+    }
     #endif
 }

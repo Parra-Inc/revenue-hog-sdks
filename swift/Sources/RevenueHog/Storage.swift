@@ -94,15 +94,26 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
         }
         if let value { return .value(value) }
         // A build without entitlements has no Keychain at all, for example one
-        // for the simulator that nobody signed.
-        if status == errSecMissingEntitlement { return DefaultsStore(suiteName: service).find(key, orKeep: fresh) }
+        // for the simulator that nobody signed, or an app for the Mac without a
+        // provisioning profile.
+        if status == errSecMissingEntitlement {
+            return DefaultsStore(suiteName: service).find(Self.nameInSettings(key), orKeep: fresh)
+        }
         return Self.found(nothingBecauseOf: status)
+    }
+
+    /// Apps for the Mac that are not in a sandbox have these settings in common.
+    private static func nameInSettings(_ key: String) -> String {
+        #if os(macOS)
+        return "\(key).\(Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)"
+        #else
+        return key
+        #endif
     }
 
     /// Why there is no value. Everything in here can be read from the first
     /// unlock on, so on an iPhone "not allowed" means that it is still to come.
-    /// A Mac says the same about a Keychain that somebody locked, and reads its
-    /// settings all the same.
+    /// A Mac can say the same, and reads its settings all the same.
     static func found(nothingBecauseOf status: OSStatus) -> Found {
         #if !os(macOS) && !targetEnvironment(macCatalyst)
         if status == errSecInteractionNotAllowed { return .locked }
@@ -141,12 +152,18 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
     }
 
     private func baseQuery(_ key: String) -> [String: Any] {
-        [
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: key,
             kSecAttrSynchronizable as String: false,
         ]
+        #if os(macOS)
+        // The Keychain that a Mac takes without this asks the person for a
+        // password when another app, or another build of this one, made the item.
+        query[kSecUseDataProtectionKeychain as String] = true
+        #endif
+        return query
     }
 }
 #else

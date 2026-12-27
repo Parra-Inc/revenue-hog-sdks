@@ -57,7 +57,7 @@ enum TransactionObserver {
             for await result in Transaction.updates {
                 guard let purchase = StorePurchase(result) else { continue }
                 await client.waitForFirstUnlock()
-                await client.report(purchase)
+                await client.reportIfThereIsRoom(purchase)
             }
             await look
         }
@@ -68,10 +68,11 @@ enum TransactionObserver {
 extension HogClient {
     // MARK: - Purchases of StoreKit 2
 
-    /// Seconds from one look to the next after the app became active. Apple's
-    /// purchase sheet makes the app inactive, and so does the confirmation, but
-    /// StoreKit may show the purchase only a moment after they are gone.
-    static let purchaseLookPauses: [TimeInterval] = [0, 3, 10]
+    /// Seconds from one look to the next after the app became active, so the last
+    /// one comes after 10. Apple's purchase sheet makes the app inactive, and so
+    /// does the confirmation, but StoreKit may show the purchase only a moment
+    /// after they are gone.
+    static let purchaseLookPauses: [TimeInterval] = [0, 3, 7]
 
     /// The app is active, or a sheet of its own has closed. Asking again begins
     /// the pauses anew.
@@ -107,17 +108,30 @@ extension HogClient {
     private func lookOnce() async {
         await waitForFirstUnlock()
         for purchase in await storePurchases() where !purchasesSeen.contains(purchase.id) {
-            if !hasRoomForPurchases { await flush() }
-            guard !isRetired, hasRoomForPurchases else { return }
-            report(purchase)
+            guard !isRetired, await reportIfThereIsRoom(purchase) else { return }
         }
     }
 
     /// Somebody can have bought more than the queue holds before the SDK came
     /// into the app. Without a connection they would push each other out, so the
-    /// rest waits for another look.
-    private var hasRoomForPurchases: Bool {
-        queue.load().filter { !$0.isOnlyEvents }.count < queue.maxCount / 2
+    /// rest waits for another look. False when this one does.
+    @discardableResult
+    func reportIfThereIsRoom(_ purchase: StorePurchase) async -> Bool {
+        if !hasRoomForPurchases {
+            await sendLogins()
+            await flush()
+        }
+        guard hasRoomForPurchases else { return false }
+        report(purchase)
+        return true
+    }
+
+    /// Counts what waits with a login too, because all of it comes into the queue
+    /// together. Other requests do not count: the server can fail on one of them
+    /// for long.
+    var hasRoomForPurchases: Bool {
+        let waiting = storage.logins.flatMap { $0.next ?? [] } + queue.load()
+        return waiting.filter { $0.path == Self.attributePath }.count < queue.maxCount / 2
     }
 
     /// Reports a transaction, unless it has been. One that could not be written

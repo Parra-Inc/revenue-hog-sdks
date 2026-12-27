@@ -665,8 +665,9 @@ actor HogClient {
     func reattributeSentTransactions() async {
         let user = appUserId
         for (txn, sentAs) in storage.sentTransactions where sentAs != user {
-            // Somebody else may be here by now.
-            guard appUserId == user else { return }
+            // Somebody else may be here by now. What there is no room for comes
+            // with the next look or launch.
+            guard appUserId == user, hasRoomForPurchases else { return }
             await attribute(originalTransactionId: txn, productId: nil)
         }
     }

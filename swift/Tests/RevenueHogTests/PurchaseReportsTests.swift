@@ -245,6 +245,61 @@ final class PurchaseReportsTests: XCTestCase {
         XCTAssertEqual(markedInTheEnd.count, 150)
     }
 
+    /// While a login is under way they wait with it, and not in the queue.
+    func testManyOldPurchasesDoNotPushEachOtherOutDuringALogin() async {
+        for id in 1...150 { shop.sells(UInt64(id)) }
+        let transport = HookTransport()
+        let answer = Gate()
+        transport.onPost = { if $0.url.path == HogClient.identifyPath { await answer.wait() } }
+        let client = makeClient(transport)
+        let login = Task { await client.identify(userId: "u1") }
+        while transport.recorded.isEmpty { await Task.yield() }
+        let look = Task { await client.lookForPurchases() }
+        while (await client.storage.logins.first?.next ?? []).count < 50 { await Task.yield() }
+        answer.open()
+        await login.value
+        await look.value
+        await isDelivered(client)
+        XCTAssertEqual(Set(reports(transport.recorded)).count, 150)
+        let marked = await client.storage.sentTransactions
+        XCTAssertEqual(marked.count, 150)
+    }
+
+    /// All of them are reported again, for the account that the person made.
+    func testALoginWithoutAConnectionTakesManyPurchasesAlong() async {
+        for id in 1...150 { shop.sells(UInt64(id)) }
+        let store = MemoryStore()
+        let first = makeClient(MockTransport(), store: store)
+        await first.lookForPurchases()
+        await isDelivered(first)
+
+        let transport = HookTransport()
+        transport.onPost = { _ in throw URLError(.notConnectedToInternet) }
+        let offline = makeClient(transport, store: store)
+        await offline.identify(userId: "u1")
+        await offline.lookForPurchases()
+        await offline.flush()
+
+        let next = MockTransport()
+        let relaunched = makeClient(next, store: store)
+        await relaunched.start()
+        await relaunched.lookForPurchases()
+        await isDelivered(relaunched)
+        XCTAssertEqual(Set(reports(next.recorded).filter { $0.hasSuffix(" u1") }).count, 150)
+    }
+
+    /// The first request in the queue can fail for a long time.
+    func testOtherRequestsThatWaitDoNotHoldUpAPurchase() async {
+        let transport = HookTransport()
+        transport.onPost = { if $0.url.path == HogClient.identifyPath { throw HookTransport.Status(code: 500) } }
+        let client = makeClient(transport)
+        for age in 1...60 { await client.setAttributes(["age": "\(age)"]) }
+        shop.sells(1)
+        await client.lookForPurchases()
+        let last = await client.queue.load().last
+        XCTAssertEqual(last?.path, HogClient.attributePath)
+    }
+
     func testAnAppThatReportsByItselfIsLeftAlone() async {
         shop.sells(1)
         let transport = MockTransport()

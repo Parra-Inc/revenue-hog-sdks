@@ -150,7 +150,9 @@ public enum RevenueHog {
     }
 
     /// Manually links a purchase to the current user. Only needed when
-    /// `enableAutoAttribution` is off or purchases happen outside StoreKit 2.
+    /// `enableAutoAttribution` is off, when purchases happen outside StoreKit 2,
+    /// and for a consumable that the app does not buy with
+    /// `purchase(_:options:)`.
     /// `jws` is the StoreKit 2 signed transaction
     /// (`VerificationResult.jwsRepresentation`); pass it when you have it so
     /// the link verifies server-side even without App Attest.

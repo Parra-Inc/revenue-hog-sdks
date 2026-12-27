@@ -19,9 +19,11 @@ public struct Options: Sendable {
     /// API host. Override for self-hosted deployments or local dev.
     public var baseURL: URL
 
-    /// When `true` (default) the SDK listens to StoreKit 2
-    /// `Transaction.updates` and reports attribution for every verified
-    /// transaction automatically.
+    /// When `true` (default) the SDK reports the verified transactions of
+    /// StoreKit 2 by itself: what `Transaction.updates` brings, and what the
+    /// person has when the app starts, becomes active or goes to the
+    /// background. A consumable that the app finishes at once is only seen when
+    /// it is bought with `RevenueHog.purchase(_:options:)`.
     public var enableAutoAttribution: Bool
 
     /// Defaults to `.warn`.

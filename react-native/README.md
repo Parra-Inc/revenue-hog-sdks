@@ -210,7 +210,9 @@ purchases are linked by their Play purchase token. You write no code, with one
 exception: on iOS with `react-native-iap` 12 and 13 your app has to listen for
 purchases itself, with `purchaseUpdatedListener` or `withIAPContext`. These
 versions hand an unfinished purchase to the first listener only, so the SDK
-leaves that place to your app and hears what your listener hears.
+leaves that place to your app and hears what your listener hears. With StoreKit 2
+they tell no listener about a purchase made with
+`andDangerouslyFinishTransactionAutomaticallyIOS`, so leave that option off.
 
 **Manual**: call `attributePurchase` from your own purchase listener:
 
@@ -250,10 +252,11 @@ make the same call with that library's values.
 ### StoreKit `appAccountToken`
 
 From 0.14.0 on the SDK reports the install with each purchase, and RevenueHog
-finds the Apple Ads install behind it that way. You can still pass the install ID
-as the `appAccountToken`, so that App Store server notifications carry it as well,
-and you don't have to: the token is free for an ID of your own. The install ID is
-an uppercase UUID string, which StoreKit accepts (it must be a UUID):
+finds the Apple Ads install behind it that way. The token is free for an ID of
+your own. If you pass the install ID there already, keep it: App Store server
+notifications carry it as well, so the purchase is linked at once, even if the app
+never reports it. The install ID is an uppercase UUID string, which StoreKit
+accepts (it must be a UUID):
 
 ```ts
 import { requestPurchase } from 'react-native-iap';

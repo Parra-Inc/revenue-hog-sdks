@@ -180,6 +180,12 @@ and its install ID is not kept. The server keeps the install of a purchase's fir
 report. Later reports don't change that. The Android SDK sends the ID as well, but
 Apple Ads is Apple's, so the server does not keep it.
 
+The field is missing when the install ID cannot be read. A client must not make
+one up for the moment: the phone would count as another install, and the purchase
+would never find its ad. The Swift SDK sends nothing at all before the first unlock
+after a restart. The React Native SDK leaves the field out while storage does not
+answer.
+
 **Signed transactions.** On iOS, `/attribute` takes the StoreKit 2 signed
 transaction in `jws`. When Apple's signature verifies, the purchase link is
 trusted even from an unattested caller, and the bundle ID, transaction ID

@@ -11,11 +11,30 @@ A purchase finds the Apple Ads install it came from, also in an app that needs
 ### Added
 - All SDKs: `identify`, the daily open and every purchase say which install they
   come from. RevenueHog matches purchases to ads by it. Until now that took the
-  install ID as the `appAccountToken` of each purchase. There is nothing to change
-  in your code. It is the ID that already goes along with paywall requests and the
-  Apple Ads token, so your privacy answers stay the same.
+  install ID as the `appAccountToken` of each purchase. An app that passes it
+  there should go on doing so: the purchase is linked at once then, before the app
+  has reported anything. It is the ID that already goes along with paywall requests
+  and the Apple Ads token, so your privacy answers stay the same.
+
+### Changed
+- Swift: `RevenueHog.purchase` reports a finished purchase as well, as soon as
+  StoreKit returns it. A consumable that your app buys in another way and finishes
+  at once takes `RevenueHog.attributePurchase`, because StoreKit does not list it
+  afterwards.
+- Swift: consumables that your app has not finished yet are reported too.
+- Swift: `installId` and `appAccountToken` are also `nil` while the Keychain can't
+  be read, which is so until somebody unlocks a device that was restarted.
 
 ### Fixed
+- Swift: a purchase that your app makes with `product.purchase()` was only reported
+  when the app started the next time. Now the SDK looks for it when the app becomes
+  active, which it does after Apple's purchase sheet, again 3 and 10 seconds later,
+  and when the app goes to the background. There is nothing to change in your code.
+- Swift: an app that the system starts before anybody has unlocked the restarted
+  device can't read what the SDK stored. Each report named another install, and
+  purchases went to a user who does not exist. The SDK now waits for the unlock and
+  goes on by itself. Without a Keychain for any other reason, reports go out without
+  an install ID, and the Apple Ads token waits for the next launch.
 - React Native: two calls at the very first launch could each make an install ID.
   Now there is one.
 

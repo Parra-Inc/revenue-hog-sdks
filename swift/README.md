@@ -59,10 +59,10 @@ struct MyApp: App {
 }
 ```
 
-That is the whole setup. The SDK listens to StoreKit 2 `Transaction.updates` (plus current
-entitlements once at launch) and attributes every verified transaction
-automatically. Before anyone logs in, purchases attribute to a persisted
-anonymous ID.
+That is the whole setup. The SDK reports subscriptions, one-time unlocks and
+renewals from StoreKit 2 automatically, usually within a second of the purchase.
+Consumables take [one line](#when-a-purchase-is-reported). Before anyone logs in,
+purchases attribute to a persisted anonymous ID.
 
 When you know who the user is:
 
@@ -172,13 +172,13 @@ for this user and sends it with `identify`, `setAttributes` and
 | `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. |
 | `RevenueHog.identify(userId:isGuest:userHash:)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). `userHash` is your server's signature of the ID. See [Identity verification](#identity-verification). You can leave either one out. |
 | `RevenueHog.setAttributes(_:)` | Attaches a flat `[String: String]` map to the user's profile (plan, cohort, …). |
-| `RevenueHog.attributePurchase(originalTransactionId:productId:jws:)` | Manual attribution. Only needed when auto-attribution is off. `jws` is the StoreKit 2 signed transaction, verified server-side. |
+| `RevenueHog.attributePurchase(originalTransactionId:productId:jws:)` | Manual attribution. Only needed when auto-attribution is off, and for [consumables](#when-a-purchase-is-reported) that your app buys without `RevenueHog.purchase`. `jws` is the StoreKit 2 signed transaction, verified server-side. |
 | `RevenueHog.setUserProperties(_:)` | Sets typed user properties (`[String: PropertyValue?]`: string, number, bool or `.strings([...])` list; `nil` clears a key) the dashboard can split by. Max 20 per call, 32 keys per app. Retried and queued offline like events. |
 | `RevenueHog.track(_:properties:)` | Records a funnel milestone (snake_case name, flat `[String: PropertyValue]` properties). Buffered across launches, sent in batches of up to 50. |
 | `await RevenueHog.sendFeedback(kind:message:rating:data:metadata:)` | Sends in-app feedback (`.bug`, `.idea`, `.question`, `.praise`) with device context. Returns `.sent(id:)`, `.queued` (offline or rate limited, delivered later) or `.rejected(reason:)` (invalid input, refused by the server, or could not be saved). Never throws. |
 | `await RevenueHog.flush()` | Sends buffered events and retries the offline queue now. |
 | `RevenueHog.setAutomaticEventsEnabled(_:)` | Switches [automatic events](#automatic-events) on or off at run time, for example after a consent question. Remembered across launches. Works before `configure()`. |
-| `try await RevenueHog.purchase(_:options:)` | Buys a StoreKit 2 product in place of `product.purchase()`, and records when the purchase was cancelled or failed. Also takes a closure for any other way to buy. |
+| `try await RevenueHog.purchase(_:options:)` | Buys a StoreKit 2 product in place of `product.purchase()`, reports the purchase at once, and records when it was cancelled or failed. Also takes a closure for any other way to buy. |
 | `try await RevenueHog.restorePurchases()` | In place of `AppStore.sync()`. Records whether it worked. |
 | `RevenueHog.purchaseStarted(_:)`, `purchaseCancelled(_:)`, `purchaseFailed(_:error:)`, `restoreFinished(ok:)` | The same by hand, for purchases that another SDK makes. |
 | `RevenueHog.manageSubscriptionOpened()` | Call it before you show Apple's sheet for managing subscriptions. |
@@ -186,7 +186,7 @@ for this user and sends it with `identify`, `setAttributes` and
 | `RevenueHog.signInFinished(_:_:)` | How a sign-in ended that the SDK [cannot see](#sign-ins-and-ways-out), such as `.google` and `.finished`. |
 | `RevenueHog.notificationOpened(_:)`, `openedFromLink(_:)` | What [opened the app](#what-opened-the-app), for an app without method wrapping. |
 | `RevenueHog.reset()` | Forgets the user on logout; issues a fresh anonymous ID. Device enrollment and the install ID survive. Queued requests and unsent events still deliver under the user they were recorded for. |
-| `await RevenueHog.installId` | This install's ID (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`. |
+| `await RevenueHog.installId` | This install's ID (`UUID().uuidString`, uppercase), kept in the Keychain and unchanged by `reset()`. `nil` before `configure()`, and until the first unlock after a restart. |
 | `await RevenueHog.appAccountToken` | The same ID as a `UUID`, for StoreKit's `appAccountToken` purchase option. |
 | `await RevenueHog.paywall(for:fallback:forceVariant:)` | Returns the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. |
 | `RevenueHog.paywallShown(_:rendered:)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
@@ -255,12 +255,41 @@ release build on a device, set `REVENUEHOG_DISABLED=1` in
 `launchEnvironment`. A test that drives the app from outside without
 XCUITest cannot be seen from inside the app; set the same variable there.
 
+### When a purchase is reported
+
+| Purchase | Reported |
+|---|---|
+| Anything bought with `RevenueHog.purchase(product)` | As soon as StoreKit returns it |
+| A subscription or non-consumable bought with `product.purchase()` | When the app is active again after Apple's sheet, usually within a second. The SDK looks again after 3 and 10 seconds, when the app goes to the background, and at the next launch. |
+| Renewals, offer codes, purchases that somebody had to approve | When StoreKit tells the running app, or at the next launch |
+| A consumable bought with `product.purchase()` | Only if your app has not finished it when the SDK looks. Report it yourself. |
+
+StoreKit forgets a consumable as soon as it is finished, so either buy it with
+`RevenueHog.purchase(product)` or add a line before you finish it:
+
+```swift
+if case .success(let result) = try await product.purchase(),
+   case .verified(let transaction) = result {
+    RevenueHog.attributePurchase(
+        originalTransactionId: String(transaction.originalID),
+        productId: transaction.productID,
+        jws: result.jwsRepresentation
+    )
+    await transaction.finish()
+}
+```
+
+Reporting a purchase twice does no harm: the SDK sends it once for each user.
+It never finishes a transaction and never joins the payment queue, so it works
+beside other purchase code.
+
 ### StoreKit `appAccountToken`
 
 From 0.14.0 on the SDK reports the install with each purchase, and RevenueHog
-finds the Apple Ads install behind it that way. You can still pass the install ID
-as the `appAccountToken`, so that App Store server notifications carry it as well,
-and you don't have to: the token is free for an ID of your own.
+finds the Apple Ads install behind it that way. The token is free for an ID of
+your own. If you pass the install ID there already, keep it: App Store server
+notifications carry it as well, so the purchase is linked at once, even if the app
+never reports it.
 
 ```swift
 var options: Set<Product.PurchaseOption> = []
@@ -671,6 +700,14 @@ next UTC day.
 - **Startup-safe.** Calls made while enrollment is still in flight wait up
   to 10 seconds for the device token, then go out unattested so a slow first
   launch still delivers data. A paywall fetch does not wait.
+- **Waits for the first unlock.** iOS can start your app after a restart
+  before anybody has unlocked the device, for a push for example. Nothing the
+  SDK stored can be read then, so it sends nothing and makes up no IDs. Your
+  calls wait in their order until the device is unlocked or the app becomes
+  active. If iOS ends the app before that, they are gone, and the next launch
+  finds the purchases. `paywall`, `sendFeedback` and `presentChurnSurvey` don't
+  wait: they answer as they do before `configure`. Once the device was unlocked,
+  everything works behind the lock screen as well.
 - **Idempotent where it can be.** Identify and attribute dedupe server-side,
   and the SDK skips transactions it already reported for the current user.
   Every event carries an ID, so a batch that is sent again because its

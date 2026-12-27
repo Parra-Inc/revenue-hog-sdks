@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## 0.14.0 (unreleased)
+## 0.14.0 (2026-12-26)
 
 A purchase finds the Apple Ads install it came from, also in an app that needs
 `appAccountToken` for an ID of its own.

@@ -170,7 +170,13 @@ final class HookTransport: Transport, @unchecked Sendable {
 
     private let lock = NSLock()
     private var requests: [RecordedRequest] = []
-    var onPost: @Sendable (RecordedRequest) async throws -> Void = { _ in }
+    private var hook: @Sendable (RecordedRequest) async throws -> Void = { _ in }
+
+    /// Can change while requests are under way.
+    var onPost: @Sendable (RecordedRequest) async throws -> Void {
+        get { lock.lock(); defer { lock.unlock() }; return hook }
+        set { lock.lock(); hook = newValue; lock.unlock() }
+    }
 
     var recorded: [RecordedRequest] {
         lock.lock(); defer { lock.unlock() }

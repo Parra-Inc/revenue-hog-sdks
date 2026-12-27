@@ -31,10 +31,17 @@ A purchase finds the Apple Ads install it came from, also in an app that needs
   active, which it does after Apple's purchase sheet, again 3 and 10 seconds later,
   and when the app goes to the background. There is nothing to change in your code.
 - Swift: an app that the system starts before anybody has unlocked the restarted
-  device can't read what the SDK stored. Each report named another install, and
-  purchases went to a user who does not exist. The SDK now waits for the unlock and
-  goes on by itself. Without a Keychain for any other reason, reports go out without
-  an install ID, and the Apple Ads token waits for the next launch.
+  device can't read what the SDK stored. Purchases went to a user who does not
+  exist, and paywall requests and the Apple Ads token named an install that does not
+  exist. The SDK now waits until it can read again, after the unlock or at the next
+  launch. Without a Keychain for any other reason, reports go out without an install
+  ID, and the Apple Ads token waits for the next launch.
+- Swift: on a Mac, macOS could ask for the password of the login Keychain when
+  another app with the SDK, or another build of the same app, had stored something
+  there. The SDK no longer uses that Keychain. A Mac app gets a new install ID with
+  this update, once. The user ID stays.
+- Swift: a login without a connection dropped the reports of some purchases when
+  there were more than 100.
 - React Native: two calls at the very first launch could each make an install ID.
   Now there is one.
 

@@ -59,10 +59,10 @@ struct MyApp: App {
 }
 ```
 
-That is the whole setup. The SDK reports subscriptions, one-time unlocks and
-renewals from StoreKit 2 automatically, usually within a second of the purchase.
-Consumables take [one line](#when-a-purchase-is-reported). Before anyone logs in,
-purchases attribute to a persisted anonymous ID.
+That is the whole setup. The SDK reports subscriptions and one-time unlocks from
+StoreKit 2 automatically, usually within a second of the purchase. Consumables take
+[one line](#when-a-purchase-is-reported). Before anyone logs in, purchases attribute
+to a persisted anonymous ID.
 
 When you know who the user is:
 
@@ -261,8 +261,11 @@ XCUITest cannot be seen from inside the app; set the same variable there.
 |---|---|
 | Anything bought with `RevenueHog.purchase(product)` | As soon as StoreKit returns it |
 | A subscription or non-consumable bought with `product.purchase()` | When the app is active again after Apple's sheet, usually within a second. The SDK looks again after 3 and 10 seconds, when the app goes to the background, and at the next launch. |
-| Renewals, offer codes, purchases that somebody had to approve | When StoreKit tells the running app, or at the next launch |
+| Offer codes, purchases in the App Store, purchases that somebody had to approve | When StoreKit tells the running app, or at the next launch |
 | A consumable bought with `product.purchase()` | Only if your app has not finished it when the SDK looks. Report it yourself. |
+
+A subscription is reported once. RevenueHog hears of its renewals and changes of
+plan from the App Store, whether anybody opens your app or not.
 
 StoreKit forgets a consumable as soon as it is finished, so either buy it with
 `RevenueHog.purchase(product)` or add a line before you finish it:
@@ -703,11 +706,12 @@ next UTC day.
 - **Waits for the first unlock.** iOS can start your app after a restart
   before anybody has unlocked the device, for a push for example. Nothing the
   SDK stored can be read then, so it sends nothing and makes up no IDs. Your
-  calls wait in their order until the device is unlocked or the app becomes
-  active. If iOS ends the app before that, they are gone, and the next launch
-  finds the purchases. `paywall`, `sendFeedback` and `presentChurnSurvey` don't
-  wait: they answer as they do before `configure`. Once the device was unlocked,
-  everything works behind the lock screen as well.
+  calls wait in their order until it can be read, which the SDK tries when the
+  device is unlocked and when the app becomes active. If the app ends before
+  that, they are gone, and the next launch finds the purchases. `paywall`,
+  `sendFeedback` and `presentChurnSurvey` don't wait: they answer as they do
+  before `configure`. Once the device was unlocked, everything works behind the
+  lock screen as well.
 - **Idempotent where it can be.** Identify and attribute dedupe server-side,
   and the SDK skips transactions it already reported for the current user.
   Every event carries an ID, so a batch that is sent again because its
@@ -723,7 +727,7 @@ next UTC day.
   answers your app sends; the [automatic events](#automatic-events) and
   session totals; purchase and product IDs, with the Apple-signed
   transaction JWS and StoreKit's environment; the App Attest enrollment and
-  the device token it earns; a per-install ID (a Keychain UUID that
+  the device token it earns; a per-install ID (a UUID in the Keychain that
   survives reinstalls) with each `identify`, open and purchase, each paywall
   request and the Apple Ads token; and, unless `enableAdServicesAttribution`
   is off, the Apple Ads attribution token with the storefront country. The

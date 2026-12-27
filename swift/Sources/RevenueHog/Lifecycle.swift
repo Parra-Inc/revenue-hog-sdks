@@ -47,6 +47,8 @@ enum Lifecycle {
         on(didBecomeActive) {
             let at = Date()
             client.mailbox.post { await client.cameToForeground(at: at) }
+            // The purchase sheet is one of the things the app comes back from.
+            Task { await client.lookForPurchasesSoon() }
             // An app left in the background overnight never relaunches, so the
             // launch ping alone would miss the next day. The once-per-UTC-day
             // guard makes every other activation a no-op.
@@ -64,11 +66,20 @@ enum Lifecycle {
                 await client.wentToBackground(at: at)
                 // Not in the mailbox, which must not wait for the network.
                 Task {
+                    // The last chance for what was bought a moment ago. It
+                    // must not hold up the rest.
+                    await firstResult(within: 2) { await client.lookForPurchases() }
                     await client.flushAll()
                     time.end()
                 }
             }
         }
+        #elseif canImport(AppKit)
+        // A purchase sheet can belong to a window, and the app stays active.
+        on(NSWindow.didEndSheetNotification) { Task { await client.lookForPurchasesSoon() } }
+        on(NSApplication.didResignActiveNotification) { Task { await client.lookForPurchases() } }
+        #elseif canImport(WatchKit)
+        on(WKExtension.applicationWillResignActiveNotification) { Task { await client.lookForPurchases() } }
         #endif
         return observers
     }

@@ -98,6 +98,19 @@ actor HogClient {
     /// Whether the last flush of events left a login behind that was not sent.
     var loginWaits = false
 
+    // What StoreKit 2 has: TransactionObserver.swift extends this actor.
+
+    /// Everything that was bought. Injectable, because tests have no StoreKit.
+    let storePurchases: @Sendable () async -> [StorePurchase]
+    /// The transactions that need no other look in this launch.
+    var purchasesSeen: Set<UInt64> = []
+    /// The look under way, and whether somebody asked for another one since it
+    /// began.
+    var purchaseLook: Task<Void, Never>?
+    var looksOnceMore = false
+    /// The looks after the app became active.
+    var nextPurchaseLooks: Task<Void, Never>?
+
     // Who uses the app: Logins.swift extends this actor.
 
     /// The logins under way (see `sendLogins`).
@@ -147,6 +160,7 @@ actor HogClient {
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { UserDefaults.standard.bool(forKey: $0) },
         eventFlushDelay: TimeInterval = 10,
         storeEnvironmentSource: @escaping @Sendable () async -> String? = StoreEnvironmentSource.current,
+        storePurchases: @escaping @Sendable () async -> [StorePurchase] = StorePurchase.all,
         openContext: @escaping @Sendable () async -> OpenContext = OpenContextSource.current,
         isForeground: @escaping @Sendable () async -> Bool = { await Lifecycle.isActive() },
         guestAccount: @escaping @Sendable (String) -> Bool? = GuestAccounts.isGuest,
@@ -158,6 +172,7 @@ actor HogClient {
         self.capture = capture
         self.sessionProcess = sessionProcess
         self.storeEnvironmentSource = storeEnvironmentSource
+        self.storePurchases = storePurchases
         self.openContext = openContext
         self.isForeground = isForeground
         self.guestAccount = guestAccount
@@ -651,9 +666,13 @@ actor HogClient {
 
     /// `send` for the calls an app makes: the request is in line when this
     /// returns, and does not hold up the next call.
-    func post<Payload: UserPayload>(_ path: String, _ payload: @Sendable (isolated HogClient) -> Payload?) {
-        guard let line = lineUp(path, payload(self)) else { return }
+    /// Returns whether that is certain: it is written down, or there is nothing
+    /// to send.
+    @discardableResult
+    func post<Payload: UserPayload>(_ path: String, _ payload: @Sendable (isolated HogClient) -> Payload?) -> Bool {
+        guard let line = lineUp(path, payload(self)) else { return true }
         Task { await sendLine(to: line.request, isWritten: line.isWritten) }
+        return line.isWritten
     }
 
     /// Writes a request down behind everything that was called before it. This

@@ -370,6 +370,7 @@ enum TestSupport {
         legacyAdServicesFlag: @escaping @Sendable (String) -> Bool = { _ in false },
         eventFlushDelay: TimeInterval = 3_600,
         storeEnvironmentSource: @escaping @Sendable () async -> String? = { nil },
+        storePurchases: @escaping @Sendable () async -> [StorePurchase] = { [] },
         openContext: @escaping @Sendable () async -> OpenContext = { OpenContext() },
         device: DeviceInfo = DeviceInfo(
             bundleId: "com.example.app",
@@ -404,6 +405,7 @@ enum TestSupport {
             legacyAdServicesFlag: legacyAdServicesFlag,
             eventFlushDelay: eventFlushDelay,
             storeEnvironmentSource: storeEnvironmentSource,
+            storePurchases: storePurchases,
             openContext: openContext,
             isForeground: isForeground,
             guestAccount: guestAccount,

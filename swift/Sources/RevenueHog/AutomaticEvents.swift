@@ -284,6 +284,7 @@ extension HogClient {
     /// turned itself off.
     func retire(stopsCapture: Bool = true) {
         isRetired = true
+        nextPurchaseLooks?.cancel()
         if stopsCapture { capture.stop() }
         #if canImport(StoreKit)
         PaymentQueueWatch.shared.stop()

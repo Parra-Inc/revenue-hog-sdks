@@ -129,7 +129,11 @@ enum PurchaseHelper {
             let result = try await work()
             // A finished purchase is never recorded, the server hears of it
             // from the App Store. One that waits for approval did not fail.
-            if case .userCancelled = result { ended(.cancelled, product, client) }
+            switch result {
+            case .userCancelled: ended(.cancelled, product, client)
+            case .success(let verification): StorePurchase(verification).map { bought($0, client) }
+            default: break
+            }
             return result
         } catch {
             // The app gave up waiting. How the purchase went is not known.
@@ -149,6 +153,12 @@ enum PurchaseHelper {
         }
     }
 
+    /// Nobody else tells the SDK of a consumable that the app finishes at once.
+    static func bought(_ purchase: StorePurchase, _ client: HogClient?) {
+        guard let client, client.options.enableAutoAttribution else { return }
+        client.mailbox.post { await client.report(purchase) }
+    }
+
     static func ended(_ problem: PurchaseProblem, _ product: String?, _ client: HogClient?) {
         let at = Date()
         client?.mailbox.post { await client?.purchaseEnded(problem, product: product, at: at, from: .app) }
@@ -165,9 +175,10 @@ extension RevenueHog {
 
     #if canImport(StoreKit)
     #if !os(visionOS)
-    /// Buys `product`, in place of `product.purchase()`. On iPhone and iPad it
-    /// also records that the purchase was started, and whether it was
-    /// cancelled or failed, which StoreKit 2 tells nobody else.
+    /// Buys `product`, in place of `product.purchase()`, and reports the
+    /// purchase at once, a consumable too. On iPhone and iPad it also records
+    /// that the purchase was started, and whether it was cancelled or failed,
+    /// which StoreKit 2 tells nobody else.
     ///
     /// The result is the one of StoreKit and errors are passed on unchanged.
     /// It always buys, whether the SDK is on or off. Finish the transaction as

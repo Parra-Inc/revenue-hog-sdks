@@ -215,6 +215,35 @@ cast. If the billing library is not on the classpath it hands back your
 delegate untouched. The SDK brings the R8 rules this needs in a minified
 app.
 
+#### Purchases from before the SDK
+
+Subscriptions people bought before your app had the SDK don't come through that
+listener. Report them yourself, after your billing client has connected and you
+have called `identify`:
+
+```kotlin
+val params = QueryPurchasesParams.newBuilder()
+    .setProductType(BillingClient.ProductType.SUBS)
+    .build()
+billingClient.queryPurchasesAsync(params) { result, purchases ->
+    if (result.responseCode != BillingClient.BillingResponseCode.OK) return@queryPurchasesAsync
+    purchases
+        .filter { it.purchaseState == Purchase.PurchaseState.PURCHASED }
+        .forEach { purchase ->
+            RevenueHog.attributePurchase(
+                purchaseToken = purchase.purchaseToken,
+                productId = purchase.products.firstOrNull(),
+            )
+        }
+}
+```
+
+You can do this at every launch: the SDK sends a purchase once per user. When
+your Google Play account is connected, RevenueHog looks each subscription up
+with Google and counts it. One that is more than two days old is not a new sale,
+so it sends no alert. For one-time purchases that people keep, the same call with
+`ProductType.INAPP` links them to your user.
+
 ## API reference
 
 | Call | What it does |

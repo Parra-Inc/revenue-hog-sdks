@@ -160,9 +160,10 @@ RevenueHog.identify(userId: "user_42", userHash: hashFromYourServer)
 ```
 
 It is the HMAC-SHA256 of the user ID in hex, made with the secret that the
-dashboard shows once. Keep that secret on your server. The SDK remembers the hash
-for this user and sends it with `identify`, `setAttributes` and
-`setUserProperties`.
+dashboard shows once. Keep that secret on your server. All apps of a project in
+RevenueHog, such as your iOS app and your Android app, use the same secret, and
+each app has its own switch. The SDK remembers the hash for this user and sends
+it with `identify`, `setAttributes` and `setUserProperties`.
 
 ## API reference
 
@@ -413,8 +414,9 @@ RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembere
 - **At run time.** `setAutomaticEventsEnabled(false)` is remembered across
   launches and throws away what was not sent yet. `true` does not bring back
   what your options leave out.
-- **From the server.** RevenueHog can switch an event off for one app or one
-  SDK version, without an update of your app.
+- **From the server.** In the dashboard you can switch a group off for all apps
+  of a project, and RevenueHog can switch an event off for one SDK version. Your
+  app needs no update for either.
 
 **Apps for children, and apps that ask for consent.** An app for children, or
 one that needs consent for analytics, has to switch automatic events off, or

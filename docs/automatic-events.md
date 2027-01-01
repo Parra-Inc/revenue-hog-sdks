@@ -171,13 +171,13 @@ RevenueHog.setAutomaticEventsEnabled(false)            // at run time, remembere
   they are complete for. They keep an old one from counting after a yes.
 - `enableAutomaticEvents: false` means never. The switch at run time cannot
   bring back what the options leave out.
-- The server can switch events off too, for one SDK version or for one app. It
-  sends `automaticOff` with the answers to `/open` and `/events`: a list of
-  event names, `rh_session` for the daily totals, or `*` for everything. Three
-  parts of the totals have names of their own: `rh_widgets`, `rh_screens` and
-  `rh_launch_time`. The SDK remembers the last list it was sent, and throws away
-  what is waiting under a name on it. An answer without the field changes
-  nothing, and an empty list switches everything back on.
+- The server can switch events off too, for one SDK version or for all apps of
+  a project. It sends `automaticOff` with the answers to `/open` and `/events`:
+  a list of event names, `rh_session` for the daily totals, or `*` for
+  everything. Three parts of the totals have names of their own: `rh_widgets`,
+  `rh_screens` and `rh_launch_time`. The SDK remembers the last list it was
+  sent, and throws away what is waiting under a name on it. An answer without
+  the field changes nothing, and an empty list switches everything back on.
 - An event is recorded only when all of these allow it. The helper calls below
   record nothing when it is off, and they still do their other work:
   `RevenueHog.purchase(product)` always buys.

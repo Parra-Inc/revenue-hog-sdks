@@ -189,12 +189,14 @@ await RevenueHog.identify('user_42', { userHash: hashFromYourServer });
 ```
 
 It is the HMAC-SHA256 of the user ID in hex, made with the secret that the
-dashboard shows once. Keep that secret on your server. The SDK remembers the hash
-for this user and sends it with `identify`, `setAttributes` and
-`setUserProperties`. Without a hash these calls are ignored while the switch is
-on, except before the login, when the user is still anonymous. If your app gives
-guests an ID, sign that one too. Turn the switch on once most people have the
-version of your app that passes the hash.
+dashboard shows once. Keep that secret on your server. All apps of a project in
+RevenueHog, such as your iOS app and your Android app, use the same secret, and
+each app has its own switch. The SDK remembers the hash for this user and sends
+it with `identify`, `setAttributes` and `setUserProperties`. Without a hash
+these calls are ignored while the switch is on, except before the login, when
+the user is still anonymous. If your app gives guests an ID, sign that one too.
+Turn the switch on once most people have the version of your app that passes the
+hash.
 
 ### Attributing purchases
 
@@ -749,8 +751,9 @@ RevenueHog.configure({ enableMethodWrapping: false });          // iOS: keeps wh
 RevenueHog.setAutomaticEventsEnabled(false);                    // at run time, remembered
 ```
 
-RevenueHog can switch single events off from the server too, for one app or
-one SDK version. An event is recorded only when all of them allow it.
+Events can be switched off from the server too: a group in the dashboard, for
+all apps of a project, and a single event by RevenueHog, for one SDK version. An
+event is recorded only when all of them allow it.
 
 **Apps for children** set `enableAutomaticEvents: false`.
 

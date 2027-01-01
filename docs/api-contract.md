@@ -145,7 +145,8 @@ experiment results and survey charts.
 
 **Identity verification.** An app can have it switched on. An unattested
 `/identify` or `/properties` then needs `userHash`: the HMAC-SHA256 of `appUserId`
-with the app's signing secret, in hex. The app's own server makes it. Without the
+with the signing secret, in hex. All apps of a project use the same secret, and
+each app has its own switch. The app's own server makes the hash. Without the
 right one the server answers `200 { ok: true }` and stores nothing. An
 `appUserId` that is an anonymous ID needs none, because no server can sign it. The
 SDKs take the hash in `identify` (0.13.0 and later), remember it for that user and

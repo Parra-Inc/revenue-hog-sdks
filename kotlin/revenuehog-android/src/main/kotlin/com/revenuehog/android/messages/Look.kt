@@ -41,6 +41,9 @@ internal class Look(val context: Context, tint: Int?) {
     val background = color(android.R.attr.colorBackground, Color.WHITE)
     val isDark = isDark(background)
 
+    /** [tint] for words, as long as they can be read in it. */
+    val word = if (contrast(this.tint, background) >= 4.5) this.tint else text
+
     /** For the button that deletes. Android 8 is the first with such a color in its themes. */
     val warning = if (isDark) 0xFFF2B8B5.toInt() else 0xFFB3261E.toInt()
 
@@ -168,6 +171,12 @@ internal class Look(val context: Context, tint: Int?) {
         }
 
         fun isDark(color: Int): Boolean = Color.luminance(color) < 0.4f
+
+        /** From 1 to 21, as in the guidelines for accessible pages. */
+        fun contrast(one: Int, other: Int): Double {
+            val (dark, light) = listOf(Color.luminance(one), Color.luminance(other)).sorted()
+            return (light + 0.05) / (dark + 0.05)
+        }
 
         fun withAlpha(color: Int, alpha: Float): Int =
             Color.argb((alpha * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))

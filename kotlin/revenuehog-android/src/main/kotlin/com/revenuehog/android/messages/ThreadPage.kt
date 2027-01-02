@@ -22,6 +22,7 @@ import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction
 import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
 import android.widget.EditText
@@ -64,6 +65,15 @@ internal class ThreadPage(
             noteVisible()
         }
 
+    /** There is hardly any room. */
+    var isTight = false
+        set(value) {
+            if (value == field) return
+            field = value
+            input.maxLines = if (value) 2 else MOST_LINES
+            showNotes()
+        }
+
     private val list = LinearLayout(context).apply {
         orientation = VERTICAL
         setPadding(look.dp(16), look.dp(8), look.dp(16), look.dp(8))
@@ -101,7 +111,7 @@ internal class ThreadPage(
         inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE or
             InputType.TYPE_TEXT_FLAG_CAP_SENTENCES or InputType.TYPE_TEXT_FLAG_AUTO_CORRECT
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
-        maxLines = 6
+        maxLines = MOST_LINES
         minHeight = look.dp(48)
         gravity = Gravity.CENTER_VERTICAL or Gravity.START
         setPadding(look.dp(16), look.dp(10), look.dp(16), look.dp(10))
@@ -112,7 +122,7 @@ internal class ThreadPage(
         }
         setText(model.draft(current))
         setSelection(text.length)
-        setOnFocusChangeListener { _, hasFocus -> if (hasFocus && shown.isNotEmpty()) scroll.toEnd(true) }
+        setOnFocusChangeListener { _, hasFocus -> if (hasFocus && shown.isNotEmpty()) scroll.toEnd(isSmooth = false) }
         setOnKeyListener { _, code, event ->
             val sends = code == KeyEvent.KEYCODE_ENTER && (event.isCtrlPressed || event.isMetaPressed)
             if (sends && event.action == KeyEvent.ACTION_DOWN) send()
@@ -194,11 +204,19 @@ internal class ThreadPage(
         if (messages.lastOrNull()?.id != shown.lastOrNull()?.id) scroll.toEnd(isSmooth = shown.isNotEmpty())
         shown = messages
         val news = model.news
+        if (!news.isOn && input.hasFocus()) {
+            context.getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(windowToken, 0)
+        }
         writing.visibility = if (news.isOn) VISIBLE else GONE
         off.visibility = if (news.isOn) GONE else VISIBLE
-        notes.text = options.note
-        notes.visibility = if (options.note != null && news.replies) VISIBLE else GONE
+        showNotes()
         noteVisible()
+    }
+
+    private fun showNotes() {
+        notes.text = options.note
+        notes.visibility = if (options.note != null && model.news.replies && !isTight) VISIBLE else GONE
+        noSecrets.visibility = if (isTight) GONE else VISIBLE
     }
 
     private fun moveTo(thread: String?) {
@@ -375,6 +393,7 @@ internal class ThreadPage(
     private companion object {
         /** More than these are made when somebody scrolls up to them. */
         const val PAGE = 50
+        const val MOST_LINES = 6
     }
 }
 
@@ -406,7 +425,8 @@ private class EndScroll(context: Context) : ScrollView(context) {
         super.onLayout(changed, l, t, r, b)
         val end = content + paddingTop + paddingBottom - height
         when {
-            wantsEnd && wantsSmooth && isLaidOut -> post { smoothScrollTo(0, end) }
+            // Not on the way to where the end was before the keyboard came.
+            wantsEnd && wantsSmooth && isLaidOut -> post { if (!isAtEnd) smoothScrollTo(0, content + paddingTop + paddingBottom - height) }
             wantsEnd || stays -> scrollTo(0, end)
             else -> place?.let { scrollTo(0, content - it) }
         }
@@ -469,7 +489,7 @@ private class MessageRow(private val look: Look, private val model: MessagesMode
         }
     }
     private val buttons = LinearLayout(context).apply {
-        addView(look.button(R.string.revenuehog_messages_try_again, look.tint) { message?.let(model::sendAnew) }, WRAP, WRAP)
+        addView(look.button(R.string.revenuehog_messages_try_again, look.word) { message?.let(model::sendAnew) }, WRAP, WRAP)
         addView(look.button(R.string.revenuehog_messages_delete, look.warning) { message?.let(model::drop) }, WRAP, WRAP)
     }
 
@@ -519,6 +539,6 @@ internal class NotLoaded(look: Look, tryAgain: () -> Unit) : LinearLayout(look.c
             setText(R.string.revenuehog_messages_not_loaded)
             gravity = Gravity.CENTER
         }, WRAP, WRAP)
-        addView(look.button(R.string.revenuehog_messages_try_again, look.tint, tryAgain), WRAP, WRAP)
+        addView(look.button(R.string.revenuehog_messages_try_again, look.word, tryAgain), WRAP, WRAP)
     }
 }

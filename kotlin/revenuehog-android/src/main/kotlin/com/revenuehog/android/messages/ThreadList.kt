@@ -44,6 +44,8 @@ internal class ThreadList(private val look: Look, onOpen: (String) -> Unit) : Li
         private val badge = ImageView(context)
         private val text = look.label(16f).apply {
             maxLines = 2
+            // On the side of the screen's language, whatever this is written in.
+            textAlignment = TEXT_ALIGNMENT_VIEW_START
             ellipsize = TextUtils.TruncateAt.END
         }
         private val state = look.label(13f, look.quiet)

@@ -152,6 +152,7 @@ class MessagesView @JvmOverloads constructor(
         val bottom = maxOf(0, covered[3] - (rootView.height - place[1] - height))
         if (left != paddingLeft || top != paddingTop || right != paddingRight || bottom != paddingBottom) {
             setPadding(left, top, right, bottom)
+            screen?.refresh()
         }
     }
 
@@ -202,6 +203,9 @@ class MessagesView @JvmOverloads constructor(
         private var backCallback: Any? = null
 
         private val page: View? get() = opened ?: start
+
+        /** The keyboard of a phone on its side leaves room for the text field and not much else. */
+        private val isTight: Boolean get() = height > 0 && height - paddingTop - paddingBottom < look.dp(220)
 
         fun begin() {
             removeAllViews()
@@ -308,7 +312,10 @@ class MessagesView @JvmOverloads constructor(
                 content.addView(view)
             }
             list.show(model.news.threads)
-            (page as? ThreadPage)?.isActive = isActive
+            (page as? ThreadPage)?.let {
+                it.isActive = isActive
+                it.isTight = isTight
+            }
             val isNew = opened != null && opened?.current == null
             title.text = when {
                 isNew -> look.string(R.string.revenuehog_messages_new)
@@ -320,7 +327,7 @@ class MessagesView @JvmOverloads constructor(
             back.visibility = if (opened != null) VISIBLE else GONE
             close.visibility = if (opened == null && onClose != null) VISIBLE else GONE
             val isBarEmpty = title.text.isNullOrEmpty() && listOf(new, back, close).all { it.visibility == GONE }
-            bar.visibility = if (isBarEmpty) GONE else VISIBLE
+            bar.visibility = if (isBarEmpty || isTight) GONE else VISIBLE
             listenToBack(opened != null && isActive)
         }
 

@@ -27,7 +27,7 @@ class ChurnSurveyStringsTest {
     @Test
     fun everyLocaleHasEveryLabel() {
         val res = File("src/main/res")
-        val dirs = res.listFiles { f -> f.isDirectory && f.name.startsWith("values") }.orEmpty()
+        val dirs = res.listFiles { f -> File(f, "strings.xml").exists() }.orEmpty()
         assertTrue("expected the default plus 16 locales", dirs.size >= 17)
         for (dir in dirs) {
             val s = strings(dir)

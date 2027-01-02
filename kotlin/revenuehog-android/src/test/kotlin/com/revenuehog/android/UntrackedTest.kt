@@ -1,5 +1,6 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.messages.MessageFiles
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
@@ -13,9 +14,10 @@ import org.junit.Test
  */
 class UntrackedTest {
     private val store = MemoryStore()
+    private val files = MessageFiles(MemoryKept(), MemoryKept())
 
     private fun install(transport: Transport) =
-        UntrackedInstall("https://example.test/", "com.example.app", store, Logger(LogLevel.SILENT), transport)
+        UntrackedInstall("https://example.test/", "com.example.app", store, files, Logger(LogLevel.SILENT), transport)
 
     @Test
     fun `sends the package name and the platform and nothing else`() {

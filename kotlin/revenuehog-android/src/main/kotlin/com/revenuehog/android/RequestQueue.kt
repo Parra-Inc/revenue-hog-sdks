@@ -1,15 +1,21 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.messages.text
 import org.json.JSONArray
 import org.json.JSONObject
 
-internal data class PendingRequest(val path: String, val body: String)
+internal data class PendingRequest(
+    val path: String,
+    val body: String,
+    /** The mark of the access key it goes out with (`AccessKey.mark`). The key itself is not in here. */
+    val access: String? = null,
+)
 
 /**
  * FIFO queue of undelivered requests, persisted through the [KeyValueStore].
- * Identify and attribute are idempotent and every event carries an id, so
- * their replays are safe. Feedback replayed after its response was lost is
- * stored twice. Only touched from the client's single-threaded executor.
+ * Identify and attribute are idempotent, and every event and all feedback carry
+ * an id, so their replays are safe. Only touched from the client's
+ * single-threaded executor.
  */
 internal class RequestQueue(
     private val store: KeyValueStore,
@@ -20,7 +26,7 @@ internal class RequestQueue(
         val array = JSONArray(raw)
         (0 until array.length()).mapNotNull { i ->
             val item = array.optJSONObject(i) ?: return@mapNotNull null
-            PendingRequest(item.getString("path"), item.getString("body"))
+            PendingRequest(item.getString("path"), item.getString("body"), item.text("access"))
         }
     } catch (_: Throwable) {
         emptyList()
@@ -33,7 +39,7 @@ internal class RequestQueue(
         } else {
             val array = JSONArray()
             for (item in items) {
-                array.put(JSONObject().put("path", item.path).put("body", item.body))
+                array.put(JSONObject().put("path", item.path).put("body", item.body).put("access", item.access))
             }
             store.putChecked(KEY, array.toString())
         }

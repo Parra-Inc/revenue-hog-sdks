@@ -1,5 +1,6 @@
 package com.revenuehog.android
 
+import com.revenuehog.android.messages.MessageFiles
 import org.json.JSONObject
 import java.io.IOException
 
@@ -73,6 +74,7 @@ internal class UntrackedInstall(
     private val baseUrl: String,
     private val bundleId: String,
     private val store: ErasableStore,
+    private val messages: MessageFiles,
     private val log: Logger,
     transport: Transport = HttpUrlConnectionTransport(),
 ) {
@@ -82,7 +84,10 @@ internal class UntrackedInstall(
      * Takes everything off the device that the SDK keeps, except that the app
      * switched automatic events off, and that the server knows of this install.
      */
-    fun erase() = store.eraseAllBut(setOf(AutomaticGate.KEY_SWITCHED_OFF, KEY_SENT))
+    fun erase() {
+        store.eraseAllBut(setOf(AutomaticGate.KEY_SWITCHED_OFF, KEY_SENT))
+        messages.erase()
+    }
 
     /** One attempt. After a failure the next launch tries again. Never throws. */
     fun report() {

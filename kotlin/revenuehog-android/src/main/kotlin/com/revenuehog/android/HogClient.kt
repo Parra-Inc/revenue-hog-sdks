@@ -3,6 +3,13 @@ package com.revenuehog.android
 import com.revenuehog.android.capture.LinkRules
 import com.revenuehog.android.capture.OwnApp
 import com.revenuehog.android.capture.ShortLink
+import com.revenuehog.android.messages.AccessKey
+import com.revenuehog.android.messages.MessageFiles
+import com.revenuehog.android.messages.MessageHost
+import com.revenuehog.android.messages.MessageHub
+import com.revenuehog.android.messages.MessageThreads
+import com.revenuehog.android.messages.Messages
+import com.revenuehog.android.messages.Turns
 import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.Executor
@@ -76,6 +83,13 @@ internal class HogClient(
     val app: OwnApp = OwnApp(),
     /** Whether an ID belongs to a guest account of Firebase. */
     private val guestAccount: (String) -> Boolean? = { null },
+    /** What the messages need on the device. They belong to the process. */
+    messageFiles: MessageFiles,
+    /** Who hears what is new. */
+    messageHub: MessageHub = MessageHub(),
+    messageThreads: MessageThreads = MessageThreads(executor, executor) { _, _ -> { } },
+    /** Whether somebody has the app in front of them. */
+    isInFront: () -> Boolean = { true },
 ) {
     /** Every request, attestation included, carries the SDK header. */
     private val transport: Transport = SdkHeaderTransport(transport)
@@ -109,7 +123,7 @@ internal class HogClient(
     /** `System.nanoTime()` past which requests stop waiting for the enrollment under way. */
     private var enrollmentDeadline = 0L
 
-    /** SDK thread only. */
+    /** Behind the same lock. */
     private var reenrolledAfter401 = false
 
     /** Paywall fetches submitted and not yet started (see [resolveAttestation]). */
@@ -139,6 +153,27 @@ internal class HogClient(
     /** Purchases that this process was told of and that wait for their turn. Also the lock for the list in storage. */
     private val purchasesAhead = mutableSetOf<String>()
 
+    private val messages = Messages(
+        host = object : MessageHost {
+            override val device get() = this@HogClient.device
+            override val userId get() = appUserId()
+            override val anonymousId get() = anonymousId()
+            override val isSignedIn get() = store.get(KEY_USER_ID) != null
+            override val userHash get() = store.get(KEY_USER_HASH)
+
+            override fun exchange(path: String, keys: List<String>, body: JSONObject): TransportResponse? =
+                this@HogClient.exchange(path, keys, { body.toString() }, ::postForBody)
+        },
+        files = messageFiles,
+        hub = messageHub,
+        threads = messageThreads,
+        isInFront = isInFront,
+        now = now,
+        log = log,
+    )
+
+    private val turns = Turns({ run(it) }, { runState(it) })
+
     // ── public surface (all fire-and-forget, all crash-proof) ──────────────
 
     /**
@@ -147,7 +182,7 @@ internal class HogClient(
      */
     fun start() {
         runState { automaticEventsSwitched(automatic.enabled) }
-        run {
+        turns.change { done ->
             ensureEnrollmentStarted()
             // What an older version of the app recorded, and this one has off.
             dropAutomatic(automatic::allowedByApp)
@@ -155,9 +190,22 @@ internal class HogClient(
             val buffer = eventBuffer()
             if (buffer.any { !it.has("id") }) saveEventBuffer(buffer.onEach { if (!it.has("id")) it.put("id", newId()) })
             recallLogins()
+            done()
             flushNow()
         }
     }
+
+    /** Another client takes over. */
+    fun retire() = messages.retire()
+
+    /** Names whoever uses the app, without giving their ID away. */
+    val messagesPerson: String get() = AccessKey.mark(messages.person)
+
+    /**
+     * Does something with messages, for whoever uses the app at this point of the
+     * calls. It waits for no request, and it must not begin one.
+     */
+    fun withMessages(work: Messages.() -> Unit) = turns.next { messages.work() }
 
     /** [guest] is what the app says about the ID. Without it the SDK finds out what it can. */
     fun identify(
@@ -175,7 +223,7 @@ internal class HogClient(
         if (hash == null && userHash != null) {
             log.warn("identify: userHash ignored, it has to be an HMAC-SHA256 in hex (64 characters)")
         }
-        run { identifyNow(id, known, hash, attributes, at) }
+        turns.change { done -> identifyNow(id, known, hash, attributes, at, done) }
     }
 
     fun setAttributes(attributes: Map<String, String>) = run {
@@ -218,13 +266,18 @@ internal class HogClient(
         }
     }
 
-    fun reset() = run {
+    fun reset() = turns.change { done ->
         startOver()
+        done()
+        messages.mayHaveChangedHands()
         log.info("reset, new anonymous id issued")
     }
 
     /** Sends buffered events, then replays the offline queue. */
-    fun flush() = run { flushNow() }
+    fun flush() {
+        run { flushNow() }
+        withMessages { sendAgain() }
+    }
 
     private fun flushNow() {
         sendLogins()
@@ -428,6 +481,7 @@ internal class HogClient(
         val tick = elapsed()
         runState { synchronized(sessions) { sessions.appeared(sessionUser(), at, tick) } }
         run { lookAgainAtGuest() }
+        withMessages { lookForMessages() }
     }
 
     /** The app went to the background, which may be the last anyone hears of this process. */
@@ -689,6 +743,8 @@ internal class HogClient(
         userHash: String?,
         attributes: Map<String, String>?,
         at: Long,
+        /** From here on [id] is the one who uses the app. What comes after it may wait for the server. */
+        done: () -> Unit,
     ) {
         if (LoginRules.isNobody(id)) {
             log.warn("identify: \"$id\" is no user ID, ignored. If somebody signed out, call reset()")
@@ -709,6 +765,7 @@ internal class HogClient(
                     store.put(KEY_GUEST, guest?.wire)
                     if (userHash != null) store.put(KEY_USER_HASH, userHash)
                 }
+                done()
                 send(Payloads.IDENTIFY_PATH, currentUser(attributes))
                 reattributeSentTransactions()
                 return
@@ -744,21 +801,25 @@ internal class HogClient(
         // person whose login gets lost counts twice.
         val login = Login(request, guest)
         saveLogins(logins + login)
-        become(login)
+        messages.loggedIn(id, isGuess = person == LoginRules.Person.SOON) { staying -> become(login, staying) }
         loggedInAt = at
+        done()
+        messages.mayHaveChangedHands()
         sendLogins()
     }
 
     /**
      * Makes the one who logged in the current user. The ID comes last: as long
      * as it is not there, the next launch sees that something is missing, and
-     * does all of this again.
+     * does all of this again. [staying] are keys to messages that the previous ID
+     * does not hand over.
      */
-    private fun become(login: Login) {
+    private fun become(login: Login, staying: Set<String>) {
         // The appUserId sent on paywall fetches is how purchases join
         // experiment results; a cached answer from the old identity would leave
         // the new one unlinked.
         store.put(KEY_PAYWALL_CACHE, null)
+        messages.handOver(from = appUserId(), to = login.userId, staying)
         synchronized(sessions) {
             sessions.loggedIn(appUserId(), login.userId)
             // Nobody may be taken for a guest because of the one who was here
@@ -810,7 +871,12 @@ internal class HogClient(
             startOver(keepsPurchases = true)
         }
         val last = logins.lastOrNull() ?: return
-        if (last.userId != user && last.request.opt("anonymousAppUserId") == anonymousId()) become(last)
+        if (last.userId == user || last.request.opt("anonymousAppUserId") != anonymousId()) return
+        // What the previous ID had before is not known any more, so all of it stays.
+        val isGuess = last.request.opt("previousReason") == LoginRules.Person.SOON.wire
+        messages.loggedIn(last.userId, isGuess = false) {
+            become(last, staying = if (isGuess) messages.keysOf(appUserId()) else emptySet())
+        }
     }
 
     private fun storedLogins(): List<Login> = try {
@@ -830,7 +896,7 @@ internal class HogClient(
      * between any two of these, and nothing of the old user may be left once
      * their ID is gone, so that one goes last.
      */
-    private fun startOver(keepsPurchases: Boolean = false) {
+    private fun startOver(keepsPurchases: Boolean = false) = messages.startOver {
         if (!keepsPurchases) {
             notePurchases { JSONObject() }
             store.put(KEY_SENT_TXNS, null)
@@ -914,13 +980,17 @@ internal class HogClient(
             .put("platform", device.platform)
             .put("kind", kind.wire)
             .put("message", text)
+            // Lets the server ignore a repeat, and the app find its own message again.
+            .put("clientId", newId())
         rating?.let { json.put("rating", it) }
         dataJson?.let { json.put("data", it) }
         if (meta.isNotEmpty()) json.put("metadata", metaJson)
         val body = json.toString()
-        val response = deliverResponse(Payloads.FEEDBACK_PATH, MAX_ATTEMPTS) { body }
+        // With them the team can answer. Without them it arrives all the same.
+        val keys = messages.keysForWriting()
+        val response = deliverResponse(Payloads.FEEDBACK_PATH, MAX_ATTEMPTS, keys) { body }
         if (response == null) {
-            return if (enqueue(Payloads.FEEDBACK_PATH, body)) {
+            return if (enqueue(Payloads.FEEDBACK_PATH, body, keys.firstOrNull()?.let(AccessKey::mark))) {
                 FeedbackResult.Queued
             } else {
                 reject("could not be saved for later")
@@ -1257,8 +1327,8 @@ internal class HogClient(
     }
 
     /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
-    private fun enqueue(path: String, body: String): Boolean {
-        if (!queue.append(PendingRequest(path, body))) {
+    private fun enqueue(path: String, body: String, access: String? = null): Boolean {
+        if (!queue.append(PendingRequest(path, body, access))) {
             log.warn("$path not queued: the queue is full or cannot be written")
             return false
         }
@@ -1277,7 +1347,8 @@ internal class HogClient(
             val since = refusals.handled
             val item = queue.load().firstOrNull() ?: return
             log.debug("flushing queued ${item.path}")
-            if (!deliver(item.path, attempts) { currentBody(item, since) }) return
+            val keys = item.access?.let(messages::keysFor).orEmpty()
+            if (!deliver(item.path, attempts, keys) { currentBody(item, since) }) return
             if (!queue.removeHead(item)) {
                 // Left at the head, it would be sent again on every flush.
                 log.error("could not rewrite the queue in storage; the rest waits for later")
@@ -1400,19 +1471,21 @@ internal class HogClient(
      * A 401 with a token means the server no longer accepts it. Clear it
      * and re-enroll once per session; a second 401 goes unattested.
      */
-    private fun handleUnauthorized() {
-        attestation.forgetDeviceToken()
-        if (reenrolledAfter401) {
-            log.error("401 after re-enrollment, continuing unattested this session")
-            attestationLock.withLock {
+    private fun handleUnauthorized(token: String) {
+        attestationLock.withLock {
+            // Two threads can have sent the same one, and the other has seen to it.
+            if ((attestationOutcome as? AttestationOutcome.Enrolled)?.deviceToken != token) return
+            attestation.forgetDeviceToken()
+            if (reenrolledAfter401) {
+                log.error("401 after re-enrollment, continuing unattested this session")
                 attestationOutcome = AttestationOutcome.Unattested(UnattestedReason.ENROLL_FAILED)
+                return
             }
-        } else {
             reenrolledAfter401 = true
             log.warn("401 with device token, re-enrolling once")
-            attestationLock.withLock { attestationOutcome = null }
-            ensureEnrollmentStarted()
+            attestationOutcome = null
         }
+        ensureEnrollmentStarted()
     }
 
     /**
@@ -1421,12 +1494,14 @@ internal class HogClient(
      */
     private fun requestHeaders(
         outcome: AttestationOutcome = resolveAttestation(),
+        keys: List<String> = emptyList(),
     ): Map<String, String> {
         val headers = mutableMapOf("Content-Type" to "application/json")
         when (outcome) {
             is AttestationOutcome.Enrolled -> headers["Authorization"] = "Bearer ${outcome.deviceToken}"
             is AttestationOutcome.Unattested -> headers["X-RevenueHog-Unattested"] = outcome.reason.wire
         }
+        if (keys.isNotEmpty()) headers[ACCESS_KEY_HEADER] = keys.joinToString(",")
         return headers
     }
 
@@ -1441,15 +1516,16 @@ internal class HogClient(
     /**
      * [body] is asked right before every attempt, because automatic events can
      * be switched off while a request waits. Null means that nothing of it may
-     * be sent any more, which is as good as delivered.
+     * be sent any more, which is as good as delivered. [keys] open what was
+     * written with them ([AccessKey]).
      */
-    private fun deliver(path: String, attempts: Int, body: () -> String?): Boolean {
+    private fun deliver(path: String, attempts: Int, keys: List<String> = emptyList(), body: () -> String?): Boolean {
         if (path == Payloads.OPEN_PATH || path == Payloads.EVENTS_PATH) {
-            val response = deliverResponse(path, attempts, body) ?: return false
+            val response = deliverResponse(path, attempts, keys, body) ?: return false
             readSwitches(response)
             return true
         }
-        return attempt(path, attempts, body) { url, text, headers ->
+        return attempt(path, attempts, keys, body) { url, text, headers ->
             TransportResponse(transport.post(url, text, headers), "")
         } != null
     }
@@ -1471,45 +1547,25 @@ internal class HogClient(
      * The final response when delivered (2xx) or permanently rejected; null
      * when the request should be queued (network error, 429, 5xx).
      */
-    private fun deliverResponse(path: String, attempts: Int, body: () -> String?): TransportResponse? =
-        attempt(path, attempts, body) { url, text, headers ->
-            transport.postForBody(url, text, headers, 15_000)
-        }
+    private fun deliverResponse(
+        path: String,
+        attempts: Int,
+        keys: List<String> = emptyList(),
+        body: () -> String?,
+    ): TransportResponse? = attempt(path, attempts, keys, body, ::postForBody)
+
+    private fun postForBody(url: String, body: String, headers: Map<String, String>): TransportResponse =
+        transport.postForBody(url, body, headers, 15_000)
 
     private fun attempt(
         path: String,
         attempts: Int,
+        keys: List<String>,
         body: () -> String?,
         request: (String, String, Map<String, String>) -> TransportResponse,
     ): TransportResponse? {
-        val url = options.baseUrl.trimEnd('/') + path
-        var attempt = 0
-        while (attempt < attempts) {
-            val headers = requestHeaders()
-            val text = body() ?: return TransportResponse(204, "")
-            try {
-                val response = request(url, text, headers)
-                when (response.status) {
-                    in 200..299 -> return response
-                    401 -> {
-                        if ("Authorization" !in headers) {
-                            log.error("401 from $path while unattested, dropped")
-                            return response // never accepted; don't retry forever
-                        }
-                        handleUnauthorized()
-                        continue // resend with refreshed auth; bounded by handleUnauthorized
-                    }
-                    429, in 500..599 -> log.warn("${response.status} from $path, backing off")
-                    else -> {
-                        log.error("${response.status} from $path, dropped")
-                        return response
-                    }
-                }
-            } catch (t: Throwable) {
-                log.debug("network error on $path: ${t.message}")
-            }
-            attempt++
-            if (attempt < attempts) {
+        for (attempt in 0 until attempts) {
+            if (attempt > 0) {
                 try {
                     sleep(backoffMs(attempt - 1))
                 } catch (_: InterruptedException) {
@@ -1517,8 +1573,46 @@ internal class HogClient(
                     return null
                 }
             }
+            val response = exchange(path, keys, body, request) ?: continue
+            when (response.status) {
+                in 200..299 -> return response
+                401 -> {
+                    log.error("401 from $path while unattested, dropped")
+                    return response // never accepted; don't retry forever
+                }
+                429, in 500..599 -> log.warn("${response.status} from $path, backing off")
+                else -> {
+                    log.error("${response.status} from $path, dropped")
+                    return response
+                }
+            }
         }
         return null
+    }
+
+    /**
+     * One try, and another one right away when the server no longer takes the
+     * device token. Null when nobody answered. Any thread may call it.
+     */
+    private fun exchange(
+        path: String,
+        keys: List<String>,
+        body: () -> String?,
+        request: (String, String, Map<String, String>) -> TransportResponse,
+    ): TransportResponse? {
+        while (true) {
+            val outcome = resolveAttestation()
+            val text = body() ?: return TransportResponse(204, "")
+            val response = try {
+                request(options.baseUrl.trimEnd('/') + path, text, requestHeaders(outcome, keys))
+            } catch (t: Throwable) {
+                log.debug("network error on $path: ${t.message}")
+                return null
+            }
+            if (response.status != 401 || outcome !is AttestationOutcome.Enrolled) return response
+            // Again with fresh credentials. `handleUnauthorized` sees to it that this ends.
+            handleUnauthorized(outcome.deviceToken)
+        }
     }
 
     /** Submits work to the executor; any escaped throwable is swallowed. */
@@ -1583,5 +1677,6 @@ internal class HogClient(
         /** How long a started purchase lends its product to an outcome that names none. */
         const val PURCHASE_WINDOW_MS = 30 * 60_000L
         const val PAYWALL_TIMEOUT_MS = 2_500
+        const val ACCESS_KEY_HEADER = "X-RevenueHog-Access-Key"
     }
 }

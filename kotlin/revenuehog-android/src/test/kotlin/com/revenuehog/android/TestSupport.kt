@@ -1,6 +1,10 @@
 package com.revenuehog.android
 
 import com.revenuehog.android.capture.OwnApp
+import com.revenuehog.android.messages.Kept
+import com.revenuehog.android.messages.MessageFiles
+import com.revenuehog.android.messages.MessageHub
+import com.revenuehog.android.messages.MessageThreads
 import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.CountDownLatch
@@ -28,6 +32,21 @@ internal class MemoryStore : ErasableStore {
     /** What the next process finds when this one ends now. */
     @Synchronized
     fun copy() = MemoryStore().also { it.values.putAll(values) }
+}
+
+/** A file that can refuse to be read or written. */
+internal class MemoryKept : Kept {
+    var text = ""
+    var isLocked = false
+    var isFull = false
+
+    override fun read(): String? = if (isLocked) null else text
+
+    override fun write(text: String): Boolean {
+        if (isLocked || isFull) return false
+        this.text = text
+        return true
+    }
 }
 
 /** Loses the next [lost] writes and says nothing, as the real store does when a write fails. */
@@ -182,6 +201,10 @@ internal object TestSupport {
         onAutomaticEvents: (Boolean) -> Unit = { },
         app: OwnApp = OwnApp(),
         guestAccount: (String) -> Boolean? = { null },
+        messageFiles: MessageFiles = MessageFiles(MemoryKept(), MemoryKept()),
+        messageHub: MessageHub = MessageHub(),
+        messageThreads: MessageThreads = MessageThreads(executor, executor) { _, _ -> { } },
+        isInFront: () -> Boolean = { true },
         logSink: ((String) -> Unit)? = null,
     ): HogClient = HogClient(
         options = Options(
@@ -211,5 +234,9 @@ internal object TestSupport {
         onAutomaticEvents = onAutomaticEvents,
         app = app,
         guestAccount = guestAccount,
+        messageFiles = messageFiles,
+        messageHub = messageHub,
+        messageThreads = messageThreads,
+        isInFront = isInFront,
     )
 }

@@ -2,4 +2,13 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <!-- The SDK talks to the RevenueHog API; host apps declare INTERNET
          themselves (virtually all do). No other permissions are used. -->
+    <application>
+        <!-- What RevenueHog.presentMessages opens. Nobody else can. -->
+        <activity
+            android:name="com.revenuehog.android.messages.MessagesActivity"
+            android:exported="false"
+            android:launchMode="singleTop"
+            android:theme="@style/RevenueHogMessages"
+            android:windowSoftInputMode="adjustResize" />
+    </application>
 </manifest>

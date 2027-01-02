@@ -24,6 +24,12 @@ import com.revenuehog.android.capture.OwnApp
 import com.revenuehog.android.capture.Presence
 import com.revenuehog.android.capture.StartedActivities
 import com.revenuehog.android.capture.isInFront
+import com.revenuehog.android.messages.MessageFiles
+import com.revenuehog.android.messages.MessageHub
+import com.revenuehog.android.messages.MessageNews
+import com.revenuehog.android.messages.MessageThreads
+import com.revenuehog.android.messages.MessagesActivity
+import com.revenuehog.android.messages.MessagesModel
 import java.util.Locale
 import java.util.concurrent.Executor
 import java.util.concurrent.LinkedBlockingQueue
@@ -83,6 +89,12 @@ object RevenueHog {
     private val sdkThread by lazy { singleThread("revenuehog") }
     private val stateThread by lazy { singleThread("revenuehog-state") }
     private val untrackedThread by lazy { singleThread("revenuehog-untracked") }
+    private val messageThreads by lazy {
+        MessageThreads(singleThread("revenuehog-messages"), singleThread("revenuehog-news"), ::later)
+    }
+
+    /** Who hears what is new in the messages. */
+    private val messageHub = MessageHub()
 
     /** What [startWithoutTracking] uses. All clients share it until then, as they share [sessions]. */
     @Volatile
@@ -90,6 +102,9 @@ object RevenueHog {
 
     @Volatile
     private var sessions: Sessions? = null
+
+    @Volatile
+    private var messageFiles: MessageFiles? = null
 
     private val refusals = Refusals()
 
@@ -214,6 +229,18 @@ object RevenueHog {
 
     private val mainHandler by lazy { Handler(Looper.getMainLooper()) }
 
+    /** Runs [task] on the main thread after so many ms. The result calls it off. */
+    private fun later(delayMs: Long, task: () -> Unit): () -> Unit {
+        val runnable = Runnable { quietly(task) }
+        mainHandler.postDelayed(runnable, delayMs)
+        return { mainHandler.removeCallbacks(runnable) }
+    }
+
+    /** For what the app hears about messages, which it mostly shows. */
+    private fun onMain(task: () -> Unit) {
+        mainHandler.post { quietly(task) }
+    }
+
     /**
      * Sends the open ping for a new UTC day to an app that stayed in the
      * foreground across midnight, where no activity resumes. Handler delays
@@ -311,7 +338,12 @@ object RevenueHog {
                 },
                 app = OwnApp.of(app),
                 guestAccount = { GuestAccounts.isGuest(it) },
+                messageFiles = messageFiles ?: MessageFiles.of(app).until(stop).also { messageFiles = it },
+                messageHub = messageHub,
+                messageThreads = messageThreads,
+                isInFront = ::isInForeground,
             )
+            client?.retire()
             watchers = watching
             client = created
             watching?.startEarly()
@@ -369,6 +401,10 @@ object RevenueHog {
         stopSwitch?.stop()
         stopSwitch = null
         sessions = null
+        messageFiles = null
+        previous?.retire()
+        messageHub.forgetDrafts()
+        messageHub.tell(MessageNews())
         try {
             val app = context.applicationContext
             quietly { watchers?.close() }
@@ -378,7 +414,7 @@ object RevenueHog {
             // A test that never started the SDK has nothing of it either.
             if (offReason != null && previous == null) return
             val log = Logger(options.logLevel) { Log.d("RevenueHog", it) }
-            val install = UntrackedInstall(options.baseUrl, app.packageName ?: "unknown", settings(app), log)
+            val install = UntrackedInstall(options.baseUrl, app.packageName ?: "unknown", settings(app), MessageFiles.of(app), log)
             // At every launch, because an earlier one may have tracked.
             install.erase()
             if (offReason != null) return
@@ -395,6 +431,7 @@ object RevenueHog {
 
     /** No client any more, and nobody who would tell one what happens. */
     private fun letGo(app: Context) {
+        client?.retire()
         client = null
         (app as? Application)?.unregisterActivityLifecycleCallbacks(foreground)
         activities = StartedActivities()
@@ -693,6 +730,9 @@ object RevenueHog {
      * the SDK's background thread with [FeedbackResult.Sent],
      * [FeedbackResult.Queued] (offline; persisted and delivered later) or
      * [FeedbackResult.Rejected].
+     *
+     * Your team can answer, and the person reads that on the screen of
+     * [presentMessages].
      */
     @JvmStatic
     @JvmOverloads
@@ -708,15 +748,7 @@ object RevenueHog {
         if (current == null) {
             if (!isOffOnPurpose) Log.d("RevenueHog", "sendFeedback called before configure")
             try {
-                onResult?.invoke(
-                    FeedbackResult.Rejected(
-                        when {
-                            isUntracked -> "started without tracking"
-                            offReason != null -> "off for this launch"
-                            else -> "not configured"
-                        },
-                    ),
-                )
+                onResult?.invoke(FeedbackResult.Rejected(whyNot))
             } catch (_: Throwable) {
             }
             return
@@ -726,6 +758,119 @@ object RevenueHog {
         } catch (t: Throwable) {
             Log.d("RevenueHog", "swallowed: ${t.message}")
         }
+    }
+
+    /** Why there is no client. */
+    private val whyNot: String
+        get() = when {
+            isUntracked -> "started without tracking"
+            offReason != null -> "off for this launch"
+            else -> "not configured"
+        }
+
+    // ── messages ────────────────────────────────────────────────────────────
+
+    /**
+     * Shows the messages between the person and your team, on a screen of its
+     * own. For your own navigation there is [MessagesView], and for a button that
+     * opens it [revenueHogUnreadBadge].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun presentMessages(context: Context, options: MessagesOptions = MessagesOptions()) {
+        withClient("presentMessages") { MessagesActivity.start(context, options) }
+    }
+
+    /**
+     * The threads of the person who uses the app, the one with the newest message
+     * first. Asks the server. [onResult] runs on the main thread.
+     *
+     * They are the ones that were begun on this device, and with a `userHash`
+     * (see [identify]) those of the same user on other devices.
+     */
+    @JvmStatic
+    fun messageThreads(onResult: (MessagesResult<List<MessageThread>>) -> Unit) {
+        val current = clientOrWarning("messageThreads")
+            ?: return onMain { onResult(MessagesResult.Failure(MessagesError.NOT_RUNNING)) }
+        current.withMessages { threads { onMain { onResult(it) } } }
+    }
+
+    /**
+     * The messages of a thread, the oldest first, with the ones that are still on
+     * their way. Asks the server for what is new. [onResult] runs on the main
+     * thread.
+     */
+    @JvmStatic
+    fun messages(threadId: String, onResult: (MessagesResult<List<ThreadMessage>>) -> Unit) {
+        val current = clientOrWarning("messages")
+            ?: return onMain { onResult(MessagesResult.Failure(MessagesError.NOT_RUNNING)) }
+        current.withMessages { messages(threadId) { onMain { onResult(it) } } }
+    }
+
+    /**
+     * Sends a message to the team, in a thread or, without one, as the first of a
+     * new one. At most 5,000 characters. [kind] is for the first message only.
+     *
+     * What cannot be sent now is written down, and the SDK tries again after a
+     * moment and whenever the app is opened, for a week. [onResult] runs on the
+     * main thread.
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun sendMessage(
+        text: String,
+        threadId: String? = null,
+        kind: FeedbackKind? = null,
+        onResult: ((SendMessageResult) -> Unit)? = null,
+    ) {
+        val current = clientOrWarning("sendMessage")
+            ?: return onMain { onResult?.invoke(SendMessageResult.Rejected(whyNot)) }
+        current.withMessages { send(text, threadId, kind) { onMain { onResult?.invoke(it) } } }
+    }
+
+    /**
+     * Says that the person has seen everything in a thread. The unread number goes
+     * down at once, and the team sees how far they have read.
+     */
+    @JvmStatic
+    fun markSeen(threadId: String) {
+        withClient("markSeen") { it.withMessages { markSeen(threadId) } }
+    }
+
+    /**
+     * How many messages of the team were never on the screen. [listener] gets the
+     * number now and at each change, on the main thread, until you close what this
+     * returns:
+     *
+     * ```kotlin
+     * val unread = RevenueHog.unreadMessages { count -> badge.text = "$count" }
+     * // in onDestroy():
+     * unread.close()
+     * ```
+     *
+     * The SDK asks for news when the app is opened, if this person wrote or got an
+     * answer in the last 60 days, and while the screen is open.
+     */
+    @JvmStatic
+    fun unreadMessages(listener: (Int) -> Unit): AutoCloseable {
+        messageHub.use()
+        client?.withMessages { startUsing() }
+        var isOver = false
+        val stop = messageHub.unread { count -> onMain { if (!isOver) listener(count) } }
+        return AutoCloseable {
+            isOver = true
+            stop()
+        }
+    }
+
+    internal val isRunning: Boolean get() = client != null
+
+    /** What a screen with the messages needs. */
+    internal fun messagesModel() = MessagesModel(messageHub, { client }, ::onMain, ::later, SystemClock::elapsedRealtime)
+
+    private fun clientOrWarning(name: String): HogClient? {
+        if (client == null) withClient(name) { }
+        return client
     }
 
     /**

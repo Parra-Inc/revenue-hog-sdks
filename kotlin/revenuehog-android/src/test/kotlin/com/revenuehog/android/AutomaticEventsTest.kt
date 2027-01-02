@@ -1,6 +1,7 @@
 package com.revenuehog.android
 
 import com.revenuehog.android.capture.OwnApp
+import com.revenuehog.android.messages.MessageFiles
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -150,6 +151,7 @@ class AutomaticEventsTest {
             options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
             device = DeviceInfo("com.example.app"), store = watched, transport = transport, executor = { it.run() },
             sleep = { }, logSink = { }, eventFlushDelayMs = -1, enrollmentExecutor = { it.run() },
+            messageFiles = MessageFiles(MemoryKept(), MemoryKept()),
         )
         client.track("tap")
         client.enteredBackground()
@@ -451,6 +453,7 @@ class AutomaticEventsTest {
             options = Options(baseUrl = "https://example.test", logLevel = LogLevel.SILENT),
             device = DeviceInfo("com.example.app"), store = store, transport = transport, executor = executor,
             logSink = { }, eventFlushDelayMs = -1, enrollmentExecutor = { it.run() },
+            messageFiles = MessageFiles(MemoryKept(), MemoryKept()),
         )
         client.flush()
         executor.go()

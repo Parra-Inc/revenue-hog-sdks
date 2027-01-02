@@ -5,7 +5,12 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /** A response with its body, for the paths that read the answer. */
-internal data class TransportResponse(val status: Int, val body: String)
+internal data class TransportResponse(
+    val status: Int,
+    val body: String,
+    /** Seconds, from the header of that name. */
+    val retryAfter: Long? = null,
+)
 
 /** Minimal HTTP seam so tests run without a network. */
 internal interface Transport {
@@ -35,6 +40,9 @@ internal interface Transport {
     fun get(url: String, headers: Map<String, String>): TransportResponse =
         throw IOException("GET not supported by this transport")
 }
+
+/** A year is enough, and nothing can be added to more than that. */
+internal fun retryAfter(header: String?): Long? = header?.trim()?.toLongOrNull()?.coerceIn(0, 365 * 86_400L)
 
 /** Plain HttpURLConnection — ships with the platform, zero dependencies. */
 internal class HttpUrlConnectionTransport : Transport {
@@ -85,7 +93,7 @@ internal class HttpUrlConnectionTransport : Transport {
             } else {
                 ""
             }
-            TransportResponse(status, responseBody)
+            TransportResponse(status, responseBody, retryAfter(connection.getHeaderField("Retry-After")))
         } finally {
             connection.disconnect()
         }

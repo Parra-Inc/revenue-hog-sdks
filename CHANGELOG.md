@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## Unreleased
+## 0.16.0 (2027-01-02)
 
 ### Added
 - Swift: messages. People write to your team from inside the app and read the

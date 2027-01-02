@@ -239,6 +239,16 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(news.messages.values.first?.map(\.state), [.sent])
     }
 
+    /// Such as the page of a company's proxy, with a good status.
+    func testAnAnswerThatIsNotOursIsNone() async {
+        for body in ["<html>Blocked</html>", "{}", "{\"ok\":false}"] {
+            let client = client(MockTransport(script: [.json(200, body)]))
+            guard case .queued = await client.sendMessage("Hi", in: nil) else { return XCTFail(body) }
+            XCTAssertEqual(outbox.load().map(\.tries), [1])
+            _ = outbox.change { $0.removeAll() }
+        }
+    }
+
     func testARefusedMessageWaitsForThePerson() async throws {
         let transport = MockTransport(script: [.status(400)])
         let client = client(transport)

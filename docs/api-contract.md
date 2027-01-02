@@ -393,6 +393,7 @@ A message is written down before it is sent, and the screen shows it at once:
 |---|---|
 | `200` with `message` | The team has it. |
 | `200` without `message` | Done, and shown as sent. Nobody gets to see it: the team blocked this person, who is not told. |
+| `200` that is no JSON with `ok: true` | The same as no answer. A company's proxy can send a page of its own. |
 | `403` `messages_off` | The app takes no messages. The text stays, and the next start of the app tries again. `reason` is for the console. |
 | `410` `gone` | The thread was deleted. The same text begins a new one, and what waits behind it goes along. |
 | `429` with `retry-after` | Not before that time, also when the app is opened. |

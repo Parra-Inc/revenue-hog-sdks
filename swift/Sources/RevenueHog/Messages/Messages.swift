@@ -94,6 +94,11 @@ extension HogClient {
         var message: ToldMessage?
     }
 
+    /// What every good answer has. The page that a company's proxy puts in its place has not.
+    private struct Taken: Decodable {
+        var ok: Bool
+    }
+
     private func asking(_ threadId: String? = nil, after: Int? = nil, seq: Int? = nil) -> Asking {
         Asking(
             bundleId: device.bundleId, platform: device.platform, appUserId: appUserId, userHash: storage.userHash,
@@ -507,8 +512,11 @@ extension HogClient {
         let response = await exchange(path: Self.writePath, keys: owner.keys) { try? Payloads.encoder.encode(writing) }
         requestLanded()
         let stored = response.flatMap { try? Self.messageDecoder.decode(Stored.self, from: $0.body) }
+        let isOurs = response.flatMap { try? Self.messageDecoder.decode(Taken.self, from: $0.body) }?.ok == true
+        // Without a word of ours nobody has it, whatever the status says.
+        let status = response.flatMap { (200..<300).contains($0.status) && !isOurs ? nil : $0.status }
         let answer = MessageRules.answer(
-            status: response?.status, hasMessage: stored?.message != nil, retryAfter: response?.retryAfter
+            status: status, hasMessage: stored?.message != nil, retryAfter: response?.retryAfter
         )
         let at = now()
         let isWritten = outbox.change { messages in

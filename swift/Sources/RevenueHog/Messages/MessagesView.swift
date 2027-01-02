@@ -242,6 +242,8 @@ private struct ThreadView: View {
         .onAppear { draft = model[draft: current] }
         // What is written next begins a new one.
         .onChange(of: model.isGone(threadId)) { if $0 { threadId = nil } }
+        // The next person must not see what the last one typed.
+        .onChange(of: model.news.person) { _ in draft = "" }
         .onChange(of: draft) { text in
             model[draft: current] = text
             isTooLong = text.utf16.count > MessageRules.mostCharacters
@@ -364,11 +366,12 @@ private struct ThreadView: View {
 
     private func send() {
         let text = draft
+        let person = model.news.person
         draft = ""
         Task {
             if let thread = await model.send(text, in: current, kind: options.asksForKind ? kind : nil) {
                 if threadId == nil { threadId = thread }
-            } else if draft.isEmpty {
+            } else if draft.isEmpty, person == model.news.person {
                 draft = text
             }
         }

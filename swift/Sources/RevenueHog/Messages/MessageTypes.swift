@@ -95,6 +95,8 @@ struct MessageNews: Equatable, Sendable {
     var messages: [String: [ThreadMessage]] = [:]
     /// Threads that have another ID since their first message arrived.
     var renamed: [String: String] = [:]
+    /// Another number means that somebody else may be here, so a screen begins anew.
+    var person = 0
 
     var unread: Int { threads.reduce(0) { $0 + $1.unread } }
 }
@@ -109,6 +111,7 @@ final class MessageHub: @unchecked Sendable {
     private var listeners: [UUID: AsyncStream<MessageNews>.Continuation] = [:]
     private var used = false
     private var drafts: [String: String] = [:]
+    private var person = 0
 
     /// What somebody has typed and not sent, by thread, for when the screen is
     /// opened again. Gone with the person and with the app.
@@ -117,7 +120,13 @@ final class MessageHub: @unchecked Sendable {
         set { lock.withLock { drafts[thread] = newValue.isEmpty ? nil : newValue } }
     }
 
-    func forgetDrafts() { lock.withLock { drafts = [:] } }
+    /// Somebody else may be here. The next news says so.
+    func startOver() {
+        lock.withLock {
+            drafts = [:]
+            person += 1
+        }
+    }
 
     /// Whether the app has shown messages, or their number, since it was started.
     var isUsed: Bool { lock.withLock { used } }
@@ -128,6 +137,8 @@ final class MessageHub: @unchecked Sendable {
 
     func tell(_ news: MessageNews) {
         lock.withLock {
+            var news = news
+            news.person = person
             guard news != latest else { return }
             latest = news
             for listener in listeners.values { listener.yield(news) }

@@ -144,7 +144,7 @@ extension HogClient {
     /// Starts over when somebody else may be here.
     private func sortOut() {
         guard messageBox.whose != person else { return }
-        if messageBox.whose != nil { messageHub.forgetDrafts() }
+        if messageBox.whose != nil { messageHub.startOver() }
         messageBox = MessageBox(whose: person)
     }
 

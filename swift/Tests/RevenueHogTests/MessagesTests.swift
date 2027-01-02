@@ -77,7 +77,9 @@ final class MessagesTests: XCTestCase {
         let thread = try XCTUnwrap(sent)
         model[draft: thread] = "Not yet sent"
         XCTAssertEqual(MessagesModel(hub: hub) { client }[draft: thread], "Not yet sent")
+        XCTAssertEqual(hub.news.person, 0)
         await client.reset()
+        XCTAssertEqual(hub.news.person, 1)
         XCTAssertEqual(model[draft: thread], "")
         for _ in 0..<100 where !model.isGone(thread) { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertTrue(model.isGone(thread))

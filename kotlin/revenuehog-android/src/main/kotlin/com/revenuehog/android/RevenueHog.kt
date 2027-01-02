@@ -67,6 +67,13 @@ object RevenueHog {
     @Volatile
     private var offReason: AutomatedRun? = null
 
+    /** Set by [startWithoutTracking] until [configure] is called. */
+    @Volatile
+    private var isUntracked = false
+
+    /** Nobody has to be told to call [configure]. */
+    private val isOffOnPurpose: Boolean get() = isUntracked || offReason != null
+
     /** Set by [setAutomaticEventsEnabled] while there is no client to remember it. */
     @Volatile
     private var earlySwitch: Boolean? = null
@@ -75,6 +82,11 @@ object RevenueHog {
 
     private val sdkThread by lazy { singleThread("revenuehog") }
     private val stateThread by lazy { singleThread("revenuehog-state") }
+    private val untrackedThread by lazy { singleThread("revenuehog-untracked") }
+
+    /** What [startWithoutTracking] uses. All clients share it until then, as they share [sessions]. */
+    @Volatile
+    private var stopSwitch: StopSwitch? = null
 
     @Volatile
     private var sessions: Sessions? = null
@@ -249,17 +261,16 @@ object RevenueHog {
             val off = AutomatedRun.detect(AutomatedRun.liveSignals(app), options.enableInTests)
             watchers?.close()
             watchers = null
+            isUntracked = false
             if (off != null) {
-                client = null
                 offReason = off
-                (app as? Application)?.unregisterActivityLifecycleCallbacks(foreground)
-                activities = StartedActivities()
-                runCatching { mainHandler.removeCallbacks(rollover) }
+                letGo(app)
                 if (options.logLevel != LogLevel.SILENT) Log.i("RevenueHog", off.message)
                 return
             }
             offReason = null
-            val store = SharedPreferencesStore(app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE))
+            val stop = stopSwitch ?: StopSwitch().also { stopSwitch = it }
+            val store = StoppableStore(settings(app), stop)
             val inFront = isInForeground()
             if (launch == null) {
                 launch = Launch(fromTheStart = !hasWindows(), inFront = inFront && context !is Activity) { tick, startedInFront ->
@@ -285,6 +296,7 @@ object RevenueHog {
                     installSource = AndroidContext.installSource(app),
                 ),
                 store = store,
+                transport = StoppableTransport(HttpUrlConnectionTransport(), stop),
                 executor = sdkThread,
                 logSink = { Log.d("RevenueHog", it) },
                 integrity = PlatformIntegrityService.make(app),
@@ -324,6 +336,69 @@ object RevenueHog {
         } catch (t: Throwable) {
             Log.d("RevenueHog", "configure failed: ${t.message}")
         }
+    }
+
+    /**
+     * Starts the SDK for somebody who must not be tracked, for example a child or
+     * a person who said no. Call it instead of [configure], at every launch. Never
+     * throws.
+     *
+     * No user, no install ID, no Play Integrity, no automatic events. Once per
+     * install it sends the package name and the platform, so that RevenueHog can
+     * count how many installs are not tracked. That request names neither the
+     * device nor the person, and not the reason.
+     *
+     * If the SDK is running, it stops: what it has not sent is thrown away, and
+     * its IDs and caches are erased from the device. A request that is on its way
+     * already arrives. What the server knows from before stays there.
+     *
+     * Every other call does nothing from then on. Purchases are not affected, and
+     * [billingListener] still passes everything on to your listener. [configure]
+     * starts tracking, with a new install ID.
+     *
+     * Of [options], only `baseUrl`, `logLevel` and `enableInTests` matter here.
+     * In a test nothing is sent, as with [configure].
+     */
+    @JvmStatic
+    @JvmOverloads
+    fun startWithoutTracking(context: Context, options: Options = Options()) {
+        // First of all, so that nothing goes out whatever fails below.
+        val previous = client
+        isUntracked = true
+        client = null
+        stopSwitch?.stop()
+        stopSwitch = null
+        sessions = null
+        try {
+            val app = context.applicationContext
+            quietly { watchers?.close() }
+            watchers = null
+            letGo(app)
+            offReason = AutomatedRun.detect(AutomatedRun.liveSignals(app), options.enableInTests)
+            // A test that never started the SDK has nothing of it either.
+            if (offReason != null && previous == null) return
+            val log = Logger(options.logLevel) { Log.d("RevenueHog", it) }
+            val install = UntrackedInstall(options.baseUrl, app.packageName ?: "unknown", settings(app), log)
+            // At every launch, because an earlier one may have tracked.
+            install.erase()
+            if (offReason != null) return
+            log.info("started without tracking")
+            // One after the other, or two calls would both count.
+            untrackedThread.execute(install::report)
+        } catch (t: Throwable) {
+            Log.d("RevenueHog", "startWithoutTracking failed: ${t.message}")
+        }
+    }
+
+    private fun settings(app: Context) =
+        SharedPreferencesStore(app.getSharedPreferences("dev.revenuehog.sdk", Context.MODE_PRIVATE))
+
+    /** No client any more, and nobody who would tell one what happens. */
+    private fun letGo(app: Context) {
+        client = null
+        (app as? Application)?.unregisterActivityLifecycleCallbacks(foreground)
+        activities = StartedActivities()
+        runCatching { mainHandler.removeCallbacks(rollover) }
     }
 
     /** They report to whichever client is current. */
@@ -631,11 +706,16 @@ object RevenueHog {
     ) {
         val current = client
         if (current == null) {
-            val off = offReason != null
-            if (!off) Log.d("RevenueHog", "sendFeedback called before configure")
+            if (!isOffOnPurpose) Log.d("RevenueHog", "sendFeedback called before configure")
             try {
                 onResult?.invoke(
-                    FeedbackResult.Rejected(if (off) "off for this launch" else "not configured"),
+                    FeedbackResult.Rejected(
+                        when {
+                            isUntracked -> "started without tracking"
+                            offReason != null -> "off for this launch"
+                            else -> "not configured"
+                        },
+                    ),
                 )
             } catch (_: Throwable) {
             }
@@ -671,7 +751,7 @@ object RevenueHog {
     ) {
         val current = client
         if (current == null) {
-            if (offReason == null) {
+            if (!isOffOnPurpose) {
                 Log.d("RevenueHog", "paywall called before configure, serving the compiled-in fallback")
             }
             try {
@@ -718,7 +798,7 @@ object RevenueHog {
     ) {
         val current = client
         if (current == null) {
-            if (offReason == null) Log.d("RevenueHog", "presentChurnSurvey called before configure")
+            if (!isOffOnPurpose) Log.d("RevenueHog", "presentChurnSurvey called before configure")
             onResult?.invoke(ChurnSurveyResult.NotShown)
             return
         }
@@ -849,7 +929,7 @@ object RevenueHog {
         val current = client
         if (current == null) {
             // A launch that is off on purpose stays quiet after its one line.
-            if (offReason == null) {
+            if (!isOffOnPurpose) {
                 Log.d("RevenueHog", "$name called before configure, call RevenueHog.configure(context) first")
             }
             return
@@ -864,7 +944,14 @@ object RevenueHog {
 
 internal class SharedPreferencesStore(
     private val prefs: SharedPreferences,
-) : KeyValueStore {
+) : ErasableStore {
+    override fun eraseAllBut(keys: Set<String>) {
+        try {
+            prefs.edit().apply { (prefs.all.keys - keys).forEach(::remove) }.apply()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun get(key: String): String? = try {
         prefs.getString(key, null)
     } catch (_: Throwable) {

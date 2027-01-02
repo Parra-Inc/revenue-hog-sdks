@@ -251,6 +251,7 @@ so it sends no alert. For one-time purchases that people keep, the same call wit
 | Call | What it does |
 |---|---|
 | `RevenueHog.configure(context, options = Options())` | Sets up the SDK. Call once in `Application.onCreate()`. Never throws. |
+| `RevenueHog.startWithoutTracking(context, options = Options())` | In place of `configure`, for somebody who must not be tracked. See [Without tracking](#without-tracking). Never throws. |
 | `RevenueHog.identify(userId)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. |
 | `RevenueHog.identify(userId, isGuest)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). |
 | `RevenueHog.identify(userId, userHash, isGuest?)` | The same, with your server's signature of the ID. See [Identity verification](#identity-verification). |
@@ -299,6 +300,31 @@ RevenueHog.configure(this, Options(
 | `enableInTests` | `false` | `true` keeps the SDK on in a test run, see [Tests and store robots](#tests-and-store-robots). |
 | `enableAutomaticEvents` | `true` | `false` records nothing automatically, whatever the run time switch says. |
 | `automaticEvents` | `AutomaticEvent.STANDARD` | The groups of [automatic events](#automatic-events) to record. The default is every group but `SCREENS`, `LAUNCH_TIME`, `STABILITY` and `COPIES`. |
+
+### Without tracking
+
+Some people must not be tracked: a child, or somebody who said no. Call
+`startWithoutTracking` for them instead of `configure`, as soon as you know and at
+every launch:
+
+```kotlin
+if (mayTrack) RevenueHog.configure(this) else RevenueHog.startWithoutTracking(this)
+```
+
+The SDK then makes no install ID and no user, records nothing and attests nothing.
+Once per install it sends the bundle ID and the platform, so that the dashboard can
+say how many installs are not tracked. It does not say why. Every other call does
+nothing, and a `billingListener`
+still passes everything on to your own listener.
+
+If `configure` ran before, the SDK stops, throws away what it had not sent, and
+erases its IDs and caches from the device. Only the choice made with
+`setAutomaticEventsEnabled` stays. A request that is on its way already arrives, and
+what RevenueHog received before stays there. When the person may be tracked later,
+call `configure`: they start as a new install.
+
+Of the options, only `baseUrl`, `logLevel` and `enableInTests` matter here. In a test
+nothing is sent.
 
 ### Tests and store robots
 

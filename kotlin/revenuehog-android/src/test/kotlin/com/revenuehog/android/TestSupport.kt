@@ -7,8 +7,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executor
 
 /** Synchronized because enrollment tests touch it from a second thread. */
-internal class MemoryStore : KeyValueStore {
+internal class MemoryStore : ErasableStore {
     private val values = mutableMapOf<String, String>()
+
+    val keys: Set<String> @Synchronized get() = values.keys.toSet()
+
+    @Synchronized
+    override fun eraseAllBut(keys: Set<String>) {
+        values.keys.retainAll(keys)
+    }
 
     @Synchronized
     override fun get(key: String): String? = values[key]

@@ -242,7 +242,7 @@ internal class AutomaticGate(options: Options, private val store: KeyValueStore)
         private val ONCE = setOf(SUBSCRIPTION_OPENED, NOTIFICATION_OPENED, LINK_OPENED)
         private const val EVERYTHING = "*"
         private const val REPEAT_MS = 5_000L
-        private const val KEY_SWITCHED_OFF = "rh_automatic_off"
+        const val KEY_SWITCHED_OFF = "rh_automatic_off"
         private const val KEY_SERVER_OFF = "rh_automatic_server_off"
         private const val KEY_COUNTS = "rh_automatic_counts"
 

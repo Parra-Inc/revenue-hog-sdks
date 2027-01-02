@@ -18,13 +18,18 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   number. `messageThreads`, `messages`, `sendMessage`, `markSeen` and
   `unreadMessages` are there for a screen of your own, with callbacks on the main
   thread.
+- React Native: the same. `RevenueHog.presentMessages()` shows the screen once
+  `<MessagesHost />` is mounted, `<MessagesView />` puts it into your own navigation,
+  and `useUnreadMessages()` gives the number. `messageThreads`, `messages`,
+  `sendMessage`, `markSeen` and `onUnreadMessages` are there for a screen of your own.
+  Needs a new native build.
 
 ### Changed
-- Swift, Android: your team can answer what was sent with `sendFeedback`. The person reads the
+- All SDKs: your team can answer what was sent with `sendFeedback`. The person reads the
   answer on the messages screen.
 
 ### Fixed
-- Swift, Android: feedback whose delivery was not confirmed is no longer stored twice when it
+- All SDKs: feedback whose delivery was not confirmed is no longer stored twice when it
   is sent again.
 
 ## 0.15.0 (2027-01-01)

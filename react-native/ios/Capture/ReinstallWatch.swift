@@ -8,6 +8,7 @@ struct ReinstallWatch {
     struct Mark {
         var isThere: () -> Bool?
         var leave: () -> Void
+        var remove: () -> Void = {}
     }
 
     /// Outlives the app.
@@ -27,6 +28,14 @@ struct ReinstallWatch {
         guard marks.allSatisfy({ $0.isThere() == true }) else { return false }
         if !wasHere { item.leave() }
         return wasHere && !before.contains(true)
+    }
+
+    /// Takes the marks away. The one that outlives the app goes first: alone it
+    /// would say that the app was deleted.
+    func forget() {
+        item.remove()
+        guard item.isThere() == false else { return }
+        marks.forEach { $0.remove() }
     }
 }
 
@@ -59,12 +68,14 @@ extension ReinstallWatch {
                     kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
                 ]
                 SecItemAdd(query.merging(new) { _, new in new } as CFDictionary, nil)
-            }
+            },
+            remove: { SecItemDelete(query as CFDictionary) }
         )
     }()
 
     private static let settings = Mark(
-        isThere: { CaptureMemory.isMarked }, leave: { CaptureMemory.isMarked = true }
+        isThere: { CaptureMemory.isMarked }, leave: { CaptureMemory.isMarked = true },
+        remove: { CaptureMemory.isMarked = false }
     )
 
     private static let file: Mark = {
@@ -77,7 +88,8 @@ extension ReinstallWatch {
                 guard let folder, let file else { return }
                 try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
                 try? Data().write(to: file)
-            }
+            },
+            remove: { if let file { try? FileManager.default.removeItem(at: file) } }
         )
     }()
 }
@@ -107,6 +119,12 @@ enum CaptureMemory {
 }
 
 extension AutomaticCapture {
+    /// Takes what the capture keeps off the device.
+    static func forgetEverything() {
+        ReinstallWatch.ofThisApp.forget()
+        CaptureMemory.widgets = WidgetWatch()
+    }
+
     // MARK: - Reinstalls
 
     /// On the queue, once per process and while the app is on screen: before

@@ -4,15 +4,20 @@ import Foundation
 struct DiskQueue {
     let fileURL: URL
     let maxCount: Int
+    private let stopSwitch: StopSwitch
 
     /// Held from reading to writing. After a second `configure()` two clients
     /// share the file for a moment, and neither may undo what the other has
     /// just written.
     private static let lock = NSLock()
 
-    init(directory: URL, maxCount: Int = 100) {
+    static let standardDirectory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("revenuehog", isDirectory: true)
+
+    init(directory: URL, maxCount: Int = 100, stopSwitch: StopSwitch = StopSwitch()) {
         self.fileURL = directory.appendingPathComponent("revenuehog-queue.json")
         self.maxCount = maxCount
+        self.stopSwitch = stopSwitch
         try? FileManager.default.createDirectory(
             at: directory, withIntermediateDirectories: true
         )
@@ -23,6 +28,7 @@ struct DiskQueue {
     /// Nil when there is a queue that cannot be read now, because the app keeps
     /// its files closed while the device is locked. Writing would replace it.
     private func read() -> [PendingRequest]? {
+        guard !stopSwitch.isStopped else { return nil }
         do {
             let data = try Data(contentsOf: fileURL)
             return (try? JSONDecoder().decode([PendingRequest].self, from: data)) ?? []
@@ -36,7 +42,7 @@ struct DiskQueue {
     @discardableResult
     func save(_ items: [PendingRequest]) -> Bool {
         guard let data = try? JSONEncoder().encode(items) else { return false }
-        return (try? data.write(to: fileURL, options: .atomic)) != nil
+        return stopSwitch.unlessStopped { (try? data.write(to: fileURL, options: .atomic)) != nil } ?? false
     }
 
     /// Appends `item`, keeping the queue to `maxCount`. Event batches and taps on
@@ -85,6 +91,8 @@ struct DiskQueue {
     }
 
     func clear() {
+        Self.lock.lock()
+        defer { Self.lock.unlock() }
         try? FileManager.default.removeItem(at: fileURL)
     }
 }

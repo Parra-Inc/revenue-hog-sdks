@@ -511,5 +511,7 @@ final class AutomaticCapture: @unchecked Sendable {
     func stop() {}
 
     func stop(forget: Bool) {}
+
+    static func forgetEverything() {}
 }
 #endif

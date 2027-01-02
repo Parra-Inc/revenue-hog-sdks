@@ -442,17 +442,41 @@ final class ReinstallWatchTests: XCTestCase {
 
         func delete() { marks = [false, false] }
 
-        func launch() -> Bool {
+        private var watch: ReinstallWatch {
             ReinstallWatch(
-                item: .init(isThere: { self.keychain }, leave: { self.keychain = true }),
+                item: .init(
+                    isThere: { self.keychain }, leave: { self.keychain = true },
+                    remove: { if self.keychain != nil { self.keychain = false } }
+                ),
                 marks: marks.indices.map { index in
-                    .init(isThere: { self.marks[index] }, leave: { if self.takesMarks[index] { self.marks[index] = true } })
+                    .init(
+                        isThere: { self.marks[index] },
+                        leave: { if self.takesMarks[index] { self.marks[index] = true } },
+                        remove: { self.marks[index] = false }
+                    )
                 }
-            ).look()
+            )
         }
+
+        func launch() -> Bool { watch.look() }
+
+        func forget() { watch.forget() }
     }
 
     private let phone = Phone()
+
+    func testAForgottenPhoneLooksNewAndNotReinstalled() {
+        _ = phone.launch()
+        phone.forget()
+        XCTAssertEqual(phone.keychain, false)
+        XCTAssertEqual(phone.marks, [false, false])
+        XCTAssertFalse(phone.launch())
+        // The Keychain keeps its item while it is locked, so the marks stay too.
+        phone.keychain = nil
+        phone.forget()
+        phone.keychain = true
+        XCTAssertFalse(phone.launch())
+    }
 
     func testTheWholeCycle() {
         XCTAssertFalse(phone.launch())

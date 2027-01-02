@@ -63,6 +63,15 @@ final class DefaultsStore: KeyValueStore, @unchecked Sendable {
 
     func get(_ key: String) -> String? { defaults.string(forKey: key) }
 
+    /// Apps for the Mac that are not in a sandbox have these settings in common.
+    static func ownName(_ key: String) -> String {
+        #if os(macOS)
+        return "\(key).\(Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)"
+        #else
+        return key
+        #endif
+    }
+
     func set(_ value: String?, forKey key: String) {
         if let value { defaults.set(value, forKey: key) } else { defaults.removeObject(forKey: key) }
     }
@@ -97,18 +106,9 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
         // for the simulator that nobody signed, or an app for the Mac without a
         // provisioning profile.
         if status == errSecMissingEntitlement {
-            return DefaultsStore(suiteName: service).find(Self.nameInSettings(key), orKeep: fresh)
+            return DefaultsStore(suiteName: service).find(DefaultsStore.ownName(key), orKeep: fresh)
         }
         return Self.found(nothingBecauseOf: status)
-    }
-
-    /// Apps for the Mac that are not in a sandbox have these settings in common.
-    private static func nameInSettings(_ key: String) -> String {
-        #if os(macOS)
-        return "\(key).\(Bundle.main.bundleIdentifier ?? ProcessInfo.processInfo.processName)"
-        #else
-        return key
-        #endif
     }
 
     /// Why there is no value. Everything in here can be read from the first
@@ -134,6 +134,8 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
     func set(_ value: String?, forKey key: String) {
         guard let value else {
             SecItemDelete(baseQuery(key) as CFDictionary)
+            // Where `find` keeps it when there is no Keychain.
+            DefaultsStore(suiteName: service).set(nil, forKey: DefaultsStore.ownName(key))
             return
         }
         if add(value, forKey: key) == errSecDuplicateItem {
@@ -189,6 +191,25 @@ struct Storage: Sendable {
     init(store: KeyValueStore, secure: KeyValueStore) {
         self.store = store
         self.secure = secure
+    }
+
+    /// Everything that `erase` takes. A test holds it against this file.
+    static let keys = [
+        "rh_anonymous_id", "rh_user_id", "rh_guest", "rh_user_hash", "rh_earlier_ids", "rh_logins", "rh_sent_txns",
+        "rh_paywall_cache", "rh_attest_backoff_until", "rh_last_open_day", "rh_churn_shown_at", "rh_churn_handled",
+        "rh_event_buffer", "rh_adservices_sent", "rh_automatic_off", "rh_automatic_limits", "rh_link_domains",
+        "rh_sessions", "rh_permission_statuses",
+    ]
+    static let secureKeys = ["rh_device_token", "rh_attest_key_id", "rh_install_id"]
+    /// What the app said about automatic events. It is a wish, and says nothing
+    /// about who uses the app.
+    static let keptKeys = ["rh_automatic_enabled"]
+
+    /// Forgets the install and everybody who used it. The next client starts on
+    /// a device that looks new.
+    static func erase(store: KeyValueStore, secure: KeyValueStore) {
+        for key in secureKeys { secure.set(nil, forKey: key) }
+        for key in keys { store.set(nil, forKey: key) }
     }
 
     var anonymousId: String {

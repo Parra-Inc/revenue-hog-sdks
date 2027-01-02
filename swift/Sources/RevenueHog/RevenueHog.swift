@@ -25,6 +25,15 @@ public enum RevenueHog {
     private static var rolloverTask: Task<Void, Never>?
     /// Set when `configure()` found a test or a preview and stayed off.
     private static var offReason: AutomatedRun?
+    /// Set by `startWithoutTracking()` until `configure()` is called.
+    private static var isUntracked = false
+    /// The client that `startWithoutTracking()` ended, while it lets go of the
+    /// system. The next one waits for it.
+    private static var leaving: Task<Void, Never>?
+    /// Clients that another one took over from. They may still be sending.
+    private static var replaced: [StopSwitch] = []
+    /// Telling the server that there is an install without tracking.
+    private(set) static var untrackedReport: Task<Void, Never>?
 
     /// Sets up the SDK. Call once, as early as possible. Safe to call
     /// again (reconfigures); safe to never call (everything else no-ops).
@@ -43,13 +52,10 @@ public enum RevenueHog {
     static func configure(options: Options, signals: AutomatedRun.Signals) {
         lock.lock()
         defer { lock.unlock() }
-        listener?.cancel()
-        listener = nil
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers = []
-        rolloverTask?.cancel()
-        rolloverTask = nil
+        stopListening()
+        isUntracked = false
         let previous = client
+        if let previous { replaced.append(previous.stopSwitch) }
         let log = Logger(level: options.logLevel)
         if let reason = AutomatedRun.detect(signals, enableInTests: options.enableInTests) {
             client = nil
@@ -62,7 +68,12 @@ public enum RevenueHog {
         let client = HogClient(options: options)
         self.client = client
         client.prepareCapture()
-        client.mailbox.post { await client.startAutomaticEvents(replacing: previous) }
+        let leaving = Self.leaving
+        Self.leaving = nil
+        client.mailbox.post {
+            await leaving?.value
+            await client.startAutomaticEvents(replacing: previous)
+        }
         observers = Lifecycle.observe(for: client)
         Task.detached(priority: .utility) { EntitlementCheck.run(log: log) }
         Task {
@@ -88,6 +99,74 @@ public enum RevenueHog {
                 if await Lifecycle.isActive() { await client.sendDailyOpen() }
             }
         }
+    }
+
+    /// Starts the SDK for somebody who must not be tracked, for example a child
+    /// or a person who said no. Call it instead of `configure()`, at every
+    /// launch.
+    ///
+    /// No user, no install ID, no App Attest, no automatic events. Once per
+    /// install it sends the bundle ID and the platform, so that RevenueHog can
+    /// count how many installs are not tracked. That request names neither the
+    /// device nor the person, and not the reason.
+    ///
+    /// If the SDK is running, it stops: what it has not sent is thrown away, and
+    /// its IDs and caches are erased from the device. A request that is on its way
+    /// already arrives. What the server knows from before stays there.
+    ///
+    /// Every other call does nothing from then on, except that
+    /// `purchase(_:options:)` and `restorePurchases()` still buy and restore.
+    /// `configure()` starts tracking, with a new install ID.
+    ///
+    /// Of `options`, only `baseURL`, `logLevel` and `enableInTests` matter here. In
+    /// a test or an Xcode preview nothing is sent, as with `configure()`.
+    public static func startWithoutTracking(options: Options = Options()) {
+        startWithoutTracking(
+            options: options, signals: AutomatedRun.liveSignals(), install: UntrackedInstall(options: options)
+        )
+    }
+
+    /// `signals` and `install` are seams for tests.
+    static func startWithoutTracking(options: Options, signals: AutomatedRun.Signals, install: UntrackedInstall) {
+        lock.lock()
+        defer { lock.unlock() }
+        stopListening()
+        isUntracked = true
+        offReason = AutomatedRun.detect(signals, enableInTests: options.enableInTests)
+        replaced.forEach { $0.stop() }
+        replaced = []
+        if let previous = client {
+            client = nil
+            previous.stopSwitch.stop()
+            let before = leaving
+            leaving = Task {
+                await before?.value
+                await previous.leave()
+            }
+        } else if offReason != nil {
+            // A test that never started the SDK has nothing of it either.
+            return
+        }
+        // At every launch: an earlier one may have tracked, or had no access yet.
+        install.erase()
+        guard offReason == nil else { return }
+        install.log.info("started without tracking")
+        let before = untrackedReport
+        untrackedReport = Task.detached(priority: .utility) {
+            // One after the other, or two calls would both count.
+            await before?.value
+            await install.report()
+        }
+    }
+
+    /// With the lock held.
+    private static func stopListening() {
+        listener?.cancel()
+        listener = nil
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers = []
+        rolloverTask?.cancel()
+        rolloverTask = nil
     }
 
     /// Tells RevenueHog who this user is. Anything reported before this
@@ -381,7 +460,9 @@ public enum RevenueHog {
     private static func warnNoClient() -> String {
         lock.lock()
         let off = offReason
+        let isUntracked = Self.isUntracked
         lock.unlock()
+        if isUntracked { return "started without tracking" }
         if off != nil { return "off for this launch" }
         Logger(level: .warn).warn("not configured, call RevenueHog.configure() first")
         return "not configured"
@@ -391,8 +472,10 @@ public enum RevenueHog {
     static func use(_ client: HogClient) {
         lock.lock()
         defer { lock.unlock() }
+        if let previous = self.client { replaced.append(previous.stopSwitch) }
         self.client = client
         offReason = nil
+        isUntracked = false
     }
 
     /// `nil` when the SDK is running; otherwise why `configure()` kept it off.

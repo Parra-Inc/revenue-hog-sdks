@@ -141,6 +141,8 @@ actor HogClient {
     var gate: AutomaticGate
     /// What `gate` was in the beginning, for `prepareCapture()`.
     let gateAtStart: AutomaticGate
+    /// Used when nothing may be tracked any more.
+    nonisolated let stopSwitch: StopSwitch
     /// True once another client took over.
     var isRetired = false
     /// Nil until somebody said it.
@@ -192,9 +194,14 @@ actor HogClient {
         self.eventFlushDelay = eventFlushDelay
         self.options = options
         // Every request, attestation included, carries the SDK header.
-        let transport = SDKHeaderTransport(inner: transport)
+        let stopSwitch = StopSwitch()
+        self.stopSwitch = stopSwitch
+        let transport = SDKHeaderTransport(inner: StoppableTransport(inner: transport, stopSwitch: stopSwitch))
         self.transport = transport
-        let storage = Storage(store: store, secure: secureStore)
+        let storage = Storage(
+            store: StoppableStore(inner: store, stopSwitch: stopSwitch),
+            secure: StoppableStore(inner: secureStore, stopSwitch: stopSwitch)
+        )
         self.storage = storage
         let gate = AutomaticGate(
             options: options,
@@ -211,10 +218,7 @@ actor HogClient {
         self.now = now
         let log = log ?? Logger(level: options.logLevel)
         self.log = log
-        let dir = queueDirectory
-            ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("revenuehog", isDirectory: true)
-        self.queue = DiskQueue(directory: dir)
+        self.queue = DiskQueue(directory: queueDirectory ?? DiskQueue.standardDirectory, stopSwitch: stopSwitch)
         self.attestation = Attestation(
             service: attestService,
             transport: transport,

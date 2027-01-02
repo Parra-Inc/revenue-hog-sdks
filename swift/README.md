@@ -170,6 +170,7 @@ it with `identify`, `setAttributes` and `setUserProperties`.
 | Call | What it does |
 |---|---|
 | `RevenueHog.configure(options:)` | Sets up the SDK and enrolls the device. Call at launch. Calling it again reconfigures. Starts the StoreKit 2 listener unless `options.enableAutoAttribution` is `false`. |
+| `RevenueHog.startWithoutTracking(options:)` | In place of `configure`, for somebody who must not be tracked. See [Without tracking](#without-tracking). |
 | `RevenueHog.identify(userId:)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. |
 | `RevenueHog.identify(userId:isGuest:userHash:)` | The same, and says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). `userHash` is your server's signature of the ID. See [Identity verification](#identity-verification). You can leave either one out. |
 | `RevenueHog.setAttributes(_:)` | Attaches a flat `[String: String]` map to the user's profile (plan, cohort, …). |
@@ -213,6 +214,35 @@ RevenueHog.configure(options: Options(
 `logLevel` is `.debug`, `.info`, `.warn`, `.error` or `.silent`. The SDK
 prints with a `[revenuehog]` prefix. The last four options are explained
 under [Automatic events](#automatic-events).
+
+### Without tracking
+
+Some people must not be tracked: a child, or somebody who said no. Call
+`startWithoutTracking` for them instead of `configure`, as soon as you know and at
+every launch:
+
+```swift
+if mayTrack {
+    RevenueHog.configure()
+} else {
+    RevenueHog.startWithoutTracking()
+}
+```
+
+The SDK then makes no install ID and no user, records nothing and attests nothing.
+Once per install it sends the bundle ID and the platform, so that the dashboard can
+say how many installs are not tracked. It does not say why. Every other call does
+nothing, and `purchase` and
+`restorePurchases` still buy and restore.
+
+If `configure` ran before, the SDK stops, throws away what it had not sent, and
+erases its IDs and caches from the device. Only the choice made with
+`setAutomaticEventsEnabled` stays. A request that is on its way already arrives, and
+what RevenueHog received before stays there. When the person may be tracked later,
+call `configure`: they start as a new install.
+
+Of the options, only `baseURL`, `logLevel` and `enableInTests` matter here. In a test
+or a preview nothing is sent.
 
 ### Tests and previews
 

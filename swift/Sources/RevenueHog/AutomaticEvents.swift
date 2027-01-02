@@ -295,6 +295,17 @@ extension HogClient {
         #endif
     }
 
+    /// Lets go of everything after `stopSwitch` was used. What still waits runs
+    /// into the switch.
+    func leave() async {
+        stopWaiting()
+        retire()
+        eventFlushTask?.cancel()
+        await mailbox.settle()
+        // The process remembers the session under way, for the next client.
+        forgetSessions()
+    }
+
     /// `RevenueHog.setAutomaticEventsEnabled(_:)`, which has already
     /// remembered the choice. Switching off also forgets what was recorded and
     /// not sent, because that is what withdrawing consent means.

@@ -607,8 +607,9 @@ internal class Messages(
             owner to writing(message, owner)
         }
         val response = host.exchange(WRITE_PATH, owner.keys, body)
+        val isSuccess = response?.status in 200..299
         val stored = try {
-            response?.takeIf { it.status in 200..299 }?.let { JSONObject(it.body) }
+            if (isSuccess) JSONObject(response!!.body).takeIf { it.opt("ok") == true } else null
         } catch (_: JSONException) {
             null
         }
@@ -617,7 +618,9 @@ internal class Messages(
         } catch (_: JSONException) {
             null
         }
-        val answer = MessageRules.answer(response?.status, told != null, response?.retryAfter)
+        // A page of a hotel's Wi-Fi or a company's proxy is no answer of the server.
+        val isOurs = !isSuccess || stored != null
+        val answer = if (isOurs) MessageRules.answer(response?.status, told != null, response?.retryAfter) else MessageRules.answer(null)
         val threadId = stored?.text("threadId") ?: message.threadId
         val at = now()
         val isWritten = outbox.change { all ->

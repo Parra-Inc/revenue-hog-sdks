@@ -360,6 +360,32 @@ class MessagesTest {
         assertEquals(listOf(MessageState.SENT), client.news.states)
     }
 
+    /** A page of a company's proxy, for example. Nobody has the message then. */
+    @Test
+    fun `a 200 that is no answer of ours is no answer`() {
+        for (body in listOf("", "<html>Blocked</html>", "[]", "{}", "{\"ok\":false}", "{\"ok\":\"true\"}")) {
+            val server = Server().apply { says = TransportResponse(200, body, retryAfter = 3_600) }
+            val client = client(server)
+            assertTrue(body, client.send("Hi") is SendMessageResult.Queued)
+            assertEquals(body, listOf(MessageState.SENDING), client.news.states)
+            assertEquals(body, 2_000L, nextTry)
+            server.says = null
+            client.sendAgain()
+            assertEquals(body, 2, server.written.size)
+            assertTrue(body, files.outbox.load().isEmpty())
+            client.reset()
+        }
+    }
+
+    /** It is ours, and it would say the same every time. */
+    @Test
+    fun `a message in the answer that cannot be read is not sent forever`() {
+        val server = Server().apply { says = TransportResponse(200, "{\"ok\":true,\"threadId\":\"t1\",\"message\":{\"id\":7}}") }
+        assertEquals(SendMessageResult.Sent("t1"), client(server).send("Hi", "t1"))
+        assertEquals(1, server.written.size)
+        assertTrue(files.outbox.load().isEmpty())
+    }
+
     @Test
     fun `a refused message waits for the person`() {
         val server = Server().apply { says = TransportResponse(400, "") }
@@ -703,12 +729,38 @@ class MessagesTest {
         assertEquals("", keys.text + outgoing.text)
     }
 
+    /** A message and something else are out with the same token when the server drops it. */
     @Test
     fun `a 401 on two threads enrolls once`() {
-        val server = Server().apply { says = TransportResponse(401, "") }
-        // Without a token there is nothing to renew, and the message is refused.
-        assertTrue(client(server).send("Hi") is SendMessageResult.Rejected)
-        assertEquals(1, server.written.size)
+        store.put("rh_device_token", "dt_old")
+        val server = Server()
+        val enrolled = mutableListOf<String>()
+        val transport = object : Transport by server {
+            override fun post(url: String, body: String, headers: Map<String, String>) = postForBody(url, body, headers, 0).status
+
+            override fun postForBody(url: String, body: String, headers: Map<String, String>, timeoutMs: Int): TransportResponse = when {
+                url.endsWith("/attest/challenge") -> TransportResponse(
+                    200, """{"challenge":"YWJj","playIntegrity":{"cloudProjectNumber":"1"}}""",
+                )
+                url.endsWith("/attest") -> TransportResponse(200, """{"deviceToken":"dt_new"}""").also { enrolled.add(url) }
+                else -> {
+                    val answer = server.postForBody(url, body, headers, timeoutMs)
+                    if (headers["Authorization"] == "Bearer dt_old") TransportResponse(401, "") else answer
+                }
+            }
+        }
+        val client = TestSupport.makeClient(
+            transport, store, now = { clock }, messageFiles = files, integrity = FakeIntegrityService(),
+            messageThreads = MessageThreads(sending, asking) { _, _ -> { } },
+        )
+        server.onWrite = {
+            server.onWrite = { }
+            client.identify("u1")
+        }
+        assertEquals(SendMessageResult.Sent("t1"), client.send("Hi"))
+        assertEquals(1, enrolled.size)
+        val sent = server.requests.filter { it.url.endsWith("/messages") || it.url.endsWith("/identify") }
+        assertEquals(listOf("dt_old", "dt_old", "dt_new", "dt_new"), sent.map { it.headers["Authorization"]?.removePrefix("Bearer ") })
     }
 
     private companion object {

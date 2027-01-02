@@ -210,6 +210,35 @@ function useLook({ tint, colors, locale }: MessagesViewProps): Look {
   };
 }
 
+interface StrokeProps {
+  color: string | object;
+  length: number;
+  top: number;
+  /** From the middle. */
+  x?: number;
+  y?: number;
+  turn: number;
+}
+
+/**
+ * A part of an arrow. Arrows are drawn, because a font may have another one or none,
+ * and not as the corner of a box: right to left, Android swaps a left border and a
+ * right one, and iOS does not always.
+ */
+function Stroke({ color, length, top, x = 0, y = 0, turn }: StrokeProps): Element {
+  return react().createElement(reactNative().View, {
+    style: {
+      position: 'absolute',
+      top,
+      width: length,
+      height: 2.2,
+      borderRadius: 0.5,
+      backgroundColor: color,
+      transform: [{ translateX: x }, { translateY: y }, { rotate: `${turn}deg` }],
+    },
+  });
+}
+
 interface TextButtonProps {
   title: string;
   color: string | object;
@@ -236,17 +265,12 @@ function TextButton({ title, color, onPress, small, leadsBack }: TextButtonProps
       }),
     },
     leadsBack
-      ? h(RN.View, {
-          style: {
-            width: 11,
-            height: 11,
-            marginStart: 3,
-            borderTopWidth: 2.2,
-            borderLeftWidth: 2.2,
-            borderColor: color,
-            transform: [{ rotate: RN.I18nManager.isRTL ? '135deg' : '-45deg' }],
-          },
-        })
+      ? h(
+          RN.View,
+          { style: { width: 12, height: 18, alignItems: 'center' } },
+          h(Stroke, { color, length: 11, top: 7.9, y: -3.1, turn: RN.I18nManager.isRTL ? 45 : -45 }),
+          h(Stroke, { color, length: 11, top: 7.9, y: 3.1, turn: RN.I18nManager.isRTL ? -45 : 45 })
+        )
       : null,
     h(RN.Text, { style: { flexShrink: 1, fontSize: small ? 14 : 17, fontWeight: small ? '600' : '400', color } }, title)
   );
@@ -723,7 +747,9 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
   const isTooLong = draft.length > MOST_CHARACTERS;
   const canSend = !isTooLong && draft.trim().length > 0;
   // iOS measures a field again when somebody types, but not when the text is taken out of it.
-  const oneLine = Math.max(44, Math.ceil(17 * 1.25 * RN.useWindowDimensions().fontScale) + 24);
+  // On a phone in Arabic, Android's lines are taller than React Native measures them.
+  const lineHeight = RN.Platform.OS === 'android' && RN.I18nManager.isRTL ? 30 : undefined;
+  const oneLine = Math.max(44, Math.ceil((lineHeight ?? 17 * 1.25) * RN.useWindowDimensions().fontScale) + 24);
   return h(
     RN.View,
     { style: { gap: 6 } },
@@ -748,11 +774,13 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
           paddingTop: 11,
           paddingBottom: 11,
           fontSize: 17,
+          lineHeight,
           color: look.text,
           borderWidth: 1,
           borderColor: look.line,
           borderRadius: 22,
           textAlignVertical: 'center',
+          // The field does not follow the app's direction, as texts do.
           textAlign: RN.I18nManager.isRTL ? 'right' : undefined,
         },
       }),
@@ -786,26 +814,14 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
   );
 }
 
-/** Drawn, because a font may have another arrow, or none. */
 function Arrow({ color }: { color: string | object }): Element {
   const { createElement: h } = react();
-  const RN = reactNative();
   return h(
-    RN.View,
+    reactNative().View,
     { style: { width: 16, height: 16, marginTop: 8, alignItems: 'center' } },
-    h(RN.View, {
-      style: {
-        position: 'absolute',
-        top: 2.5,
-        width: 9,
-        height: 9,
-        borderTopWidth: 2.2,
-        borderLeftWidth: 2.2,
-        borderColor: color,
-        transform: [{ rotate: '45deg' }],
-      },
-    }),
-    h(RN.View, { style: { position: 'absolute', top: 1.5, width: 2.2, height: 14, borderRadius: 1, backgroundColor: color } })
+    h(Stroke, { color, length: 9, top: 3.6, x: -2.4, turn: -45 }),
+    h(Stroke, { color, length: 9, top: 3.6, x: 2.4, turn: 45 }),
+    h(Stroke, { color, length: 13.5, top: 7.4, turn: 90 })
   );
 }
 

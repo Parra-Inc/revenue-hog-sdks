@@ -82,6 +82,41 @@
         { "do": "login", "id": "x1", "keys": ["k1"] },
         { "do": "login", "id": "u1", "after": 3, "keys": ["k1"] }
       ]
+    },
+    {
+      "case": "two IDs in one go, and the first one has written here before: that stays with it",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k2"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2"] },
+        { "do": "login", "id": "u2", "after": 3, "keys": ["k2"] },
+        { "do": "reset", "keys": [] },
+        { "do": "login", "id": "u1", "after": 60, "keys": ["k1"] }
+      ]
+    },
+    {
+      "case": "more keys than a request may show: the one that writes stays, and the oldest of the others goes",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k2"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k3"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2", "k3"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k4"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2", "k3", "k4"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k5"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2", "k3", "k4", "k5"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k6"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k3", "k4", "k5", "k6"] }
+      ]
     }
   ],
   "outbox": [

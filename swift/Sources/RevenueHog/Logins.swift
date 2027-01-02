@@ -180,7 +180,10 @@ extension HogClient {
         // person whose login gets lost counts twice.
         let login = Login(request: request, guest: guest)
         storage.inOneStep { storage.logins += [login] }
-        become(login)
+        let keysOfNew = Set(storage.keyOwners?[id]?.keys ?? [])
+        if person == .soon { guesses += 1 }
+        become(login, staying: person == .soon ? earlierKeys : [])
+        earlierKeys = keysOfNew
         loggedInAt = at
         messagesMayHaveChangedHands()
         return .login
@@ -188,8 +191,9 @@ extension HogClient {
 
     /// Makes the one who logged in the current user. The ID comes last: as long
     /// as it is not there, the next launch sees that something is missing, and
-    /// does all of this again.
-    private nonisolated func become(_ login: Login) {
+    /// does all of this again. `staying` are keys to messages that the previous ID
+    /// does not hand over.
+    private nonisolated func become(_ login: Login, staying: Set<String>) {
         // The appUserId sent on paywall fetches is how purchases join
         // experiment results; a cached answer from the old identity
         // would leave the new one unlinked.
@@ -198,7 +202,7 @@ extension HogClient {
         moveSessions(from: previous, to: login.userId, isSamePerson: true)
         // What they wrote as a guest stays theirs. Only before the first unlock
         // nothing can be read, and then nobody gets here.
-        storage.changeKeyOwners { $0.hand(from: previous, to: login.userId) }
+        storage.changeKeyOwners { $0.hand(from: previous, to: login.userId, staying: staying) }
         // Nobody may be taken for a guest because of the one who was here until
         // now.
         storage.guest = login.guest
@@ -216,7 +220,9 @@ extension HogClient {
         guard let login = storage.logins.last, login.userId != storage.userId,
               login.request.anonymousAppUserId == storage.anonymousId
         else { return }
-        become(login)
+        // What the previous ID had before is not known any more, so all of it stays.
+        let isGuess = login.request.previousReason == LoginRules.Person.soon.rawValue
+        become(login, staying: isGuess ? Set(storage.keyOwners?[storage.userId ?? ""]?.keys ?? []) : [])
     }
 
     /// The second half of `identify`: the server hears of it.

@@ -53,7 +53,7 @@ struct URLSessionTransport: Transport {
         return TransportResponse(
             status: http?.statusCode ?? 0,
             body: data,
-            retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
+            retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(Int.init).map { TimeInterval(max($0, 0)) }
         )
     }
 }

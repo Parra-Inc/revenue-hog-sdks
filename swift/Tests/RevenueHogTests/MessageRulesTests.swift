@@ -215,6 +215,6 @@ final class MessageRulesTests: XCTestCase {
         for n in 1...25 { owners.give(["k\(n)"], newest: nil, to: "u\(n)") }
         XCTAssertEqual(owners.map(\.id), (6...25).map { "u\($0)" })
         owners.give((1...9).map { "x\($0)" }, newest: nil, to: "u25")
-        XCTAssertEqual(owners["u25"]?.keys, ["k25", "x1", "x2", "x3", "x4"])
+        XCTAssertEqual(owners["u25"]?.keys, ["k25", "x6", "x7", "x8", "x9"])
     }
 }

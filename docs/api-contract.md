@@ -368,11 +368,16 @@ requests. What happens to them follows [the person behind an ID](#the-person-beh
 - **The same person gets another ID** (lines 2, 5 and 7): the keys move to the new ID,
   behind the ones it has on this device already. Nothing stays under the old ID. An
   app may give the same guest ID to the next person.
+- **Line 7 is only a guess**, and may be an app that changes the user without `reset()`.
+  The keys that the previous ID had on this device before it came stay with it, and the
+  screen starts over. Only what was written since then moves.
 - **Somebody else is here** (lines 6 and 8, and `reset()`): the keys stay under the ID
   of their owner. The next person gets a new one when they write, and the owner gets
   theirs back with their ID.
 
-The SDK keeps the keys of the last 20 people. Where nothing can be kept, feedback
+The SDK keeps the keys of the last 20 people. Of more than five keys the first one and
+the newest stay. A message that waits and whose key is lost is dropped, because nobody
+could see it or the answer. Where nothing can be kept, feedback
 goes out without a key, and messages do not go out.
 
 ### Writing
@@ -426,6 +431,10 @@ minute for one access key.
 
 What the team wrote is kept in memory only. What waits to be sent is in a file, without
 its key.
+
+An answer to `/threads` can be older than a message that arrived while it was on its way.
+So a thread that began after the question is kept, and only one that was known before it
+and is missing was deleted.
 
 The cases are in [messages.json](messages.json), and the tests of all three SDKs run
 them.

@@ -24,7 +24,8 @@ extension Array where Element == KeyOwner {
     mutating func give(_ keys: [String], newest: Date?, to id: String) {
         var owner = self[id] ?? KeyOwner(id: id, keys: [])
         for key in keys where !owner.keys.contains(key) { owner.keys.append(key) }
-        owner.keys = Array<String>(owner.keys.prefix(Self.mostKeys))
+        // The one that writes stays, and the oldest of the others go.
+        if owner.keys.count > Self.mostKeys { owner.keys.removeSubrange(1...(owner.keys.count - Self.mostKeys)) }
         owner.newest = [owner.newest, newest].compactMap { $0 }.max()
         removeAll { $0.id == id }
         append(owner)
@@ -34,11 +35,14 @@ extension Array where Element == KeyOwner {
     /// Somebody has another ID from now on: a guest who signs in. What they wrote
     /// goes with them, next to what the new ID has written here before. Nothing
     /// stays under the old one, which may be the ID that the app gives to
-    /// everybody who has not signed in on this device.
-    mutating func hand(from old: String, to new: String) {
-        guard old != new, let owner = self[old] else { return }
-        removeAll { $0.id == old }
-        give(owner.keys, newest: owner.newest, to: new)
+    /// everybody who has not signed in on this device. Except for the keys in
+    /// `staying`, which are somebody's who may be another person.
+    mutating func hand(from old: String, to new: String, staying: Set<String> = []) {
+        guard old != new, let index = firstIndex(where: { $0.id == old }) else { return }
+        let owner = self[index]
+        let moving = owner.keys.filter { !staying.contains($0) }
+        if moving.count == owner.keys.count { remove(at: index) } else { self[index].keys.removeAll(where: moving.contains) }
+        if !moving.isEmpty || staying.isEmpty { give(moving, newest: owner.newest, to: new) }
     }
 }
 
@@ -215,6 +219,18 @@ enum MessageRules {
         var bySeq = Dictionary(known.map { ($0.seq, $0) }) { _, later in later }
         for message in news { bySeq[message.seq] = message }
         return bySeq.values.sorted { $0.seq < $1.seq }
+    }
+
+    /// The list of threads after an answer. `asked` are the ones that were known when
+    /// the question went out. What came since then is newer than the answer, and a
+    /// thread that began since then is not missing because it was deleted.
+    static func list(_ mine: [ToldThread], with told: [ToldThread], asked: Set<String>) -> [ToldThread] {
+        let known = Dictionary(mine.map { ($0.id, $0) }) { first, _ in first }
+        let named = Set(told.map(\.id))
+        return told.map { thread in
+            guard let own = known[thread.id], (own.rev, own.last.seq) > (thread.rev, thread.last.seq) else { return thread }
+            return own
+        } + mine.filter { !named.contains($0.id) && !asked.contains($0.id) }
     }
 
     /// How many messages of the team were never on the screen.

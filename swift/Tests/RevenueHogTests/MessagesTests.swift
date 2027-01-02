@@ -28,7 +28,13 @@ final class MessagesTests: XCTestCase {
     }
 
     private func threads(_ threads: String..., on: Bool = true) -> MockTransport.Response {
-        .json(200, "{\"ok\":true,\"on\":\(on),\"replies\":true,\"team\":\"Acme\",\"threads\":[\(threads.joined(separator: ","))]}")
+        .json(200, list(threads, on: on))
+    }
+
+    private func list(_ threads: String...) -> String { list(threads, on: true) }
+
+    private func list(_ threads: [String], on: Bool) -> String {
+        "{\"ok\":true,\"on\":\(on),\"replies\":true,\"team\":\"Acme\",\"threads\":[\(threads.joined(separator: ","))]}"
     }
 
     private func thread(_ id: String, rev: Int, seen: Int = 0, unread: Int = 0, last: String) -> String {
@@ -189,8 +195,40 @@ final class MessagesTests: XCTestCase {
     /// A server that keeps saying so must not be asked forever.
     func testAServerThatOnlySaysGone() async {
         let transport = MockTransport(script: Array(repeating: .status(410), count: 50))
-        _ = await client(transport).sendMessage("Hi", in: "t1")
+        let client = client(transport)
+        _ = await client.sendMessage("Hi", in: "t1")
         XCTAssertEqual(transport.recorded.count, 2)
+        // The next start of the app is soon enough.
+        let next = await client.nextOutboxTry
+        XCTAssertNil(next)
+    }
+
+    /// With a full disk the message stays in the file after it has arrived.
+    func testWhatCannotBeCrossedOutIsNotSentOverAndOver() async throws {
+        let server = taking()
+        let client = client(server)
+        let folder = directory.path
+        server.onWrite = { try? FileManager.default.setAttributes([.posixPermissions: 0o500], ofItemAtPath: folder) }
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: folder) }
+        _ = await client.sendMessage("Hi", in: nil)
+        XCTAssertEqual(outbox.load().count, 1)
+        XCTAssertEqual(server.written.count, 1)
+        let next = await client.nextOutboxTry
+        XCTAssertNil(next)
+    }
+
+    /// Nobody could be shown it any more, and nobody could read the answer.
+    func testAMessageWithoutItsKeyIsForgotten() async {
+        let server = taking()
+        server.isOffline = true
+        let client = client(server)
+        _ = await client.sendMessage("Hi", in: nil)
+        secure.set(nil, forKey: "rh_message_keys")
+        server.isOffline = false
+        let before = server.written.count
+        await client.sendOutboxAgain()
+        XCTAssertEqual(server.written.count, before)
+        XCTAssertTrue(outbox.load().isEmpty)
     }
 
     /// Blocked people are not told.
@@ -277,7 +315,48 @@ final class MessagesTests: XCTestCase {
         XCTAssertEqual(news, MessageNews())
     }
 
+    /// An app that gives no `isGuest` and passes the next user's ID at once.
+    func testASecondIDInOneGoDoesNotShowWhatTheFirstOneWroteBefore() async throws {
+        let server = taking()
+        let client = client(server)
+        await client.identify(userId: "u1")
+        _ = await client.sendMessage("Mine", in: nil)
+        await client.reset()
+        await client.identify(userId: "u1")
+        server.list = list(thread("t1", rev: 1, last: told(1, "customer", "Mine")))
+        try await client.askForThreads()
+        let first = await client.messageNews()
+        XCTAssertEqual(first.threads.map(\.id), ["t1"])
+        server.isOffline = true
+        await client.identify(userId: "u2")
+        let second = await client.messageNews()
+        XCTAssertTrue(second.threads.isEmpty)
+        let keys = await client.storage.keyOwners?["u2"]?.keys ?? []
+        XCTAssertEqual(keys, [])
+    }
+
     // MARK: Reading
+
+    /// The list was asked for, and then the first message arrived.
+    func testALateListKeepsWhatWasWrittenMeanwhile() async throws {
+        let server = taking()
+        let gate = Gate()
+        server.list = list()
+        server.listGate = gate
+        let client = client(server)
+        let asked = Task { try await client.askForThreads() }
+        while !server.recorded.contains(where: { $0.url.path == HogClient.threadsPath }) { await Task.yield() }
+        _ = await client.sendMessage("Hi", in: nil)
+        gate.open()
+        try await asked.value
+        let news = await client.messageNews()
+        XCTAssertEqual(news.threads.map(\.id), ["t1"])
+        XCTAssertEqual(news.messages["t1"]?.map(\.text), ["Hi"])
+        // The next list knows of it. Without it, it was deleted.
+        try await client.askForThreads()
+        let after = await client.messageNews()
+        XCTAssertTrue(after.threads.isEmpty)
+    }
 
     func testReadingAThread() async throws {
         let transport = MockTransport(script: [
@@ -449,6 +528,10 @@ private final class HookedServer: Transport, @unchecked Sendable {
     private let thread: String
     var isOffline = false
     var gone: Set<String> = []
+    /// What it says about the threads, and what it waits for before it does.
+    var list: String?
+    var listGate: Gate?
+    var onWrite: () -> Void = {}
 
     init(thread: String) { self.thread = thread }
 
@@ -463,7 +546,12 @@ private final class HookedServer: Transport, @unchecked Sendable {
             return self.number
         }
         if isOffline { throw URLError(.notConnectedToInternet) }
+        if url.path == HogClient.threadsPath, let list {
+            await listGate?.wait()
+            return TransportResponse(status: 200, body: Data(list.utf8))
+        }
         guard url.path == HogClient.writePath else { return TransportResponse(status: 200, body: Data()) }
+        onWrite()
         let named = request.json["threadId"] as? String
         if let named, gone.contains(named) { return TransportResponse(status: 410, body: Data()) }
         let message: [String: Any] = [

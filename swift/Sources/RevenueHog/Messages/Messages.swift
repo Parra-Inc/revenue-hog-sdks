@@ -13,8 +13,7 @@ struct ToldThread: Decodable, Equatable {
 /// What is known of the messages of the person who uses the app. Only in memory:
 /// what the team wrote is nowhere on the device but on the screen.
 struct MessageBox {
-    /// Whose they are. The anonymous ID stays when a guest signs in, and is
-    /// another one as soon as somebody else may be here.
+    /// Whose they are (`HogClient.person`).
     var whose: String?
     var isOn = true
     var replies = false
@@ -132,11 +131,16 @@ extension HogClient {
 
     // MARK: Who and what
 
+    /// The anonymous ID stays when a guest signs in, and is another one as soon as
+    /// somebody else is here. After a second ID in one go it is only a guess that
+    /// this is the same person, and no reason to show what the first one wrote.
+    private var person: String { "\(storage.anonymousId) \(guesses)" }
+
     /// Starts over when somebody else may be here.
     private func sortOut() {
-        guard messageBox.whose != storage.anonymousId else { return }
+        guard messageBox.whose != person else { return }
         if messageBox.whose != nil { messageHub.forgetDrafts() }
-        messageBox = MessageBox(whose: storage.anonymousId)
+        messageBox = MessageBox(whose: person)
     }
 
     /// After a login or `reset()`: the screen and the number are about somebody
@@ -227,7 +231,7 @@ extension HogClient {
         let keys = myKeys
         let response = await exchange(path: path, keys: keys) { try? Payloads.encoder.encode(asking) }
         // Somebody else may be here by now, and may not see it.
-        guard whose == storage.anonymousId else { throw MessagesError.noAnswer }
+        guard whose == person else { throw MessagesError.noAnswer }
         let hadNoAnswer = messageBox.hadNoAnswer
         messageBox.hadNoAnswer = response == nil
         switch response?.status {
@@ -259,6 +263,8 @@ extension HogClient {
 
     /// The threads of the person who uses the app.
     func askForThreads() async throws {
+        sortOut()
+        let asked = Set(messageBox.threads.map(\.id))
         let answer: Threads
         do {
             answer = try await question(Self.threadsPath, asking())
@@ -267,11 +273,7 @@ extension HogClient {
             return
         }
         (messageBox.isOn, messageBox.replies, messageBox.isKnown) = (answer.on, answer.replies, true)
-        // What arrived while the answer was on its way is newer than the answer.
-        let known = Dictionary(messageBox.threads.map { ($0.id, $0) }) { first, _ in first }
-        messageBox.threads = answer.threads.map { thread in
-            if let mine = known[thread.id], mine.rev > thread.rev { mine } else { thread }
-        }
+        messageBox.threads = MessageRules.list(messageBox.threads, with: answer.threads, asked: asked)
         if let newest = answer.threads.map(\.last.at).max() { noteNewest(newest) }
         tellMessages()
         for thread in answer.threads { await repeatSeen(thread.id, server: thread.seenSeq) }
@@ -452,12 +454,14 @@ extension HogClient {
 
     private func passOutbox() async {
         nextOutboxTry?.cancel()
+        nextOutboxTry = nil
         var tries: [String: Int] = [:]
-        while !stopSwitch.isStopped, let message = MessageRules.next(of: outbox.load(), now: now()) {
+        while !isRetired, !stopSwitch.isStopped, let message = MessageRules.next(of: outbox.load(), now: now()) {
             // A thread that is gone costs a second try. Anything beyond is an
-            // error, and must not go on forever.
+            // error, and so is a file that does not change. The same message
+            // would go out forever, so it waits for the next start of the app.
             tries[message.clientId, default: 0] += 1
-            guard tries[message.clientId, default: 0] <= 2, await sendOut(message) else { break }
+            guard tries[message.clientId, default: 0] <= 2, await sendOut(message) else { return tellMessages() }
             tellMessages()
         }
         tellMessages()
@@ -465,7 +469,7 @@ extension HogClient {
     }
 
     private func tryOutboxLater() {
-        guard let due = MessageRules.first(of: outbox.load()).compactMap(MessageRules.due).min() else { return }
+        guard !isRetired, let due = MessageRules.first(of: outbox.load()).compactMap(MessageRules.due).min() else { return }
         let seconds = min(max(due.timeIntervalSince(now()), 0.5), 3_600)
         nextOutboxTry = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
@@ -478,13 +482,18 @@ extension HogClient {
     /// message would be next again.
     private func sendOut(_ message: OutgoingMessage) async -> Bool {
         guard let owner = owner(of: message.person) else {
-            // The Keychain has lost the key, or cannot be read.
-            let isReadable = storage.keyOwners != nil
-            return outbox.change { messages in
-                for index in messages.indices where messages[index].person == message.person {
-                    if isReadable { messages[index].isStopped = true } else { messages[index].rests = true }
+            guard storage.keyOwners != nil else {
+                // The Keychain cannot be read now.
+                return outbox.change { messages in
+                    for index in messages.indices where messages[index].person == message.person {
+                        messages[index].rests = true
+                    }
                 }
             }
+            // The key is lost, as on a phone that was set up from a backup. So nobody
+            // would see the message again, or the answer.
+            log.warn("a message is dropped, because its key is not there any more")
+            return outbox.change { $0.removeAll { $0.person == message.person } }
         }
         let isHere = owner.id == appUserId
         let isNew = OutgoingMessage.isNew(message.threadId)

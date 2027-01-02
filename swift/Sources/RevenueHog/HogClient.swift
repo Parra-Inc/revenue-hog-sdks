@@ -144,6 +144,11 @@ actor HogClient {
     var sendsOnceMore = false
     /// The next try after a failure.
     var nextOutboxTry: Task<Void, Never>?
+    /// The keys that the current ID had on this device before it came. They stay
+    /// with it when another ID follows in one go (`LoginRules.Person.soon`).
+    var earlierKeys: Set<String> = []
+    /// How often that has happened.
+    var guesses = 0
 
     // What the SDK records by itself: AutomaticEvents.swift, Sessions.swift,
     // Screens.swift, SignIns.swift and Purchases.swift extend this actor.

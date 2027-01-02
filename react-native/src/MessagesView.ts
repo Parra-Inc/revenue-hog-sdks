@@ -753,6 +753,7 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
           borderColor: look.line,
           borderRadius: 22,
           textAlignVertical: 'center',
+          textAlign: RN.I18nManager.isRTL ? 'right' : undefined,
         },
       }),
       h(

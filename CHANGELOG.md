@@ -3,7 +3,7 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
-## Unreleased
+## 0.15.0 (2027-01-01)
 
 ### Added
 - All SDKs: `startWithoutTracking`, for somebody who must not be tracked, such as a

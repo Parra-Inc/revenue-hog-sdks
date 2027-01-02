@@ -42,7 +42,7 @@ Then add `mavenLocal()` to your repositories and depend on it:
 ```kotlin
 // build.gradle.kts
 dependencies {
-    implementation("com.revenuehog:revenuehog-android:0.14.0")
+    implementation("com.revenuehog:revenuehog-android:0.15.0")
 }
 ```
 
@@ -156,7 +156,7 @@ SDK. To leave it out, exclude it. The SDK checks for it at runtime and
 runs unattested without it:
 
 ```kotlin
-implementation("com.revenuehog:revenuehog-android:0.14.0") {
+implementation("com.revenuehog:revenuehog-android:0.15.0") {
     exclude(group = "com.google.android.play", module = "integrity")
 }
 ```

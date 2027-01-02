@@ -3,6 +3,18 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## Unreleased
+
+### Added
+- All SDKs: `startWithoutTracking`, for somebody who must not be tracked, such as a
+  child or a person who said no. Call it instead of `configure`. The SDK makes no
+  install ID and no user, records nothing and attests nothing. Once per install it
+  sends the bundle ID and the platform, so that the dashboard can say how many
+  installs are not tracked, and nothing says why. If the SDK was running, it stops,
+  throws away what it had not sent and erases its IDs from the device. Needs a
+  server with `POST /untracked`; until yours has it, the SDK asks again at each
+  launch.
+
 ## 0.14.0 (2026-12-26)
 
 A purchase finds the Apple Ads install it came from, also in an app that needs

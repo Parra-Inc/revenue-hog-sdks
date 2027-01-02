@@ -84,6 +84,7 @@ the dashboard.
 | Feature | Swift | React Native | Android |
 |---|---|---|---|
 | `configure` (one line) | Yes | Yes | Yes |
+| `startWithoutTracking` (no ID, no events, one anonymous count) | Yes | Yes | Yes |
 | `identify`, `setAttributes`, `reset` | Yes | Yes | Yes |
 | `setUserProperties` (string, number, bool, string list; null clears) | Yes | Yes | Yes |
 | `attributePurchase` | Yes (`jws` optional) | Yes (`jws` optional) | Yes (Play token) |

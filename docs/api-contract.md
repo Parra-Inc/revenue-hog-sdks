@@ -17,6 +17,9 @@ POST /attest             iOS:     { keyId, attestation, challenge, bundleId }
                                     integrityToken, installId }
                          -> { deviceToken }
 
+POST /untracked          { bundleId, platform }
+                         -> { ok }
+
 POST /identify           { appUserId, bundleId, platform?, userHash?,
                            anonymousAppUserId?,
                            previousAppUserId?, previousReason?,
@@ -82,6 +85,24 @@ POST /links/open         { bundleId, id, host, key, platform?, openedAt?,
 leaving it out, but Android callers should always send it: without it the
 server only looks for App Store apps. The one exception is `/attribute`,
 which treats a long ID that is not all digits as a Play purchase token.
+
+## Installs without tracking
+
+`startWithoutTracking` calls `/untracked` and nothing else, once per install. The
+server adds one to a count per app, platform and day. It stores nothing about the
+request, so the count is not verified, and a request that is repeated counts again.
+
+The body has those two fields. Send nothing more: no `Authorization`, no ID, no
+version, no device or locale, and no reason. A reason such as an age would itself
+be a fact about a person. The HTTP client of the system adds some of that by
+itself, so the SDKs replace its `User-Agent` and, on iOS, its `Accept-Language`, and
+send no cookies. `X-RevenueHog-SDK` is the one header of our own.
+
+A bundle ID that the server does not know, or that it cannot assign to one account,
+gets `200 { ok: true }` and is counted nowhere.
+
+The SDK remembers a success with a plain flag on the device. After a failure it
+tries again at the next launch.
 
 ## Authentication
 

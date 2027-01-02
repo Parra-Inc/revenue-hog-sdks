@@ -74,6 +74,20 @@ export function detectDevice(): DeviceContext {
     // not installed
   }
 
+  if (!context.deviceModel) {
+    try {
+      // The exact model on iOS ("iPhone18,3"), the name on Android, which has no model ID.
+      const expoDevice = require('expo-device') as {
+        modelId?: string | null;
+        modelName?: string | null;
+      };
+      const model = expoDevice?.modelId || expoDevice?.modelName;
+      if (model) context.deviceModel = model;
+    } catch {
+      // not installed
+    }
+  }
+
   try {
     const locale = Intl.DateTimeFormat().resolvedOptions().locale;
     if (locale) context.locale = locale;

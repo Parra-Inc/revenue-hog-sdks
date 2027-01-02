@@ -60,7 +60,9 @@ Optional packages, detected when present and never required:
   relaunches. Install it for production (see [Storage](#storage)).
 - `expo-application` supplies your bundle ID and app version.
 - `react-native-device-info` supplies the bundle ID, app version and
-  device model. It is the only source of the device model.
+  device model.
+- `expo-device` supplies the device model when `react-native-device-info` is
+  not installed (0.16.0 and later).
 - `react-native-iap` or `expo-iap` enables automatic purchase attribution,
   records cancelled and failed purchases, and brings the Android churn
   survey trigger.
@@ -1116,7 +1118,7 @@ next UTC day.
 - **Nothing shows up**: check that the bundle ID matches an app in your
   RevenueHog org. Set `logLevel: 'debug'` to see queueing and network
   errors. A request that succeeds logs nothing.
-- **No device model on customer profiles**: install
+- **No device model on customer profiles**: install `expo-device` or
   `react-native-device-info`.
 - **Customer rows labeled unverified**: the install did not enroll. That is
   expected in Expo Go, on a simulator or an emulator, and in a binary built

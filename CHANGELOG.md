@@ -23,6 +23,8 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   and `useUnreadMessages()` gives the number. `messageThreads`, `messages`,
   `sendMessage`, `markSeen` and `onUnreadMessages` are there for a screen of your own.
   Needs a new native build.
+- React Native: the device model also comes from `expo-device`, for apps without
+  `react-native-device-info`.
 
 ### Changed
 - All SDKs: your team can answer what was sent with `sendFeedback`. The person reads the

@@ -201,6 +201,9 @@ struct AttestResponse: Decodable {
 struct PendingRequest: Codable, Equatable {
     var path: String
     var body: Data
+    /// The mark of the access key it goes out with (`AccessKey.mark`). The key
+    /// itself stays in the Keychain.
+    var access: String?
 
     var isEventBatch: Bool { path == HogClient.eventsPath }
     var isLinkTap: Bool { path == HogClient.linkTapPath }

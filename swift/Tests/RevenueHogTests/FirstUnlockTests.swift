@@ -252,5 +252,20 @@ final class FirstUnlockTests: XCTestCase {
         ]
         XCTAssertEqual(SecItemCopyMatching(login as CFDictionary, nil), errSecItemNotFound)
     }
+
+    /// These tests have no Keychain, like an app for the Mac that is not signed.
+    func testWhatIsKeptIsFoundAgain() {
+        let service = "dev.revenuehog.tests"
+        let store = KeychainStore(service: service)
+        defer {
+            store.set(nil, forKey: "rh_message_keys")
+            UserDefaults.standard.removePersistentDomain(forName: service)
+        }
+        XCTAssertTrue(store.keep("first", forKey: "rh_message_keys"))
+        XCTAssertTrue(store.keep("second", forKey: "rh_message_keys"))
+        XCTAssertEqual(store.find("rh_message_keys", orKeep: "fresh"), .value("second"))
+        store.set(nil, forKey: "rh_message_keys")
+        XCTAssertEqual(store.find("rh_message_keys", orKeep: "fresh"), .value("fresh"))
+    }
     #endif
 }

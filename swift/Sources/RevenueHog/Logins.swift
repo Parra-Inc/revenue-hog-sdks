@@ -182,6 +182,7 @@ extension HogClient {
         storage.inOneStep { storage.logins += [login] }
         become(login)
         loggedInAt = at
+        messagesMayHaveChangedHands()
         return .login
     }
 
@@ -193,7 +194,11 @@ extension HogClient {
         // experiment results; a cached answer from the old identity
         // would leave the new one unlinked.
         storage.paywallCache = [:]
-        moveSessions(from: storage.userId ?? storage.anonymousId, to: login.userId, isSamePerson: true)
+        let previous = storage.userId ?? storage.anonymousId
+        moveSessions(from: previous, to: login.userId, isSamePerson: true)
+        // What they wrote as a guest stays theirs. Only before the first unlock
+        // nothing can be read, and then nobody gets here.
+        storage.changeKeyOwners { $0.hand(from: previous, to: login.userId) }
         // Nobody may be taken for a guest because of the one who was here until
         // now.
         storage.guest = login.guest
@@ -313,6 +318,7 @@ extension HogClient {
     /// appUserId they were created with and still deliver.
     func reset() {
         startOver()
+        messagesMayHaveChangedHands()
         log.info("reset, new anonymous id issued")
     }
 

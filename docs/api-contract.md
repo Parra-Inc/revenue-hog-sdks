@@ -67,8 +67,25 @@ POST /properties         { appUserId, bundleId, platform?, userHash?,
                                               | string[] | null } }
                          -> { ok, stored, dropped?, rejectedKeys?, readOnly? }
 POST /feedback           { bundleId, kind, message, platform?, appUserId?, anonymousAppUserId?,
-                           rating?, data?, metadata? }
+                           rating?, data?, metadata?, clientId? }
                          -> { ok, id }
+
+POST /messages           { bundleId, clientId, message, platform?, appUserId?,
+                           anonymousAppUserId?, userHash?, threadId?, kind?,
+                           metadata? }
+                         -> { ok, threadId?, replies?, message? }
+POST /threads            { bundleId, platform?, appUserId?, userHash? }
+                         -> { ok, on, replies, team,
+                              threads: [{ id, rev, seenSeq, unread, last }] }
+POST /threads/messages   { bundleId, threadId, after?, platform?, appUserId?,
+                           userHash? }
+                         -> { ok, on, replies, rev, seenSeq, messages }
+POST /threads/seen       { bundleId, threadId, seq, platform?, appUserId?,
+                           userHash? }
+                         -> { ok }
+                         a message is { id, seq, author, body, at, deleted,
+                                        clientId }
+
 POST /adservices         { bundleId, installId, token, platform?, environment?,
                            appVersion?, storefront? }
                          -> { ok }
@@ -232,6 +249,7 @@ per org each, so that busy hours never crowd out purchases.
 `/attest` and `/attest/challenge` allow 10 per IP each. `/feedback` also
 allows 1 per attested device, or 1 per client IP and bundle ID when
 unattested, and an app keeps at most 200 unattested feedback items a day.
+Messages have limits of their own, see [Messages](#messages).
 
 ## Replays
 
@@ -247,7 +265,8 @@ A request whose response was lost may be sent again. What happens then:
 | `/events` | Ignored for events that carry the same `id` (0.11.0 and later), stored again without one. `sessions` are totals, and the highest numbers win. `widgets` and `screens` come from the later copy: the one with more sessions, or with as many and more seconds. |
 | `/properties` | Merged. The last write for a key wins. |
 | `/links/open` | Ignored when it carries the same `id` |
-| `/feedback` | Stored again |
+| `/feedback` | Ignored when it carries the same `clientId` and the same access key (0.16.0 and later), stored again without one |
+| `/messages` | Ignored when it carries the same `clientId`. The answer is the one of the first. |
 | `/paywall/impression` | Counted again |
 
 ## Logins
@@ -306,9 +325,10 @@ run them.
   login is the last thing it gives up.
 - The SDK writes a login down before it changes the user. If the app ends in
   between, the next launch finishes it and sends it.
-- `/open`, `/feedback` and `/paywall` do not wait for a login. They carry the user
-  of the moment they were called. The first two send `anonymousAppUserId` with it,
-  so the login can still find a user they created.
+- `/open`, `/feedback`, `/messages` and `/paywall` do not wait for a login. They carry
+  the user of the moment they were called, and a message that waited carries the one
+  who has its key by then. The first three send `anonymousAppUserId` with it, so the
+  login can still find a user they created.
 - `/identify`, `/attribute`, `/properties`, `/churn-survey/response` and
   `/links/open` may arrive twice, so the SDK writes them into the queue before it
   sends them (0.13.0 and later). They leave the queue once the server has them. They go out in the order of
@@ -318,6 +338,97 @@ run them.
   one.
 - A purchase counts as reported once the queue or the server has it. Until then the
   next launch reports it again.
+
+## Messages
+
+What somebody writes to the team, and what the team answers (0.16.0 and later). A
+thread is one subject. Feedback sent with an access key is the first message of one.
+
+### The access key
+
+A user ID proves nothing, because anybody can send one. So the SDK makes a key when
+somebody writes for the first time: 32 random bytes, base64url without padding, which
+is 43 characters. Every request about messages shows it, and so does `/feedback`:
+
+```
+X-RevenueHog-Access-Key: <key>[,<key>...]
+```
+
+The server keeps a hash of it and opens the threads that were begun with that key. A
+valid `userHash` opens all threads of that user as well, on every device. A thread
+that is somebody else's and one that does not exist get the same answer, `410`.
+
+Up to five keys may stand there. The first one is for what is written now, and each
+opens what was begun with it.
+
+The SDK keeps the keys where it keeps its credentials, each under the ID of its
+owner, the anonymous one before a login. They never appear in a log or in a file with
+requests. What happens to them follows [the person behind an ID](#the-person-behind-an-id):
+
+- **The same person gets another ID** (lines 2, 5 and 7): the keys move to the new ID,
+  behind the ones it has on this device already. Nothing stays under the old ID. An
+  app may give the same guest ID to the next person.
+- **Somebody else is here** (lines 6 and 8, and `reset()`): the keys stay under the ID
+  of their owner. The next person gets a new one when they write, and the owner gets
+  theirs back with their ID.
+
+The SDK keeps the keys of the last 20 people. Where nothing can be kept, feedback
+goes out without a key, and messages do not go out.
+
+### Writing
+
+`clientId` is a UUID that the SDK makes, so a message that is sent twice is stored
+once. Without `threadId` the message begins a thread, and only then `kind` (as on
+`/feedback`, `question` if left out) and `metadata` count. `message` is at most 5,000
+characters, counted in UTF-16 units.
+
+A message is written down before it is sent, and the screen shows it at once:
+
+| Answer | What the SDKs do |
+|---|---|
+| `200` with `message` | The team has it. |
+| `200` without `message` | Done, and shown as sent. Nobody gets to see it: the team blocked this person, who is not told. |
+| `403` `messages_off` | The app takes no messages. The text stays, and the next start of the app tries again. `reason` is for the console. |
+| `410` `gone` | The thread was deleted. The same text begins a new one, and what waits behind it goes along. |
+| `429` with `retry-after` | Not before that time, also when the app is opened. |
+| `429` without it, `5xx`, no answer | Again after 2, 10 and 60 seconds, then whenever the app is opened. |
+| Anything else | "Not sent". Only the person sends it again. |
+
+After a week a message that did not arrive is "Not sent", too, with a button. Within a
+thread the messages keep their order, so a later one waits for the one before it. At
+most 50 wait for one person.
+
+Limits, for one access key: 10 messages a minute, 1 new thread a minute and 100
+messages a day. Without an attested device or a `userHash` also 10 a minute per client
+IP and app, and 200 a day for the app.
+
+### Reading
+
+`/threads` lists at most 50, the one with the newest message first. `last` is that
+message with at most 300 characters. `on` is false when the app takes no new messages,
+and `replies` is false when nobody can answer in the app. A screen says so.
+
+`rev` goes up with each change in a thread. `/threads/messages` answers with everything
+that changed after the `rev` in `after`, at most 300 messages, the oldest first. `seq`
+is the number of a message in its thread, and the order. A message that comes again
+replaces the one with its number. With `deleted` it has no text any more and
+disappears. `author` is `customer` or `team`. `clientId` is only there for messages of
+the customer.
+
+`seq` on `/threads/seen` is the highest number that was on the screen for a second while
+the app was in front. It only goes up. Unread are the messages of the team above it.
+
+**When the SDKs ask.** Once when the app is opened, if it shows messages or their number,
+and this person wrote or got an answer in the last 60 days. While the screen is open,
+every 3 seconds at first, every 10 when nothing came or went for 30 seconds, and every 30
+after two minutes. Nobody else causes a request. Reading is limited to 30 requests a
+minute for one access key.
+
+What the team wrote is kept in memory only. What waits to be sent is in a file, without
+its key.
+
+The cases are in [messages.json](messages.json), and the tests of all three SDKs run
+them.
 
 ## Limits
 
@@ -416,7 +527,8 @@ is dropped with the reason `switched_off`.
 **Feedback.** `kind` is `bug`, `idea`, `question` or `praise`. `message`
 is required, at most 5,000 characters. `rating` is an integer from 1 to 5.
 `data` and `metadata` are objects of at most 8,192 bytes each. Any
-violation rejects the request with `400`.
+violation rejects the request with `400`. With an access key and a `clientId` the
+team can answer it, see [Messages](#messages).
 
 **Churn survey.** The survey object is:
 

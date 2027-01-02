@@ -11,6 +11,9 @@ protocol KeyValueStore: Sendable {
     /// The value under `key`. When there is none, `fresh` becomes it.
     func find(_ key: String, orKeep fresh: String) -> Found
 
+    /// Writes a value that `find` reads. False when that did not work.
+    func keep(_ value: String, forKey key: String) -> Bool
+
     /// Whether no answer for `key` means that there is none.
     func isSure(of key: String) -> Bool
 }
@@ -30,6 +33,11 @@ extension KeyValueStore {
         if let value = get(key) { return .value(value) }
         set(fresh, forKey: key)
         return get(key).map(Found.value) ?? .unreadable
+    }
+
+    func keep(_ value: String, forKey key: String) -> Bool {
+        set(value, forKey: key)
+        return get(key) == value
     }
 
     func isSure(of key: String) -> Bool { true }
@@ -79,7 +87,8 @@ final class DefaultsStore: KeyValueStore, @unchecked Sendable {
 
 #if canImport(Security)
 /// Keychain-backed store for the values worth protecting: the device token,
-/// the App Attest key id, and the install id. Generic passwords under one
+/// the App Attest key id, the install id, and the keys to the messages of the
+/// people who use the app. Generic passwords under one
 /// service, no access group, `AfterFirstUnlockThisDeviceOnly` and explicitly
 /// non-synchronizable: everything here is DEVICE state — App Attest keys are
 /// hardware-bound, and a synced or restored installId would clone one
@@ -138,12 +147,25 @@ final class KeychainStore: KeyValueStore, @unchecked Sendable {
             DefaultsStore(suiteName: service).set(nil, forKey: DefaultsStore.ownName(key))
             return
         }
-        if add(value, forKey: key) == errSecDuplicateItem {
-            SecItemUpdate(
-                baseQuery(key) as CFDictionary,
-                [kSecValueData as String: Data(value.utf8)] as CFDictionary
-            )
-        }
+        write(value, forKey: key)
+    }
+
+    /// Goes where `find` looks, also when there is no Keychain. `set` does not,
+    /// so that no device token ends up in the settings.
+    func keep(_ value: String, forKey key: String) -> Bool {
+        let status = write(value, forKey: key)
+        guard status == errSecMissingEntitlement else { return status == errSecSuccess }
+        return DefaultsStore(suiteName: service).keep(value, forKey: DefaultsStore.ownName(key))
+    }
+
+    @discardableResult
+    private func write(_ value: String, forKey key: String) -> OSStatus {
+        let status = add(value, forKey: key)
+        guard status == errSecDuplicateItem else { return status }
+        return SecItemUpdate(
+            baseQuery(key) as CFDictionary,
+            [kSecValueData as String: Data(value.utf8)] as CFDictionary
+        )
     }
 
     private func add(_ value: String, forKey key: String) -> OSStatus {
@@ -200,7 +222,7 @@ struct Storage: Sendable {
         "rh_event_buffer", "rh_adservices_sent", "rh_automatic_off", "rh_automatic_limits", "rh_link_domains",
         "rh_sessions", "rh_permission_statuses",
     ]
-    static let secureKeys = ["rh_device_token", "rh_attest_key_id", "rh_install_id"]
+    static let secureKeys = ["rh_device_token", "rh_attest_key_id", "rh_install_id", "rh_message_keys"]
     /// What the app said about automatic events. It is a wish, and says nothing
     /// about who uses the app.
     static let keptKeys = ["rh_automatic_enabled"]
@@ -294,6 +316,27 @@ struct Storage: Sendable {
     }
 
     private var install: Found { secure.find("rh_install_id", orKeep: UUID().uuidString) }
+
+    /// The keys to the messages of everybody who wrote on this device. They stay
+    /// at `reset()`, each under the ID of its owner. Nil when the Keychain cannot
+    /// be read.
+    var keyOwners: [KeyOwner]? {
+        guard case .value(let text) = secure.find("rh_message_keys", orKeep: "[]") else { return nil }
+        return (try? JSONDecoder().decode([KeyOwner].self, from: Data(text.utf8))) ?? []
+    }
+
+    /// Returns whether the keys are written down the way `change` left them.
+    @discardableResult
+    func changeKeyOwners(_ change: (inout [KeyOwner]) -> Void) -> Bool {
+        inOneStep {
+            guard let before = keyOwners else { return false }
+            var owners = before
+            change(&owners)
+            guard owners != before else { return true }
+            guard let data = try? JSONEncoder().encode(owners) else { return false }
+            return secure.keep(String(decoding: data, as: UTF8.self), forKey: "rh_message_keys")
+        }
+    }
 
     /// False when nobody has unlocked the device since it started. Without a
     /// Keychain the settings decide.

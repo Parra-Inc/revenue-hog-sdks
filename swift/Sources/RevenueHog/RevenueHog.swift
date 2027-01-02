@@ -149,6 +149,7 @@ public enum RevenueHog {
         }
         // At every launch: an earlier one may have tracked, or had no access yet.
         install.erase()
+        MessageHub.shared.tell(MessageNews())
         guard offReason == nil else { return }
         install.log.info("started without tracking")
         let before = untrackedReport
@@ -431,17 +432,17 @@ public enum RevenueHog {
 
     /// Waits until the calls made so far have taken effect. False when they
     /// cannot yet, before the first unlock, and then the app must not wait.
-    private static func settled(_ client: HogClient) async -> Bool {
+    static func settled(_ client: HogClient) async -> Bool {
         guard await client.isUnlocked() else { return false }
         await client.mailbox.settle()
         return true
     }
 
-    private static let lockedReason = "nobody has unlocked the device since it started"
+    static let lockedReason = "nobody has unlocked the device since it started"
 
     /// Synchronous so it is callable from async contexts without holding
     /// the lock across a suspension point.
-    private static func currentClient() -> HogClient? {
+    static func currentClient() -> HogClient? {
         lock.lock()
         defer { lock.unlock() }
         return client

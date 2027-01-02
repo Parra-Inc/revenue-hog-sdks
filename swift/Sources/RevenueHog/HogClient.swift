@@ -131,6 +131,20 @@ actor HogClient {
     /// tests have no Firebase.
     let guestAccount: @Sendable (String) -> Bool?
 
+    // Messages between the person and the team: Messages.swift extends this
+    // actor.
+
+    let outbox: Outbox
+    var messageBox = MessageBox()
+    /// Who hears what is new. Injectable, so that tests do not share it.
+    let messageHub: MessageHub
+    /// The pass through the outbox under way, and whether somebody asked for
+    /// another one since it began.
+    var outboxTask: Task<Void, Never>?
+    var sendsOnceMore = false
+    /// The next try after a failure.
+    var nextOutboxTry: Task<Void, Never>?
+
     // What the SDK records by itself: AutomaticEvents.swift, Sessions.swift,
     // Screens.swift, SignIns.swift and Purchases.swift extend this actor.
 
@@ -179,8 +193,10 @@ actor HogClient {
         capture: AutomaticCapturing = AutomaticCapture.shared,
         recordsAutomaticEvents: Bool = AutomaticCapture.isSupported,
         sessionProcess: SessionProcess = .current,
+        messageHub: MessageHub = .shared,
         log: Logger? = nil
     ) {
+        self.messageHub = messageHub
         self.capture = capture
         self.sessionProcess = sessionProcess
         self.storeEnvironmentSource = storeEnvironmentSource
@@ -218,7 +234,9 @@ actor HogClient {
         self.now = now
         let log = log ?? Logger(level: options.logLevel)
         self.log = log
-        self.queue = DiskQueue(directory: queueDirectory ?? DiskQueue.standardDirectory, stopSwitch: stopSwitch)
+        let directory = queueDirectory ?? DiskQueue.standardDirectory
+        self.queue = DiskQueue(directory: directory, stopSwitch: stopSwitch)
+        self.outbox = Outbox(directory: directory, stopSwitch: stopSwitch)
         self.attestation = Attestation(
             service: attestService,
             transport: transport,
@@ -261,6 +279,7 @@ actor HogClient {
         // active yet gets it from the "became active" notification.
         if await isForeground() {
             await sendDailyOpen()
+            await lookForMessages()
         } else {
             log.debug("launched in the background, open ping waits for the foreground")
         }
@@ -277,6 +296,7 @@ actor HogClient {
         await flushEvents(sessionsAlone ? .alsoAlone : .withEvents)
         // Else the queue has just been tried.
         if !loginWaits { await flush() }
+        await sendOutboxAgain()
     }
 
     /// One `POST /api/sdk/v1/open` per device per UTC day (and one more
@@ -469,7 +489,9 @@ actor HogClient {
                 guard removeHead(item) else { return }
                 continue
             }
-            guard await deliver(path: item.path, attempts: attempts, body: { currentBody(of: item) }) else { return }
+            let keys = item.access.map(keysForRequest) ?? []
+            guard await deliver(path: item.path, attempts: attempts, keys: keys, body: { currentBody(of: item) })
+            else { return }
             if item.path == Self.adServicesPath { storage.adServicesSent = true }
             guard removeHead(item) else { return }
         }
@@ -757,8 +779,8 @@ actor HogClient {
     /// Keeps a request that could not be delivered for the next flush.
     /// Returns whether it was kept.
     @discardableResult
-    func enqueue(_ path: String, _ body: Data) -> Bool {
-        guard queue.append(PendingRequest(path: path, body: body)) else {
+    func enqueue(_ path: String, _ body: Data, access: String? = nil) -> Bool {
+        guard queue.append(PendingRequest(path: path, body: body, access: access)) else {
             log.warn("\(path) not queued: the queue is full or cannot be written")
             return false
         }
@@ -788,47 +810,58 @@ actor HogClient {
     /// `body` is asked right before every attempt, because automatic events can
     /// be switched off while a request waits. Nil means that nothing of it may
     /// be sent any more, which is as good as delivered.
-    func deliver(path: String, attempts: Int, body: () -> Data?) async -> Bool {
-        await deliverResponse(path: path, attempts: attempts, body: body) != nil
+    func deliver(path: String, attempts: Int, keys: [String] = [], body: () -> Data?) async -> Bool {
+        await deliverResponse(path: path, attempts: attempts, keys: keys, body: body) != nil
     }
 
     /// The final response when delivered (2xx) or permanently rejected
     /// (anything the server will never accept); nil when the request should
     /// be queued and retried later (network error, 429, 5xx).
-    func deliverResponse(path: String, attempts: Int, body: () -> Data?) async -> TransportResponse? {
-        let url = options.baseURL.appendingPathComponent(path)
-        var attempt = 0
-        while attempt < attempts {
-            let headers = await requestHeaders()
-            guard let body = body() else { return TransportResponse(status: 204, body: Data()) }
-            do {
-                let response = try await transport.post(url: url, body: body, headers: headers)
-                switch response.status {
-                case 200..<300:
-                    if path == Self.openPath || path == Self.eventsPath { noteAutomaticOff(in: response.body) }
-                    return response
-                case 401:
-                    guard headers["Authorization"] != nil else {
-                        log.error("401 from \(path) while unattested, dropped")
-                        return response // never accepted; don't retry forever
-                    }
-                    handleUnauthorized()
-                    continue // resend with refreshed auth; bounded by handleUnauthorized
-                case 429, 500..<600:
-                    log.warn("\(response.status) from \(path), backing off")
-                default:
-                    log.error("\(response.status) from \(path), dropped")
-                    return response
-                }
-            } catch {
-                log.debug("network error on \(path): \(error.localizedDescription)")
-            }
-            attempt += 1
-            if attempt < attempts {
-                try? await Task.sleep(nanoseconds: UInt64(backoff(attempt - 1) * 1_000_000_000))
+    func deliverResponse(
+        path: String, attempts: Int, keys: [String] = [], body: () -> Data?
+    ) async -> TransportResponse? {
+        for attempt in 0..<attempts {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(backoff(attempt - 1) * 1_000_000_000)) }
+            guard let response = await exchange(path: path, keys: keys, body: body) else { continue }
+            switch response.status {
+            case 200..<300:
+                if path == Self.openPath || path == Self.eventsPath { noteAutomaticOff(in: response.body) }
+                return response
+            case 401:
+                log.error("401 from \(path) while unattested, dropped")
+                return response // never accepted; don't retry forever
+            case 429, 500..<600:
+                log.warn("\(response.status) from \(path), backing off")
+            default:
+                log.error("\(response.status) from \(path), dropped")
+                return response
             }
         }
         return nil
+    }
+
+    static let accessKeyHeader = "X-RevenueHog-Access-Key"
+
+    /// One try, and another one right away when the server no longer takes the
+    /// device token. Nil when nobody answered. `keys` open what was written with
+    /// them (`AccessKey`).
+    func exchange(path: String, keys: [String] = [], body: () -> Data?) async -> TransportResponse? {
+        let url = options.baseURL.appendingPathComponent(path)
+        while true {
+            var headers = await requestHeaders()
+            if !keys.isEmpty { headers[Self.accessKeyHeader] = keys.joined(separator: ",") }
+            guard let body = body() else { return TransportResponse(status: 204, body: Data()) }
+            do {
+                let response = try await transport.post(url: url, body: body, headers: headers)
+                guard response.status == 401, headers["Authorization"] != nil else { return response }
+                handleUnauthorized()
+                // Again with fresh credentials. `handleUnauthorized` sees to it
+                // that this ends.
+            } catch {
+                log.debug("network error on \(path): \(error.localizedDescription)")
+                return nil
+            }
+        }
     }
 }
 

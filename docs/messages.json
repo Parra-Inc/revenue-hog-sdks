@@ -1,0 +1,197 @@
+{
+  "about": "What the three SDKs do alike with messages between a customer and the team. Their tests run these cases. See 'Messages' in api-contract.md. Times are seconds from the start of a case.",
+  "limits": { "characters": 5000, "outgoing": 50, "keys": 5, "pauses": [2, 10, 60], "triesFor": 604800, "asksFor": 5184000 },
+  "keys": [
+    {
+      "case": "a guest writes, signs in and goes on with the same key",
+      "steps": [
+        { "do": "write", "keys": ["k1"] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "login", "id": "u1", "keys": ["k1"] },
+        { "do": "write", "keys": ["k1"] }
+      ]
+    },
+    {
+      "case": "nobody has a key who has not written",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "reset", "keys": [] }
+      ]
+    },
+    {
+      "case": "the next person on the phone gets another key, and the first one's comes back with them",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k2"] },
+        { "do": "reset", "keys": [] },
+        { "do": "login", "id": "u2", "keys": [] },
+        { "do": "write", "keys": ["k3"] },
+        { "do": "reset", "keys": [] },
+        { "do": "login", "id": "u1", "keys": ["k1"] }
+      ]
+    },
+    {
+      "case": "another user without a reset is another person",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "login", "id": "u2", "after": 60, "keys": [] },
+        { "do": "write", "keys": ["k2"] },
+        { "do": "login", "id": "u1", "after": 60, "keys": ["k1"] }
+      ]
+    },
+    {
+      "case": "signed out, wrote that the sign-in fails, signed in: both are theirs, and the user's key writes",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "reset", "keys": [] },
+        { "do": "write", "keys": ["k2"] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2"] },
+        { "do": "write", "keys": ["k1", "k2"] },
+        { "do": "reset", "keys": [] },
+        { "do": "login", "id": "u1", "keys": ["k1", "k2"] }
+      ]
+    },
+    {
+      "case": "a guest of the app signs in, and the app gives the same guest's ID to the next one",
+      "steps": [
+        { "do": "login", "id": "g1", "isGuest": true, "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "login", "id": "u1", "after": 60, "keys": ["k1"] },
+        { "do": "login", "id": "g1", "isGuest": true, "after": 60, "keys": ["k1"] },
+        { "do": "reset", "keys": [] },
+        { "do": "login", "id": "g1", "isGuest": true, "keys": [] }
+      ]
+    },
+    {
+      "case": "a guest after somebody with an account is somebody new",
+      "steps": [
+        { "do": "login", "id": "u1", "keys": [] },
+        { "do": "write", "keys": ["k1"] },
+        { "do": "login", "id": "g1", "isGuest": true, "after": 60, "keys": [] },
+        { "do": "login", "id": "u1", "after": 60, "keys": ["k1"] }
+      ]
+    },
+    {
+      "case": "two IDs in one go are one person",
+      "steps": [
+        { "do": "write", "keys": ["k1"] },
+        { "do": "login", "id": "x1", "keys": ["k1"] },
+        { "do": "login", "id": "u1", "after": 3, "keys": ["k1"] }
+      ]
+    }
+  ],
+  "outbox": [
+    {
+      "case": "sent at once",
+      "steps": [ { "at": 0, "status": 200, "message": true, "state": null } ]
+    },
+    {
+      "case": "accepted and not kept, which nobody is told",
+      "steps": [ { "at": 0, "status": 200, "state": null } ]
+    },
+    {
+      "case": "no connection: again after 2, 10 and 60 seconds, and then when the app is opened",
+      "steps": [
+        { "at": 0, "status": null, "state": "sending", "next": 2 },
+        { "at": 2, "status": 503, "state": "sending", "next": 12 },
+        { "at": 12, "status": null, "state": "sending", "next": 72 },
+        { "at": 72, "status": null, "state": "waiting", "next": null },
+        { "at": 500, "opened": true, "state": "sending", "next": 500 },
+        { "at": 500, "status": null, "state": "sending", "next": 502 },
+        { "at": 501, "opened": true, "state": "sending", "next": 501 },
+        { "at": 501, "status": 200, "message": true, "state": null }
+      ]
+    },
+    {
+      "case": "the server says when, and opening the app does not make it sooner",
+      "steps": [
+        { "at": 0, "status": 429, "retryAfter": 3600, "state": "waiting", "next": 3600 },
+        { "at": 60, "opened": true, "state": "waiting", "next": 3600 },
+        { "at": 3600, "status": 200, "message": true, "state": null }
+      ]
+    },
+    {
+      "case": "too many requests, and the server does not say for how long",
+      "steps": [ { "at": 0, "status": 429, "state": "sending", "next": 2 } ]
+    },
+    {
+      "case": "the app takes no messages: the text stays, and goes out once it does",
+      "steps": [
+        { "at": 0, "status": 403, "state": "waiting", "next": null },
+        { "at": 90, "opened": true, "state": "sending", "next": 90 },
+        { "at": 90, "status": 200, "message": true, "state": null }
+      ]
+    },
+    {
+      "case": "the thread is gone: the same text opens a new one",
+      "steps": [
+        { "at": 0, "status": 410, "state": "sending", "next": 0, "opensNew": true },
+        { "at": 0, "status": 200, "message": true, "state": null }
+      ]
+    },
+    {
+      "case": "never taken: only the person sends it again",
+      "steps": [
+        { "at": 0, "status": 400, "state": "notSent", "next": null },
+        { "at": 9, "opened": true, "state": "notSent", "next": null },
+        { "at": 20, "tapped": true, "state": "sending", "next": 20 }
+      ]
+    },
+    {
+      "case": "given up after a week, and another week when the person wants it",
+      "steps": [
+        { "at": 0, "status": null, "state": "sending", "next": 2 },
+        { "at": 604800, "opened": true, "state": "sending", "next": 604800 },
+        { "at": 604801, "opened": true, "state": "notSent", "next": null },
+        { "at": 700000, "tapped": true, "state": "sending", "next": 700000 },
+        { "at": 1300000, "opened": true, "state": "sending", "next": 1300000 }
+      ]
+    }
+  ],
+  "order": [
+    { "case": "in the order they were written", "outbox": [ { "id": "a", "thread": "t1" }, { "id": "b", "thread": "t1" } ], "next": "a" },
+    { "case": "a later one waits for the one before it", "outbox": [ { "id": "a", "thread": "t1", "rests": true }, { "id": "b", "thread": "t1" } ], "next": null },
+    { "case": "another thread does not", "outbox": [ { "id": "a", "thread": "t1", "rests": true }, { "id": "b", "thread": "t2" } ], "next": "b" },
+    { "case": "nor what somebody else wrote", "outbox": [ { "id": "a", "thread": "new:a", "rests": true }, { "id": "b", "thread": "new:a", "person": "u2" } ], "next": "b" },
+    { "case": "one that was given up holds up nobody", "outbox": [ { "id": "a", "thread": "t1", "stopped": true }, { "id": "b", "thread": "t1" } ], "next": "b" },
+    { "case": "nothing to send", "outbox": [], "next": null }
+  ],
+  "news": [
+    {
+      "case": "the first answer",
+      "known": [], "news": [ { "seq": 1, "author": "customer", "body": "Hi" }, { "seq": 2, "author": "team", "body": "Hello" } ],
+      "shown": ["Hi", "Hello"], "seen": 0, "unread": 1
+    },
+    {
+      "case": "nothing new",
+      "known": [ { "seq": 1, "author": "customer", "body": "Hi" } ], "news": [], "shown": ["Hi"], "seen": 0, "unread": 0
+    },
+    {
+      "case": "a message that was taken back disappears, and is not unread",
+      "known": [ { "seq": 1, "author": "customer", "body": "Hi" }, { "seq": 2, "author": "team", "body": "Oops" } ],
+      "news": [ { "seq": 2, "author": "team", "body": "", "deleted": true } ],
+      "shown": ["Hi"], "seen": 1, "unread": 0
+    },
+    {
+      "case": "the number is the order, and the same one twice is one",
+      "known": [ { "seq": 3, "author": "customer", "body": "C" } ],
+      "news": [ { "seq": 4, "author": "team", "body": "D" }, { "seq": 2, "author": "team", "body": "B" }, { "seq": 3, "author": "customer", "body": "C" } ],
+      "shown": ["B", "C", "D"], "seen": 3, "unread": 1
+    }
+  ],
+  "pauses": [
+    { "quiet": 0, "pause": 3 }, { "quiet": 29.9, "pause": 3 }, { "quiet": 30, "pause": 10 }, { "quiet": 119, "pause": 10 },
+    { "quiet": 120, "pause": 30 }, { "quiet": 86400, "pause": 30 }
+  ],
+  "asksAtStart": [
+    { "case": "wrote yesterday", "uses": true, "newest": -86400, "asks": true },
+    { "case": "wrote 59 days ago", "uses": true, "newest": -5097600, "asks": true },
+    { "case": "wrote 60 days ago", "uses": true, "newest": -5184000, "asks": false },
+    { "case": "never wrote", "uses": true, "newest": null, "asks": false },
+    { "case": "the app shows neither messages nor their number", "uses": false, "newest": -60, "asks": false }
+  ]
+}

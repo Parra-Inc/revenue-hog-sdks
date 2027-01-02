@@ -47,6 +47,10 @@ struct StoppableStore: KeyValueStore {
         stopSwitch.unlessStopped { inner.find(key, orKeep: fresh) } ?? .unreadable
     }
 
+    func keep(_ value: String, forKey key: String) -> Bool {
+        stopSwitch.unlessStopped { inner.keep(value, forKey: key) } ?? false
+    }
+
     func isSure(of key: String) -> Bool { stopSwitch.unlessStopped { inner.isSure(of: key) } ?? true }
 }
 
@@ -84,6 +88,7 @@ struct UntrackedInstall: Sendable {
     func erase() {
         Storage.erase(store: store, secure: secureStore)
         DiskQueue(directory: queueDirectory).clear()
+        Outbox(directory: queueDirectory).clear()
         forgetCapture()
     }
 

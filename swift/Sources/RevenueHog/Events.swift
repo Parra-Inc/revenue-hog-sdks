@@ -139,6 +139,8 @@ struct FeedbackPayload: Encodable {
     var rating: Int?
     var data: [String: PropertyValue]?
     var metadata: [String: PropertyValue]?
+    /// Lets the server ignore a repeat, and the app find its own message again.
+    var clientId: String
 }
 
 /// Body for `POST /api/sdk/v1/adservices`.
@@ -438,16 +440,19 @@ extension HogClient {
             message: text,
             rating: rating,
             data: data,
-            metadata: meta.isEmpty ? nil : meta
+            metadata: meta.isEmpty ? nil : meta,
+            clientId: UUID().uuidString.lowercased()
         )
+        // With them the team can answer. Without them it arrives all the same.
+        let keys = keysForWriting()
         guard let body = try? Payloads.encoder.encode(payload) else {
             return reject("could not encode feedback")
         }
         let path = "/api/sdk/v1/feedback"
         requestTookOff()
         defer { requestLanded() }
-        guard let response = await deliverResponse(path: path, attempts: 3, body: { body }) else {
-            return enqueue(path, body) ? .queued : reject("could not be saved for later")
+        guard let response = await deliverResponse(path: path, attempts: 3, keys: keys, body: { body }) else {
+            return enqueue(path, body, access: keys.first.map(AccessKey.mark)) ? .queued : reject("could not be saved for later")
         }
         guard (200..<300).contains(response.status) else {
             return .rejected(reason: "HTTP \(response.status)")

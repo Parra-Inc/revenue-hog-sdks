@@ -108,6 +108,8 @@ final class MockTransport: Transport, @unchecked Sendable {
     enum Response {
         case status(Int)
         case json(Int, String)
+        /// With a `Retry-After` in seconds.
+        case wait(Int, TimeInterval)
         case networkError
         /// Never answers (until task cancellation): the slow-network case
         /// the paywall timeout races against.
@@ -131,6 +133,8 @@ final class MockTransport: Transport, @unchecked Sendable {
         switch record(RecordedRequest(url: url, body: body, headers: headers)) {
         case .status(let code): return TransportResponse(status: code, body: Data())
         case .json(let code, let json): return TransportResponse(status: code, body: Data(json.utf8))
+        case .wait(let code, let seconds):
+            return TransportResponse(status: code, body: Data(), retryAfter: seconds)
         case .networkError: throw URLError(.notConnectedToInternet)
         case .hang:
             try await Task.sleep(nanoseconds: 30_000_000_000)
@@ -146,6 +150,8 @@ final class MockTransport: Transport, @unchecked Sendable {
         switch record(RecordedRequest(url: url, body: body, headers: headers, method: method)) {
         case .status(let code): return TransportResponse(status: code, body: Data())
         case .json(let code, let json): return TransportResponse(status: code, body: Data(json.utf8))
+        case .wait(let code, let seconds):
+            return TransportResponse(status: code, body: Data(), retryAfter: seconds)
         case .networkError: throw URLError(.notConnectedToInternet)
         case .hang:
             try await Task.sleep(nanoseconds: 30_000_000_000)
@@ -416,6 +422,7 @@ enum TestSupport {
             appVersion: "2.1.0"
         ),
         isForeground: @escaping @Sendable () async -> Bool = { true },
+        messageHub: MessageHub = MessageHub(),
         capture: AutomaticCapturing = FakeCapture(),
         recordsAutomaticEvents: Bool = false,
         sessionProcess: SessionProcess = SessionProcess(),
@@ -447,6 +454,7 @@ enum TestSupport {
             capture: capture,
             recordsAutomaticEvents: recordsAutomaticEvents,
             sessionProcess: sessionProcess,
+            messageHub: messageHub,
             log: log
         )
     }

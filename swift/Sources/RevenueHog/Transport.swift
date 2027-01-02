@@ -8,6 +8,8 @@ import FoundationNetworking
 struct TransportResponse: Sendable {
     var status: Int
     var body: Data
+    /// Seconds, from the header of that name.
+    var retryAfter: TimeInterval? = nil
 }
 
 /// Minimal HTTP seam so tests can run without a network.
@@ -47,9 +49,11 @@ struct URLSessionTransport: Transport {
 
     private func perform(_ request: URLRequest) async throws -> TransportResponse {
         let (data, response) = try await session.data(for: request)
+        let http = response as? HTTPURLResponse
         return TransportResponse(
-            status: (response as? HTTPURLResponse)?.statusCode ?? 0,
-            body: data
+            status: http?.statusCode ?? 0,
+            body: data,
+            retryAfter: http?.value(forHTTPHeaderField: "Retry-After").flatMap(TimeInterval.init)
         )
     }
 }

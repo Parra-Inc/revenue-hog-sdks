@@ -54,6 +54,7 @@ enum Lifecycle {
             // launch ping alone would miss the next day. The once-per-UTC-day
             // guard makes every other activation a no-op.
             Task { await client.sendDailyOpen() }
+            Task { await client.lookForMessages() }
         }
         #if canImport(UIKit) && !os(watchOS)
         on(UIApplication.willEnterForegroundNotification) {

@@ -42,6 +42,42 @@ final class MessagesTests: XCTestCase {
     /// Takes every message, in the thread it names or in a new one.
     private func taking(_ thread: String = "t1") -> HookedServer { HookedServer(thread: thread) }
 
+    #if os(iOS) || os(macOS)
+    // MARK: The screen
+
+    @MainActor func testTheScreenKnowsAMessageAtOnce() async throws {
+        let server = taking()
+        server.isOffline = true
+        let hub = MessageHub()
+        let client = client(server, hub: hub)
+        let model = MessagesModel(hub: hub) { client }
+        model.listen()
+        let sent = await model.send("Hello", in: nil, kind: nil)
+        let thread = try XCTUnwrap(sent)
+        XCTAssertEqual(model.messages(in: thread).map(\.text), ["Hello"])
+        XCTAssertFalse(model.isGone(thread))
+        XCTAssertFalse(model.isGone(nil))
+        let refused = await model.send("  ", in: nil, kind: nil)
+        XCTAssertNil(refused)
+    }
+
+    @MainActor func testTheNextPersonSeesNoDraft() async throws {
+        let hub = MessageHub()
+        let client = client(taking(), hub: hub)
+        let model = MessagesModel(hub: hub) { client }
+        model.listen()
+        await client.identify(userId: "u1")
+        let sent = await model.send("Mine", in: nil, kind: nil)
+        let thread = try XCTUnwrap(sent)
+        model[draft: thread] = "Not yet sent"
+        XCTAssertEqual(MessagesModel(hub: hub) { client }[draft: thread], "Not yet sent")
+        await client.reset()
+        XCTAssertEqual(model[draft: thread], "")
+        for _ in 0..<100 where !model.isGone(thread) { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(model.isGone(thread))
+    }
+    #endif
+
     // MARK: Writing
 
     func testTheFirstMessageBeginsAThread() async throws {

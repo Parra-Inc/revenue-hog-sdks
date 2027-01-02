@@ -6,3 +6,51 @@
 "churn_survey.send" = "Skicka";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Berätta mer (valfritt)";
+/* Messages: the name of the screen */
+"messages.title" = "Meddelanden";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Nytt meddelande";
+/* Messages: button: closes the screen */
+"messages.close" = "Stäng";
+/* Messages: the empty text field */
+"messages.placeholder" = "Meddelande";
+/* Messages: button: sends the message */
+"messages.send" = "Skicka";
+/* Messages: above the first message */
+"messages.greeting" = "Ställ en fråga, rapportera ett problem eller dela en idé.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "Teamet läser alla meddelanden.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Skicka inte lösenord eller kortnummer.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "Nya meddelanden är avstängda.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Meddelandet är för långt.";
+/* Messages: no connection */
+"messages.not_loaded" = "Dina meddelanden kunde inte läsas in.";
+/* Messages: button */
+"messages.try_again" = "Försök igen";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Radera";
+/* Messages: state of a message */
+"messages.sending" = "Skickar";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "Väntar på att skickas";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Inte skickat";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Du";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Teamet";
+/* Messages: how many messages are unread */
+"messages.unread" = "Olästa: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "Vad gäller det?";
+/* Messages: a subject */
+"messages.about.question" = "Fråga";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Problem";
+/* Messages: a subject */
+"messages.about.idea" = "Idé";
+/* Messages: a subject */
+"messages.about.praise" = "Beröm";

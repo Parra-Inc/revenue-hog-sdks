@@ -6,3 +6,51 @@
 "churn_survey.send" = "Gönder";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Biraz daha anlatın (isteğe bağlı)";
+/* Messages: the name of the screen */
+"messages.title" = "Mesajlar";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Yeni mesaj";
+/* Messages: button: closes the screen */
+"messages.close" = "Kapat";
+/* Messages: the empty text field */
+"messages.placeholder" = "Mesaj";
+/* Messages: button: sends the message */
+"messages.send" = "Gönder";
+/* Messages: above the first message */
+"messages.greeting" = "Soru sorun, sorun bildirin veya bir fikir paylaşın.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "Ekip her mesajı okur.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Parola veya kart numarası göndermeyin.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "Yeni mesajlar kapalı.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Bu mesaj çok uzun.";
+/* Messages: no connection */
+"messages.not_loaded" = "Mesajlarınız yüklenemedi.";
+/* Messages: button */
+"messages.try_again" = "Tekrar dene";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Sil";
+/* Messages: state of a message */
+"messages.sending" = "Gönderiliyor";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "Gönderilmeyi bekliyor";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Gönderilmedi";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Siz";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Ekip";
+/* Messages: how many messages are unread */
+"messages.unread" = "Okunmamış: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "Konu nedir?";
+/* Messages: a subject */
+"messages.about.question" = "Soru";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Sorun";
+/* Messages: a subject */
+"messages.about.idea" = "Fikir";
+/* Messages: a subject */
+"messages.about.praise" = "Övgü";

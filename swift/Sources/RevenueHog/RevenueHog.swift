@@ -149,6 +149,7 @@ public enum RevenueHog {
         }
         // At every launch: an earlier one may have tracked, or had no access yet.
         install.erase()
+        MessageHub.shared.forgetDrafts()
         MessageHub.shared.tell(MessageNews())
         guard offReason == nil else { return }
         install.log.info("started without tracking")

@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(SwiftUI)
+import SwiftUI
+#endif
 
 /// One subject between the person and the team. A person can have several.
 public struct MessageThread: Identifiable, Equatable, Sendable {
@@ -25,6 +28,35 @@ public struct ThreadMessage: Identifiable, Equatable, Sendable {
     public var date: Date
     /// `.sent` for what the team wrote.
     public var state: MessageState
+    /// Its place in the thread, once the server has it.
+    var number: Int?
+}
+
+/// What the app decides about `MessagesView` and `presentMessages(options:)`.
+public struct MessagesOptions: Equatable, Sendable {
+    /// Above the screen. "Messages" in the person's language if left out.
+    public var title: String?
+    /// Above the first message.
+    public var greeting: String?
+    /// One sentence under the text field, such as "We usually answer within a day."
+    /// Left out while nobody can answer in the app.
+    public var note: String?
+    /// Lets the person say whether the first message is a question, a problem, an
+    /// idea or praise.
+    public var asksForKind: Bool
+    #if canImport(SwiftUI)
+    /// The color of the buttons and of the person's own messages. `MessagesView` has
+    /// the one of the view around it, and the sheet the one of your app's window. A
+    /// `.tint` inside your SwiftUI views does not reach a sheet.
+    public var tint: Color?
+    #endif
+
+    public init(title: String? = nil, greeting: String? = nil, note: String? = nil, asksForKind: Bool = false) {
+        self.title = title
+        self.greeting = greeting
+        self.note = note
+        self.asksForKind = asksForKind
+    }
 }
 
 /// Outcome of `RevenueHog.sendMessage`. Never thrown, always returned.
@@ -55,6 +87,8 @@ struct MessageNews: Equatable, Sendable {
     var replies = false
     /// The server has answered since the app was started.
     var isKnown = false
+    /// This person has written from this device, or got an answer.
+    var hasWritten = false
     /// The one with the newest message first.
     var threads: [MessageThread] = []
     /// By thread, as far as they were asked for.
@@ -74,6 +108,16 @@ final class MessageHub: @unchecked Sendable {
     private var latest = MessageNews()
     private var listeners: [UUID: AsyncStream<MessageNews>.Continuation] = [:]
     private var used = false
+    private var drafts: [String: String] = [:]
+
+    /// What somebody has typed and not sent, by thread, for when the screen is
+    /// opened again. Gone with the person and with the app.
+    subscript(draft thread: String) -> String {
+        get { lock.withLock { drafts[thread] ?? "" } }
+        set { lock.withLock { drafts[thread] = newValue.isEmpty ? nil : newValue } }
+    }
+
+    func forgetDrafts() { lock.withLock { drafts = [:] } }
 
     /// Whether the app has shown messages, or their number, since it was started.
     var isUsed: Bool { lock.withLock { used } }

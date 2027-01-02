@@ -6,3 +6,51 @@
 "churn_survey.send" = "发送";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "详细说说（选填）";
+/* Messages: the name of the screen */
+"messages.title" = "消息";
+/* Messages: button: begins another message to the team */
+"messages.new" = "新消息";
+/* Messages: button: closes the screen */
+"messages.close" = "关闭";
+/* Messages: the empty text field */
+"messages.placeholder" = "消息";
+/* Messages: button: sends the message */
+"messages.send" = "发送";
+/* Messages: above the first message */
+"messages.greeting" = "提出问题、报告故障或分享想法。";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "团队会阅读每条消息。";
+/* Messages: under the text field */
+"messages.no_secrets" = "请勿发送密码或银行卡号。";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "暂不接收新消息。";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "这条消息太长。";
+/* Messages: no connection */
+"messages.not_loaded" = "无法载入你的消息。";
+/* Messages: button */
+"messages.try_again" = "重试";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "删除";
+/* Messages: state of a message */
+"messages.sending" = "正在发送";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "等待发送";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "未发送";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "你";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "团队";
+/* Messages: how many messages are unread */
+"messages.unread" = "未读：%d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "关于什么？";
+/* Messages: a subject */
+"messages.about.question" = "提问";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "故障";
+/* Messages: a subject */
+"messages.about.idea" = "想法";
+/* Messages: a subject */
+"messages.about.praise" = "表扬";

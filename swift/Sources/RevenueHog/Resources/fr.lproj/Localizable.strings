@@ -6,3 +6,51 @@
 "churn_survey.send" = "Envoyer";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Dites-nous en plus (facultatif)";
+/* Messages: the name of the screen */
+"messages.title" = "Messages";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Nouveau message";
+/* Messages: button: closes the screen */
+"messages.close" = "Fermer";
+/* Messages: the empty text field */
+"messages.placeholder" = "Message";
+/* Messages: button: sends the message */
+"messages.send" = "Envoyer";
+/* Messages: above the first message */
+"messages.greeting" = "Posez une question, signalez un problème ou partagez une idée.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "L’équipe lit tous les messages.";
+/* Messages: under the text field */
+"messages.no_secrets" = "N’envoyez ni mots de passe ni numéros de carte.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "Les nouveaux messages sont désactivés.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Ce message est trop long.";
+/* Messages: no connection */
+"messages.not_loaded" = "Impossible de charger vos messages.";
+/* Messages: button */
+"messages.try_again" = "Réessayer";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Supprimer";
+/* Messages: state of a message */
+"messages.sending" = "Envoi en cours";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "En attente d’envoi";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Non envoyé";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Vous";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Équipe";
+/* Messages: how many messages are unread */
+"messages.unread" = "Non lus : %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "De quoi s’agit-il ?";
+/* Messages: a subject */
+"messages.about.question" = "Question";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Problème";
+/* Messages: a subject */
+"messages.about.idea" = "Idée";
+/* Messages: a subject */
+"messages.about.praise" = "Compliment";

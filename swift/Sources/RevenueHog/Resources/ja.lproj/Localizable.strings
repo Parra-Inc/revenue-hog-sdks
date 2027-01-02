@@ -6,3 +6,51 @@
 "churn_survey.send" = "送信";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "詳しく教えてください（任意）";
+/* Messages: the name of the screen */
+"messages.title" = "メッセージ";
+/* Messages: button: begins another message to the team */
+"messages.new" = "新規メッセージ";
+/* Messages: button: closes the screen */
+"messages.close" = "閉じる";
+/* Messages: the empty text field */
+"messages.placeholder" = "メッセージ";
+/* Messages: button: sends the message */
+"messages.send" = "送信";
+/* Messages: above the first message */
+"messages.greeting" = "ご質問、問題の報告、アイデアをお寄せください。";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "チームはすべてのメッセージを読んでいます。";
+/* Messages: under the text field */
+"messages.no_secrets" = "パスワードやカード番号は送信しないでください。";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "新しいメッセージは受け付けていません。";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "メッセージが長すぎます。";
+/* Messages: no connection */
+"messages.not_loaded" = "メッセージを読み込めませんでした。";
+/* Messages: button */
+"messages.try_again" = "再試行";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "削除";
+/* Messages: state of a message */
+"messages.sending" = "送信中";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "送信待ち";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "未送信";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "あなた";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "チーム";
+/* Messages: how many messages are unread */
+"messages.unread" = "未読: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "どのような内容ですか？";
+/* Messages: a subject */
+"messages.about.question" = "質問";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "問題";
+/* Messages: a subject */
+"messages.about.idea" = "アイデア";
+/* Messages: a subject */
+"messages.about.praise" = "お褒めの言葉";

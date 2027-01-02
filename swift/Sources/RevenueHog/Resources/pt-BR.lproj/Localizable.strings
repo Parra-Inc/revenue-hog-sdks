@@ -6,3 +6,51 @@
 "churn_survey.send" = "Enviar";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Conte mais para nós (opcional)";
+/* Messages: the name of the screen */
+"messages.title" = "Mensagens";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Nova mensagem";
+/* Messages: button: closes the screen */
+"messages.close" = "Fechar";
+/* Messages: the empty text field */
+"messages.placeholder" = "Mensagem";
+/* Messages: button: sends the message */
+"messages.send" = "Enviar";
+/* Messages: above the first message */
+"messages.greeting" = "Faça uma pergunta, relate um problema ou compartilhe uma ideia.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "A equipe lê todas as mensagens.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Não envie senhas nem números de cartão.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "Novas mensagens estão desativadas.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Esta mensagem é muito longa.";
+/* Messages: no connection */
+"messages.not_loaded" = "Não foi possível carregar suas mensagens.";
+/* Messages: button */
+"messages.try_again" = "Tentar novamente";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Apagar";
+/* Messages: state of a message */
+"messages.sending" = "Enviando";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "Aguardando envio";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Não enviada";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Você";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Equipe";
+/* Messages: how many messages are unread */
+"messages.unread" = "Não lidas: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "Sobre o que é?";
+/* Messages: a subject */
+"messages.about.question" = "Pergunta";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Problema";
+/* Messages: a subject */
+"messages.about.idea" = "Ideia";
+/* Messages: a subject */
+"messages.about.praise" = "Elogio";

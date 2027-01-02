@@ -103,6 +103,19 @@ enum Lifecycle {
         #endif
     }
 
+    /// Posted when the app stops being the one in front.
+    static var willResignActive: Notification.Name? {
+        #if canImport(UIKit) && !os(watchOS)
+        return UIApplication.willResignActiveNotification
+        #elseif canImport(AppKit)
+        return NSApplication.didResignActiveNotification
+        #elseif canImport(WatchKit)
+        return WKExtension.applicationWillResignActiveNotification
+        #else
+        return nil
+        #endif
+    }
+
     /// Whether the person has the app in the foreground right now. False
     /// during a background launch (background refresh, a silent push, a
     /// notification action handled in the background) and in app

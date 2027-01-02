@@ -6,3 +6,51 @@
 "churn_survey.send" = "Отправить";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Расскажите подробнее (необязательно)";
+/* Messages: the name of the screen */
+"messages.title" = "Сообщения";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Новое сообщение";
+/* Messages: button: closes the screen */
+"messages.close" = "Закрыть";
+/* Messages: the empty text field */
+"messages.placeholder" = "Сообщение";
+/* Messages: button: sends the message */
+"messages.send" = "Отправить";
+/* Messages: above the first message */
+"messages.greeting" = "Задайте вопрос, сообщите о проблеме или поделитесь идеей.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "Команда читает каждое сообщение.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Не отправляйте пароли и номера карт.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "Новые сообщения отключены.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Это сообщение слишком длинное.";
+/* Messages: no connection */
+"messages.not_loaded" = "Не удалось загрузить сообщения.";
+/* Messages: button */
+"messages.try_again" = "Повторить";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Удалить";
+/* Messages: state of a message */
+"messages.sending" = "Отправляется";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "Ожидает отправки";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Не отправлено";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Вы";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Команда";
+/* Messages: how many messages are unread */
+"messages.unread" = "Непрочитанные: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "О чём сообщение?";
+/* Messages: a subject */
+"messages.about.question" = "Вопрос";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Проблема";
+/* Messages: a subject */
+"messages.about.idea" = "Идея";
+/* Messages: a subject */
+"messages.about.praise" = "Похвала";

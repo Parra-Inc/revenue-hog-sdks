@@ -6,3 +6,51 @@
 "churn_survey.send" = "Verzenden";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Vertel ons meer (optioneel)";
+/* Messages: the name of the screen */
+"messages.title" = "Berichten";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Nieuw bericht";
+/* Messages: button: closes the screen */
+"messages.close" = "Sluit";
+/* Messages: the empty text field */
+"messages.placeholder" = "Bericht";
+/* Messages: button: sends the message */
+"messages.send" = "Verstuur";
+/* Messages: above the first message */
+"messages.greeting" = "Stel een vraag, meld een probleem of deel een idee.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "Het team leest elk bericht.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Stuur geen wachtwoorden of kaartnummers.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "Nieuwe berichten zijn uitgeschakeld.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Dit bericht is te lang.";
+/* Messages: no connection */
+"messages.not_loaded" = "Je berichten konden niet worden geladen.";
+/* Messages: button */
+"messages.try_again" = "Probeer opnieuw";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Verwijder";
+/* Messages: state of a message */
+"messages.sending" = "Wordt verstuurd";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "Wacht op versturen";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Niet verstuurd";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Jij";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Team";
+/* Messages: how many messages are unread */
+"messages.unread" = "Ongelezen: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "Waar gaat het over?";
+/* Messages: a subject */
+"messages.about.question" = "Vraag";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Probleem";
+/* Messages: a subject */
+"messages.about.idea" = "Idee";
+/* Messages: a subject */
+"messages.about.praise" = "Compliment";

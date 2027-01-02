@@ -6,3 +6,51 @@
 "churn_survey.send" = "傳送";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "詳細說說（選填）";
+/* Messages: the name of the screen */
+"messages.title" = "訊息";
+/* Messages: button: begins another message to the team */
+"messages.new" = "新訊息";
+/* Messages: button: closes the screen */
+"messages.close" = "關閉";
+/* Messages: the empty text field */
+"messages.placeholder" = "訊息";
+/* Messages: button: sends the message */
+"messages.send" = "傳送";
+/* Messages: above the first message */
+"messages.greeting" = "提出問題、回報狀況或分享想法。";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "團隊會閱讀每則訊息。";
+/* Messages: under the text field */
+"messages.no_secrets" = "請勿傳送密碼或卡號。";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "目前不接收新訊息。";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "這則訊息太長。";
+/* Messages: no connection */
+"messages.not_loaded" = "無法載入你的訊息。";
+/* Messages: button */
+"messages.try_again" = "再試一次";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "刪除";
+/* Messages: state of a message */
+"messages.sending" = "正在傳送";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "等待傳送";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "未傳送";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "你";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "團隊";
+/* Messages: how many messages are unread */
+"messages.unread" = "未讀：%d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "關於什麼？";
+/* Messages: a subject */
+"messages.about.question" = "提問";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "狀況";
+/* Messages: a subject */
+"messages.about.idea" = "想法";
+/* Messages: a subject */
+"messages.about.praise" = "讚美";

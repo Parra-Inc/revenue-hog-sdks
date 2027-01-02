@@ -6,3 +6,51 @@
 "churn_survey.send" = "إرسال";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "أخبرنا بالمزيد (اختياري)";
+/* Messages: the name of the screen */
+"messages.title" = "الرسائل";
+/* Messages: button: begins another message to the team */
+"messages.new" = "رسالة جديدة";
+/* Messages: button: closes the screen */
+"messages.close" = "إغلاق";
+/* Messages: the empty text field */
+"messages.placeholder" = "رسالة";
+/* Messages: button: sends the message */
+"messages.send" = "إرسال";
+/* Messages: above the first message */
+"messages.greeting" = "اطرح سؤالًا أو أبلغ عن مشكلة أو شارك فكرة.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "يقرأ الفريق كل رسالة.";
+/* Messages: under the text field */
+"messages.no_secrets" = "لا ترسل كلمات المرور أو أرقام البطاقات.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "الرسائل الجديدة متوقفة.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "هذه الرسالة طويلة جدًا.";
+/* Messages: no connection */
+"messages.not_loaded" = "تعذر تحميل رسائلك.";
+/* Messages: button */
+"messages.try_again" = "إعادة المحاولة";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "حذف";
+/* Messages: state of a message */
+"messages.sending" = "جارٍ الإرسال";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "في انتظار الإرسال";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "لم تُرسل";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "أنت";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "الفريق";
+/* Messages: how many messages are unread */
+"messages.unread" = "غير مقروءة: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "ما الموضوع؟";
+/* Messages: a subject */
+"messages.about.question" = "سؤال";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "مشكلة";
+/* Messages: a subject */
+"messages.about.idea" = "فكرة";
+/* Messages: a subject */
+"messages.about.praise" = "إشادة";

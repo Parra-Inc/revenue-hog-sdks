@@ -6,3 +6,51 @@
 "churn_survey.send" = "Send";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Tell us more (optional)";
+/* Messages: the name of the screen */
+"messages.title" = "Messages";
+/* Messages: button: begins another message to the team */
+"messages.new" = "New message";
+/* Messages: button: closes the screen */
+"messages.close" = "Close";
+/* Messages: the empty text field */
+"messages.placeholder" = "Message";
+/* Messages: button: sends the message */
+"messages.send" = "Send";
+/* Messages: above the first message */
+"messages.greeting" = "Ask a question, report a problem or share an idea.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "The team reads every message.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Don't send passwords or card numbers.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "New messages are off.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "This message is too long.";
+/* Messages: no connection */
+"messages.not_loaded" = "Your messages couldn't be loaded.";
+/* Messages: button */
+"messages.try_again" = "Try again";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Delete";
+/* Messages: state of a message */
+"messages.sending" = "Sending";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "Waiting to be sent";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Not sent";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "You";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Team";
+/* Messages: how many messages are unread */
+"messages.unread" = "Unread: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "What is it about?";
+/* Messages: a subject */
+"messages.about.question" = "Question";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Problem";
+/* Messages: a subject */
+"messages.about.idea" = "Idea";
+/* Messages: a subject */
+"messages.about.praise" = "Praise";

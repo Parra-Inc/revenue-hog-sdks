@@ -6,3 +6,51 @@
 "churn_survey.send" = "보내기";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "자세히 알려주세요 (선택 사항)";
+/* Messages: the name of the screen */
+"messages.title" = "메시지";
+/* Messages: button: begins another message to the team */
+"messages.new" = "새 메시지";
+/* Messages: button: closes the screen */
+"messages.close" = "닫기";
+/* Messages: the empty text field */
+"messages.placeholder" = "메시지";
+/* Messages: button: sends the message */
+"messages.send" = "보내기";
+/* Messages: above the first message */
+"messages.greeting" = "궁금한 점, 문제 또는 아이디어를 알려 주세요.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "팀에서 모든 메시지를 읽습니다.";
+/* Messages: under the text field */
+"messages.no_secrets" = "비밀번호나 카드 번호를 보내지 마세요.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "새 메시지를 받지 않습니다.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "메시지가 너무 깁니다.";
+/* Messages: no connection */
+"messages.not_loaded" = "메시지를 불러올 수 없습니다.";
+/* Messages: button */
+"messages.try_again" = "다시 시도";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "삭제";
+/* Messages: state of a message */
+"messages.sending" = "보내는 중";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "전송 대기 중";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "보내지 못함";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "나";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "팀";
+/* Messages: how many messages are unread */
+"messages.unread" = "읽지 않음: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "어떤 내용인가요?";
+/* Messages: a subject */
+"messages.about.question" = "질문";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "문제";
+/* Messages: a subject */
+"messages.about.idea" = "아이디어";
+/* Messages: a subject */
+"messages.about.praise" = "칭찬";

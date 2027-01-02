@@ -135,6 +135,7 @@ extension HogClient {
     /// Starts over when somebody else may be here.
     private func sortOut() {
         guard messageBox.whose != storage.anonymousId else { return }
+        if messageBox.whose != nil { messageHub.forgetDrafts() }
         messageBox = MessageBox(whose: storage.anonymousId)
     }
 
@@ -155,7 +156,8 @@ extension HogClient {
     func messageNews() -> MessageNews {
         sortOut()
         let at = now()
-        let marks = Set(myKeys.map(AccessKey.mark))
+        let owner = storage.keyOwners?[appUserId]
+        let marks = Set((owner?.keys ?? []).map(AccessKey.mark))
         let box = messageBox
         var waiting: [String: [ThreadMessage]] = [:]
         var sentIds = Set(box.told.values.joined().compactMap(\.clientId))
@@ -166,7 +168,7 @@ extension HogClient {
                 ThreadMessage(id: message.clientId, author: .customer, text: message.body, date: message.at, state: state)
             )
         }
-        var news = MessageNews(isOn: box.isOn, replies: box.replies, isKnown: box.isKnown, renamed: box.renamed)
+        var news = MessageNews(isOn: box.isOn, replies: box.replies, isKnown: box.isKnown, hasWritten: owner?.newest != nil, renamed: box.renamed)
         for thread in box.threads {
             let own = waiting.removeValue(forKey: thread.id) ?? []
             let seen = max(thread.seenSeq, box.seen[thread.id] ?? 0)
@@ -250,8 +252,8 @@ extension HogClient {
     }
 
     private func noteOff(_ response: TransportResponse?) {
-        struct Refusal: Decodable { var reason: String? }
-        let reason = response.flatMap { try? JSONDecoder().decode(Refusal.self, from: $0.body) }?.reason
+        struct Answer: Decodable { var reason: String? }
+        let reason = response.flatMap { try? JSONDecoder().decode(Answer.self, from: $0.body) }?.reason
         log.warn("messages are off for this app: \(reason ?? "no reason given"). They are switched on in the dashboard")
     }
 
@@ -346,6 +348,25 @@ extension HogClient {
     /// Writes a message down and tries to send it. Nil as `threadId` begins a new
     /// thread.
     func sendMessage(_ text: String, in threadId: String?, kind: FeedbackKind? = nil) async -> SendMessageResult {
+        let message: OutgoingMessage
+        switch writeMessage(text, in: threadId, kind: kind) {
+        case .success(let written): message = written
+        case .failure(let refusal): return .rejected(reason: refusal.reason)
+        }
+        await sendOutbox()
+        guard let left = outbox.load().first(where: { $0.clientId == message.clientId }) else {
+            return .sent(threadId: messageBox.current(message.threadId))
+        }
+        return left.isStopped ? .rejected(reason: "the server does not take it") : .queued(threadId: left.threadId)
+    }
+
+    struct Refusal: Error { var reason: String }
+
+    /// The first half of `sendMessage`. It waits for nothing, and from here on the
+    /// message is on the screen.
+    func writeMessage(
+        _ text: String, in threadId: String?, kind: FeedbackKind?
+    ) -> Result<OutgoingMessage, Refusal> {
         let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return refuse("the message is empty") }
         // The server counts like this, and an emoji is more than one.
@@ -369,16 +390,12 @@ extension HogClient {
             return refuse(hasRoom ? "the message could not be written down" : "too many messages are waiting")
         }
         tellMessages()
-        await sendOutbox()
-        guard let left = outbox.load().first(where: { $0.clientId == clientId }) else {
-            return .sent(threadId: messageBox.current(message.threadId))
-        }
-        return left.isStopped ? refuse("the server does not take it") : .queued(threadId: left.threadId)
+        return .success(message)
     }
 
-    private func refuse(_ reason: String) -> SendMessageResult {
+    private func refuse(_ reason: String) -> Result<OutgoingMessage, Refusal> {
         log.warn("sendMessage: \(reason)")
-        return .rejected(reason: reason)
+        return .failure(Refusal(reason: reason))
     }
 
     /// The same as with feedback, for the one who answers.
@@ -561,7 +578,8 @@ extension HogClient {
 extension ToldMessage {
     var shown: ThreadMessage {
         ThreadMessage(
-            id: clientId ?? id, author: author == .customer ? .customer : .team, text: body, date: at, state: .sent
+            id: clientId ?? id, author: author == .customer ? .customer : .team, text: body, date: at, state: .sent,
+            number: seq
         )
     }
 }

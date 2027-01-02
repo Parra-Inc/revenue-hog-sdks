@@ -6,3 +6,51 @@
 "churn_survey.send" = "Invia";
 /* Churn survey: placeholder for the optional additional info field */
 "churn_survey.additional_info" = "Dicci di più (facoltativo)";
+/* Messages: the name of the screen */
+"messages.title" = "Messaggi";
+/* Messages: button: begins another message to the team */
+"messages.new" = "Nuovo messaggio";
+/* Messages: button: closes the screen */
+"messages.close" = "Chiudi";
+/* Messages: the empty text field */
+"messages.placeholder" = "Messaggio";
+/* Messages: button: sends the message */
+"messages.send" = "Invia";
+/* Messages: above the first message */
+"messages.greeting" = "Fai una domanda, segnala un problema o condividi un’idea.";
+/* Messages: shown when nobody can answer in the app */
+"messages.only_read" = "Il team legge ogni messaggio.";
+/* Messages: under the text field */
+"messages.no_secrets" = "Non inviare password o numeri di carte.";
+/* Messages: in place of the text field when the app takes no messages */
+"messages.off" = "I nuovi messaggi sono disattivati.";
+/* Messages: the text has more than 5,000 characters */
+"messages.too_long" = "Questo messaggio è troppo lungo.";
+/* Messages: no connection */
+"messages.not_loaded" = "Impossibile caricare i tuoi messaggi.";
+/* Messages: button */
+"messages.try_again" = "Riprova";
+/* Messages: button: removes a message that was not sent */
+"messages.delete" = "Elimina";
+/* Messages: state of a message */
+"messages.sending" = "Invio in corso";
+/* Messages: state of a message: it goes out when there is a connection */
+"messages.waiting" = "In attesa di invio";
+/* Messages: state of a message: it did not arrive */
+"messages.not_sent" = "Non inviato";
+/* Messages: the person who uses the app, as the writer of a message */
+"messages.you" = "Tu";
+/* Messages: the people behind the app, as the writer of a message */
+"messages.team" = "Team";
+/* Messages: how many messages are unread */
+"messages.unread" = "Non letti: %d";
+/* Messages: menu: the subject of the first message */
+"messages.about" = "Di cosa si tratta?";
+/* Messages: a subject */
+"messages.about.question" = "Domanda";
+/* Messages: a subject: something does not work */
+"messages.about.bug" = "Problema";
+/* Messages: a subject */
+"messages.about.idea" = "Idea";
+/* Messages: a subject */
+"messages.about.praise" = "Complimento";

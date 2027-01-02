@@ -27,7 +27,7 @@ export function Screen({ push }: { push: (threadId: string | null) => void }) {
   return (
     <>
       <MessagesHost />
-      <MessagesHost colors={{ background: '#fff' }} />
+      <MessagesHost colors={{ background: '#fff', onTint: '#fff', action: '#6750a4' }} />
       <MessagesView />
       <MessagesView {...options} />
       <MessagesView threadId={null} hidesNewMessageButton bottomInset={34} keyboardVerticalOffset={0} />

@@ -297,6 +297,12 @@ storage adapter, so it changes on reinstall.
 | `RevenueHog.notificationOpened({ remote?, button? }?)` | A notification opened the app. Only for apps without `expo-notifications`. `remote` is `true` for a push from a server and `false` for one your app scheduled, and `button` is `true` when one of its buttons opened the app. |
 | `RevenueHog.screen(name)` | Says which [screen](#screens) is showing. Counted only with `'screens'` in `automaticEvents`. |
 | `RevenueHog.sendFeedback({ kind, message, rating?, data?, metadata? })` | Sends in-app feedback with device context. Resolves `{ status: 'sent', id? }`, `{ status: 'queued' }` (offline or rate limited, delivered later) or `{ status: 'rejected', reason }` (invalid input, refused by the server, or could not be saved). Never rejects. |
+| `RevenueHog.presentMessages(options?)` | Shows the [messages](#messages) between the person and your team as a sheet. Needs `<MessagesHost />`. |
+| `<MessagesView />`, `useUnreadMessages()`, `useMessages()` | The same screen for your own navigation, the number of unread messages, and with it the threads and whether your app takes messages. |
+| `RevenueHog.messageThreads()`, `messages(threadId)` | The same for a screen of your own. Rejects with a `MessagesError`. |
+| `RevenueHog.sendMessage(text, { threadId?, kind?, metadata? }?)` | Sends a message, in a thread or as the first of a new one. Resolves `{ status: 'sent', threadId }`, `{ status: 'queued', threadId }` or `{ status: 'rejected', reason }`. Never rejects. |
+| `RevenueHog.markSeen(threadId)` | Says that the person has seen the thread. |
+| `RevenueHog.onUnreadMessages(listener)` | Calls `listener` with the number of unread messages, now and at each change. Returns a function that ends it. |
 | `RevenueHog.paywall(entitlement, fallback, { forceVariant? }?)` | Resolves the ordered products a paywall should offer, as a `Paywall`. Never rejects: it falls back to the list you pass. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
 | `RevenueHog.sendAdServicesToken(token, { environment?, storefront?, appVersion? }?)` | iOS only: stores the Apple Ads attribution token, once per install (see below). |
@@ -406,10 +412,11 @@ test that way.
 ### Storage
 
 The SDK keeps the anonymous ID, the install ID, the device token, the
-offline queue, unsent events, session totals with the screens in them, the
-switches of automatic events, how each permission stood last, short numbers
-in place of the last 20 notifications and links that opened the app, where the
-app was installed from and its once-only markers in storage.
+offline queue, unsent events, messages on their way, session totals with the
+screens in them, the switches of automatic events, how each permission stood
+last, short numbers in place of the last 20 notifications and links that
+opened the app, where the app was installed from and its once-only markers in
+storage. The keys to the [messages](#messages) are never in there.
 `StorageAdapter` is `{ getItem, setItem, removeItem }` returning promises,
 the AsyncStorage shape, so an MMKV wrapper works. `memoryStorage()` is
 exported for tests.
@@ -506,7 +513,9 @@ Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
 `metadata`, and your own keys win. `message` is required (max 5,000
 characters), `rating` is an integer from 1 to 5, and `data` and `metadata`
 are limited to 8 KB of JSON each. On Android, `osVersion` is the API
-level.
+level. Your team can answer it, and the person reads the answer under
+[Messages](#messages). An app that only has a form needs that screen as well,
+or nobody sees the answer.
 
 **Apple Ads (AdServices).** This package does not call
 `AAAttribution.attributionToken()` itself (the Swift SDK does this
@@ -535,6 +544,101 @@ module. The SDK sends the token once per install with the install ID and
 app version; `environment` defaults from `storeEnvironment` in
 `configure()`, else `__DEV__`. The token carries no user identifier and
 needs no ATT prompt.
+
+## Messages
+
+People write to your team from inside the app, and read the answers there. Mount
+`<MessagesHost />` once near the root of your app, and one line opens the screen:
+
+```tsx
+import RevenueHog, { MessagesHost, useUnreadMessages } from '@revenuehog/react-native';
+
+function HelpButton() {
+  const unread = useUnreadMessages();
+  return <Button title={unread ? `Help (${unread})` : 'Help'} onPress={() => RevenueHog.presentMessages()} />;
+}
+```
+
+For your own navigation there is the same screen as a view:
+
+```tsx
+<Stack.Screen name="Help">
+  {() => (
+    <MessagesView
+      greeting="Hi! What can we do for you?"
+      note="We usually answer within a day."
+      asksForKind
+    />
+  )}
+</Stack.Screen>
+```
+
+Messages are off for an app until you switch them on in its settings in the
+dashboard. Until then the screen says "New messages are off."
+
+It needs a new native build and storage that lasts (see [Storage](#storage)). In Expo
+Go, and in a binary with an older version of this package, messages are off, and
+`sendFeedback` works as before.
+
+It follows light and dark, large text, right to left and reduced motion, and speaks
+the 17 languages of the churn survey. All options can be left out:
+
+| Option | |
+|---|---|
+| `title` | Above the sheet. "Messages" if left out. In your own navigation your header has the title. |
+| `greeting` | Above the first message. |
+| `note` | One sentence under the text field. It is not shown while nobody can answer in the app. |
+| `asksForKind` | Lets the person say whether it is a question, a problem, an idea or praise. |
+| `tint` | The color of the buttons and of what the person wrote. Blue if left out. |
+| `locale` | The language of the screen and its dates, such as `'de'`. The one of the device if left out. |
+| `metadata` | Kept with the first message of a thread, for the one who answers. |
+
+`title`, `greeting` and `note` are shown as you pass them, so translate them
+yourself. `MessagesView` takes a few more, to fit into your app:
+
+| Option | |
+|---|---|
+| `onOpenThread` | Called with the ID of a thread to open, or `null` for a new one, so that your navigation can push a screen with `<MessagesView threadId={threadId} />`. Without it the view shows threads by itself. |
+| `threadId` | The thread to show, or `null` for a new one. |
+| `hidesNewMessageButton` | Your header has a button for a new message. |
+| `colors` | `background`, `text`, `secondaryText`, `bubble`, `line`, `onTint` for what stands on the tint, and `action` for buttons that are only words. `<MessagesHost />` takes it as well. |
+| `bottomInset` | Room under the text field. Only needed without `react-native-safe-area-context`. |
+| `keyboardVerticalOffset` | For a view in a sheet of your own, if the text field stays under the keyboard. |
+
+**Who can read a thread.** The SDK makes a secret key with the first message and
+keeps it in the Keychain, and on Android in a file that the Keystore seals and that
+no backup contains. Only this device can read what was written with it. After
+`reset()`, or when somebody else signs in, the next person gets a key of their own,
+and the first one finds their messages again when they are back. With a
+[`userHash`](#identity-verification) the same user reads their threads on every
+device. Without one, your team sees "Not verified" beside the name, because an app
+can send any user ID.
+
+**Without a connection.** A message is written down and the person sees it at once.
+The SDK tries again after 2, 10 and 60 seconds, and then whenever the app is opened.
+After a week it says "Not sent", with a button to try again.
+
+**When the SDK asks for news.** Every 3 to 30 seconds while the screen is open, and
+otherwise when the app comes to the front, if it shows the screen or the number and
+this person wrote or got an answer in the last 60 days. An app that uses neither
+makes no requests. There are no push notifications yet.
+
+**A screen of your own:**
+
+```ts
+const threads = await RevenueHog.messageThreads();
+const messages = await RevenueHog.messages(threads[0].id);
+const result = await RevenueHog.sendMessage('It crashes on export', { threadId: threads[0].id });
+await RevenueHog.markSeen(threads[0].id);
+const stop = RevenueHog.onUnreadMessages((count) => setBadge(count));
+```
+
+A message has at most 5,000 characters. A thread that was just begun has an ID that
+starts with `new:` until the server has it, and the calls take that one too.
+
+**Privacy answers.** What people write is **Customer Support** in App Store Connect,
+and **Other in-app messages** in Google Play's Data safety form: collected for app
+functionality, and linked to the user.
 
 ## Automatic events
 
@@ -979,14 +1083,15 @@ next UTC day.
 - **Idempotent where it can be.** Identify and attribute dedupe
   server-side, and the SDK skips transactions it already reported for the
   current user. Every event has an ID, so one that is sent twice is stored
-  once. Feedback whose response was lost is stored twice.
+  once. So do every message and every feedback.
 - **Purchases follow the user.** When `identify` changes the user, the SDK
   reports that user's purchases again under the new ID. A guest who comes
   after an account takes none of them over.
 - **Private.** No IDFA, no advertising ID, no fingerprinting. What goes
   out: your user ID (or an anonymous UUID); bundle ID, OS version, device
   model, locale and app version; attributes you pass; the events, feedback
-  and churn survey answers your app sends; what the SDK records by itself
+  and churn survey answers your app sends, and the [messages](#messages) people
+  write; what the SDK records by itself
   (see [Automatic events](#automatic-events)); purchase and product IDs, with
   the Apple-signed transaction on iOS or the Play purchase token on
   Android; a per-install ID with each `identify`, open and purchase, each

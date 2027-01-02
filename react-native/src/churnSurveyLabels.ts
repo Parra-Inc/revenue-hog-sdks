@@ -52,7 +52,7 @@ export function churnSurveyLabelLocale(locale: string | undefined | null): strin
 }
 
 /** Device locale through Intl, which Hermes and JSC both provide. */
-function deviceLocale(): string | undefined {
+export function deviceLocale(): string | undefined {
   try {
     return Intl.DateTimeFormat().resolvedOptions().locale;
   } catch {

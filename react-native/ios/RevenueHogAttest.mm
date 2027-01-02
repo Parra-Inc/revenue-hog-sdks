@@ -150,6 +150,40 @@ RCT_EXPORT_METHOD(isGuestAccount:(NSString *)userId
   resolve([RevenueHogContextImpl isGuestAccount:userId]);
 }
 
+RCT_EXPORT_METHOD(messageKeys:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+{
+  NSError *error = nil;
+  NSString *keys = [RevenueHogMessageKeys readAndReturnError:&error];
+  if (keys != nil) {
+    resolve(keys);
+  } else {
+    reject(@"failed", error.localizedDescription, error);
+  }
+}
+
+RCT_EXPORT_METHOD(keepMessageKeys:(NSString *)text
+                  resolve:(RCTPromiseResolveBlock)resolve
+                  reject:(RCTPromiseRejectBlock)reject)
+{
+  NSError *error = nil;
+  if ([RevenueHogMessageKeys keep:text error:&error]) {
+    resolve(nil);
+  } else {
+    reject(@"failed", error.localizedDescription, error);
+  }
+}
+
+RCT_EXPORT_METHOD(newMessageKey:(RCTPromiseResolveBlock)resolve reject:(RCTPromiseRejectBlock)reject)
+{
+  NSError *error = nil;
+  NSString *key = [RevenueHogMessageKeys randomKeyAndReturnError:&error];
+  if (key != nil) {
+    resolve(key);
+  } else {
+    reject(@"failed", error.localizedDescription, error);
+  }
+}
+
 // JavaScript is reloaded, or React Native goes away.
 - (void)invalidate
 {

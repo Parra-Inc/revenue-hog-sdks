@@ -9,7 +9,12 @@ import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSu
 import { detectAttestModule } from './attestation';
 import { detectDevice } from './device';
 import { detectAsyncStorage } from './storage';
-import { StopSwitch, erase, reportUntracked, type UntrackedInstall } from './untracked';
+import { messageHub, NO_MESSAGES, NO_NEWS } from './messageHub';
+import { MessagesError } from './messages';
+import { provideMessages } from './messagesModel';
+import { secretStorage } from './messageStore';
+import { presentInHost } from './MessagesView';
+import { StopSwitch, erase, eraseKeys, reportUntracked, type UntrackedInstall } from './untracked';
 import {
   automatedRunMessage,
   detectAutomatedRun,
@@ -32,14 +37,21 @@ import type {
   ChurnSurveyResult,
   PresentChurnSurveyOptions,
   LogLevel,
+  MessagesOptions,
+  MessagesStatus,
+  MessageState,
+  MessageThread,
   Paywall,
   PaywallOptions,
   PaywallSku,
   PaywallSkuKind,
   RevenueHogConfig,
+  SendMessageOptions,
+  SendMessageResult,
   SignInProvider,
   SignInResult,
   StorageAdapter,
+  ThreadMessage,
   UntrackedConfig,
 } from './types';
 
@@ -170,6 +182,14 @@ function withClient(name: string, work: (c: HogClient) => Promise<void>): Promis
   return work(client);
 }
 
+provideMessages(() => client?.messages);
+
+async function messagesOrThrow(name: string): Promise<HogClient['messages']> {
+  await withClient(name, () => Promise.resolve());
+  if (!client) throw new MessagesError('notRunning');
+  return client.messages;
+}
+
 /**
  * RevenueHog user-level attribution. One required line at app startup:
  *
@@ -201,12 +221,15 @@ export const RevenueHog = {
         client = undefined;
         presenter = undefined;
         dormant = new HogClient(config, { stopSwitch });
+        messageHub.tell(NO_MESSAGES);
         new Logger(config.logLevel ?? 'warn').warn(automatedRunMessage(offReason));
         return;
       }
       dormant = undefined;
       const created = new HogClient(config, { stopSwitch });
       client = created;
+      // What the last client knew, or that there was none.
+      messageHub.tell(NO_NEWS);
       running.push(() => created.stop());
       presenter = config.churnSurveyPresenter;
       if (switched !== undefined) void created.setAutomaticEventsEnabled(switched);
@@ -231,6 +254,8 @@ export const RevenueHog = {
         running.push(unhookAppState);
         // Ahead of the flush, which takes the new session along.
         if (inForeground) void created.appStateChanged('active');
+      } else if (inForeground) {
+        void created.messages.opened();
       }
       void created.flush();
       // Only the person bringing the app forward counts as an open: a
@@ -284,24 +309,24 @@ export const RevenueHog = {
     const used = stopSwitch;
     isUntracked = true;
     client = dormant = presenter = undefined;
+    messageHub.tell(NO_MESSAGES);
     const stopped = used.stop();
     try {
       stopRunning();
       previous?.leave();
-      offReason = detectAutomatedRun(
-        readAutomatedRunSignals(detectAttestModule()),
-        config.enableInTests === true
-      );
+      const native = detectAttestModule();
+      offReason = detectAutomatedRun(readAutomatedRunSignals(native), config.enableInTests === true);
       const storage = config.storage ?? detectAsyncStorage();
       const storages = new Set(used.storages);
       // At every launch, because an earlier one may have tracked. A test that
       // never started the SDK has nothing of it.
       if (storage && !(offReason && storages.size === 0)) storages.add(storage);
+      const secrets = storages.size > 0 ? secretStorage(native) : undefined;
       const before = erasing;
       erasing = (async () => {
         await before;
         await stopped;
-        await Promise.all([...storages].map(erase));
+        await Promise.all([...[...storages].map(erase), secrets && eraseKeys(secrets)]);
       })();
       if (offReason) return;
       const log = new Logger(config.logLevel ?? 'warn');
@@ -581,6 +606,79 @@ export const RevenueHog = {
   },
 
   /**
+   * Show the messages between the person and your team over whatever is on the
+   * screen. Needs `<MessagesHost />` near the root of your app. For your own
+   * navigation there is `<MessagesView />`.
+   */
+  presentMessages(options: MessagesOptions = {}): void {
+    void withClient('presentMessages', async () => {
+      if (presentInHost(options)) return;
+      new Logger('warn').warn('presentMessages needs <MessagesHost /> mounted near the root of the app');
+    });
+  },
+
+  /**
+   * The threads of the person who uses the app, the one with the newest message
+   * first. Asks the server. Rejects with a `MessagesError`.
+   *
+   * They are the ones that were begun on this device, and with a `userHash` (see
+   * `identify`) those of the same user on other devices. This call and the next
+   * ones are for an app with a screen of its own.
+   */
+  async messageThreads(): Promise<MessageThread[]> {
+    const messages = await messagesOrThrow('messageThreads');
+    await messages.askForThreads();
+    return (await messages.news()).threads;
+  },
+
+  /**
+   * The messages of a thread, the oldest first, with the ones that are still on
+   * their way. Asks the server for what is new. Rejects with a `MessagesError`.
+   */
+  async messages(threadId: string): Promise<ThreadMessage[]> {
+    return (await messagesOrThrow('messages')).messagesOf(threadId);
+  },
+
+  /**
+   * Send a message to the team, in a thread or, without one, as the first of a new
+   * one. At most 5,000 characters. Never rejects: resolves `{ status: 'sent',
+   * threadId }`, `{ status: 'queued', threadId }` or `{ status: 'rejected',
+   * reason }`. What cannot be sent now is written down, and the SDK tries again
+   * after a moment and whenever the app is opened, for a week.
+   */
+  async sendMessage(text: string, options?: SendMessageOptions): Promise<SendMessageResult> {
+    await withClient('sendMessage', () => Promise.resolve());
+    if (!client) return { status: 'rejected', reason: 'the SDK is not running' };
+    return client.messages
+      .sendMessage(text, options)
+      .catch((): SendMessageResult => ({ status: 'rejected', reason: 'internal error' }));
+  },
+
+  /**
+   * Say that the person has seen everything in a thread. The unread number goes
+   * down at once, and the team sees how far they have read.
+   */
+  markSeen(threadId: string): Promise<void> {
+    return withClient('markSeen', (c) => c.messages.markSeen(threadId).catch(() => undefined));
+  },
+
+  /**
+   * How many messages of the team were never on the screen: `listener` gets the
+   * number now and each time it changes. Returns what ends it. In a component,
+   * `useUnreadMessages()` is the same.
+   *
+   * The SDK asks for news when the app is opened, if this person wrote or got an
+   * answer in the last 60 days, and while `<MessagesView />` is on the screen. It
+   * never touches the badge on the app's icon.
+   */
+  onUnreadMessages(listener: (count: number) => void): () => void {
+    const stop = messageHub.listenToUnread(listener);
+    messageHub.use();
+    void client?.messages.startUsing();
+    return stop;
+  },
+
+  /**
    * iOS only: store the Apple Ads attribution token from
    * `AAAttribution.attributionToken()` so RevenueHog can resolve which Apple
    * Ads campaign produced this install. The SDK does not read the token
@@ -649,6 +747,10 @@ export type {
 } from './ChurnSurveySheet';
 export { churnSurveyLabels } from './churnSurveyLabels';
 export type { ChurnSurveyLabels } from './churnSurveyLabels';
+export { MessagesHost, MessagesView, useMessages, useUnreadMessages } from './MessagesView';
+export type { MessagesColors, MessagesElement, MessagesViewProps } from './MessagesView';
+export { MessagesError } from './messages';
+export type { MessagesErrorCode } from './messages';
 export { validEventName } from './client';
 export { AutomaticEvent } from './automaticEvents';
 export type {
@@ -667,13 +769,20 @@ export type {
   ChurnSurveyResult,
   PresentChurnSurveyOptions,
   LogLevel,
+  MessagesOptions,
+  MessagesStatus,
+  MessageState,
+  MessageThread,
   Paywall,
   PaywallOptions,
   PaywallSku,
   PaywallSkuKind,
   RevenueHogConfig,
+  SendMessageOptions,
+  SendMessageResult,
   SignInProvider,
   SignInResult,
   StorageAdapter,
+  ThreadMessage,
   UntrackedConfig,
 };

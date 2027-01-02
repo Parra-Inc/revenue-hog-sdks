@@ -16,6 +16,7 @@ import com.google.android.play.core.integrity.IntegrityServiceException
 import com.google.android.play.core.integrity.IntegrityTokenRequest
 import com.google.android.play.core.integrity.model.IntegrityErrorCode
 import dev.revenuehog.reactnative.capture.GuestAccounts
+import java.util.concurrent.Executors
 
 /**
  * Play Integrity primitives for the SDK. The enrollment protocol lives in
@@ -148,6 +149,29 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
     promise.resolve(GuestAccounts.isGuest(userId))
   }
 
+  @ReactMethod
+  override fun messageKeys(promise: Promise) = withKeys(promise) { read() }
+
+  @ReactMethod
+  override fun keepMessageKeys(text: String, promise: Promise) = withKeys(promise) {
+    keep(text)
+    null
+  }
+
+  @ReactMethod
+  override fun newMessageKey(promise: Promise) = withKeys(promise) { MessageKeys.random() }
+
+  /** The Keystore takes its time, and every other module waits for the thread of this call. */
+  private fun withKeys(promise: Promise, work: MessageKeys.() -> String?) {
+    keyThread.execute {
+      try {
+        promise.resolve(MessageKeys.of(reactApplicationContext.applicationContext).work())
+      } catch (error: Throwable) {
+        promise.reject(FAILED, error.toString(), error)
+      }
+    }
+  }
+
   /** JavaScript is reloaded, or React Native goes away. */
   override fun invalidate() {
     stopAutomaticEvents()
@@ -175,6 +199,9 @@ class RevenueHogAttestModule(reactContext: ReactApplicationContext) :
     internal const val TRANSIENT = "transient"
     internal const val UNSUPPORTED = "unsupported"
     internal const val FAILED = "failed"
+
+    /** One after the other, also for a module that JavaScript has just reloaded. */
+    private val keyThread by lazy { Executors.newSingleThreadExecutor() }
 
     /** A host app may exclude the dependency; nothing below touches it before this says yes. */
     internal fun playIntegrityPresent(): Boolean =

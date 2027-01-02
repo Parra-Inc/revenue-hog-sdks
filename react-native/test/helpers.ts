@@ -22,7 +22,7 @@ export type ScriptedResponse =
   | 'network-error'
   /** Never answers: the slow-network case the paywall timeout races. */
   | 'hang'
-  | { status: number; json: string };
+  | { status: number; json: string; retryAfter?: string };
 
 /** Responses are consumed in order; once the script runs dry, everything is 200. */
 export function mockFetch(script: ScriptedResponse[] = []): MockFetch {
@@ -38,7 +38,9 @@ export function mockFetch(script: ScriptedResponse[] = []): MockFetch {
     if (next === 'network-error') throw new TypeError('Network request failed');
     if (next === 'hang') return new Promise(() => {});
     if (typeof next === 'object') {
-      return { status: next.status, text: async () => next.json };
+      const { status, json, retryAfter = null } = next;
+      const get = (name: string): string | null => (name.toLowerCase() === 'retry-after' ? retryAfter : null);
+      return { status, text: async () => json, headers: { get } };
     }
     return { status: next };
   };

@@ -10,5 +10,5 @@
     "skipLibCheck": false,
     "types": []
   },
-  "files": ["automaticEvents.fixture.ts", "churnSurvey.fixture.tsx"]
+  "files": ["automaticEvents.fixture.ts", "churnSurvey.fixture.tsx", "messages.fixture.tsx"]
 }

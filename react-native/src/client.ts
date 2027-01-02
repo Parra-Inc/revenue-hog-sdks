@@ -17,6 +17,9 @@ import { Echoes } from './echoes';
 import { uuid } from './ids';
 import type { ShortLink } from './links';
 import { Logger } from './logger';
+import { messageHub, type MessageHub } from './messageHub';
+import { ACCESS_KEY_HEADER, Changes, Messages, type Me } from './messages';
+import { KeyRing, Outbox, secretStorage } from './messageStore';
 import { Openings, type OpeningProcess } from './openings';
 import { readOwnPages } from './ownPages';
 import {
@@ -37,6 +40,7 @@ import {
   sameRequest,
 } from './queue';
 import { deviceEvents } from './reactNative';
+import { tryLaunchedInBackground } from './foreground';
 import { screenName } from './sessionRecords';
 import { SessionTracker, type SessionProcess, type SessionTotals } from './sessions';
 import { byteLength, detectAsyncStorage, IdentityStorage, memoryStorage, readJson } from './storage';
@@ -88,6 +92,7 @@ import type {
   ChurnSurveyResult,
   AttributePurchaseInput,
   FetchLike,
+  HttpResponse,
   IdentifyOptions,
   IdentifyPayload,
   Paywall,
@@ -121,6 +126,8 @@ const MAX_BUFFERED = 1000;
 const MAX_PROPERTIES_JSON = 2048;
 const MAX_FEEDBACK_MESSAGE = 5000;
 const MAX_FEEDBACK_JSON = 8192;
+/** Longest a login waits for requests that carry the ID from before it. */
+const LONGEST_LANDING = 10_000;
 const EVENT_NAME_RE = /^[a-z][a-z0-9_]*$/;
 const MAX_ATTEMPTS = 3;
 const PAYWALL_CACHE_KEY = 'rh_paywall_cache';
@@ -179,6 +186,10 @@ export interface ClientSeams {
   sessionProcess?: SessionProcess;
   /** The same for what opened the app. */
   openingProcess?: OpeningProcess;
+  /** What the screen with the messages listens to. Tests start with a new one. */
+  messageHub?: MessageHub;
+  /** Whether the app is in front. Tests say it themselves. */
+  isForeground?: () => boolean;
 }
 
 /** An event of the app or of the SDK itself, persisted until the server or the queue has it. */
@@ -288,13 +299,22 @@ export class HogClient {
   private anonIdLookup: Promise<string> | undefined;
   /** The same for the install ID. */
   private installIdLookup: Promise<string> | undefined;
+  /** Messages between the person and the team. */
+  readonly messages: Messages;
+  /** The user ID is being replaced. */
+  private readonly handover = new Changes();
+  /** Calls of `identify` and `reset` whose turn has not come. */
+  private readonly comingLogins = new Changes();
+  /** The keys that the current ID had on this device before it came. Another ID right after it leaves them there. */
+  private earlierKeys: ReadonlySet<string> = new Set();
   /** serializes all operations so identify/attribute keep their order */
   private ops: Promise<void> = Promise.resolve();
 
   constructor(config: RevenueHogConfig = {}, seams: ClientSeams = {}) {
     this.baseUrl = (config.baseUrl ?? 'https://revenuehog.dev').replace(/\/+$/, '');
     const stopSwitch = seams.stopSwitch ?? new StopSwitch();
-    this.storage = stopSwitch.storage(config.storage ?? detectAsyncStorage() ?? memoryStorage());
+    const ownStorage = config.storage ?? detectAsyncStorage();
+    this.storage = stopSwitch.storage(ownStorage ?? memoryStorage());
     this.identity = new IdentityStorage(this.storage);
     this.queue = new PersistentQueue(this.storage);
     // Every request, attestation included, carries the SDK header.
@@ -376,6 +396,24 @@ export class HogClient {
         void this.recordAutomatic(name, properties, at, sighting, short),
       process: seams.openingProcess,
     });
+    // Without a storage nobody who has not signed in is the same person at the
+    // next launch, so an answer would find nobody.
+    const secrets = ownStorage && secretStorage(this.nativeModule());
+    this.messages = new Messages(
+      {
+        device: this.device,
+        log: this.log,
+        now: this.now,
+        me: () => this.me(),
+        post: (path, body, keys) => this.exchange(path, body, keys),
+        isForeground: seams.isForeground ?? (() => !tryLaunchedInBackground()),
+        handover: this.handover,
+        logins: this.comingLogins,
+      },
+      seams.messageHub ?? messageHub,
+      secrets && new KeyRing(stopSwitch.guard(secrets), secrets.newKey),
+      new Outbox(this.storage)
+    );
   }
 
   /** `configure()` runs again, and another client takes over. */
@@ -384,11 +422,13 @@ export class HogClient {
     this.gate.stop();
     this.capture.stop();
     this.openings.stop();
+    this.messages.stop();
     void this.sessions.stop();
   }
 
   /** Nothing may be tracked any more. The switch of this client was used already. */
   leave(): void {
+    this.messages.leave();
     this.stop();
     void this.sessions.end().catch(() => undefined);
   }
@@ -439,12 +479,32 @@ export class HogClient {
     // moment, and two IDs in one go are one person.
     const at = this.now();
     const found = typeof isGuest === 'boolean' ? undefined : this.guestAccount(id);
+    const isHere = this.expectLogin(id);
     return this.run(async () => {
       let guest: Guest | undefined;
       if (typeof isGuest === 'boolean') guest = isGuest ? 'yes' : 'no';
       else if ((await found) || isMadeUp(id)) guest = 'found';
-      await this.logIn(id, guest, userHash, at, attributes);
-    });
+      await this.logIn(id, guest, userHash, at, isHere, attributes);
+    }).finally(isHere);
+  }
+
+  /**
+   * A message that is written from now on belongs to whoever comes with this call,
+   * also while the call waits behind a slow request. Most apps name the same user
+   * at every launch, and nobody waits for that. Returns what says that they are here.
+   */
+  private expectLogin(id?: string): () => void {
+    const isNext = this.comingLogins.isUnderway;
+    const isHere = this.comingLogins.begin();
+    if (id && !isNext) {
+      void this.identity
+        .getItem(USER_KEY)
+        .then((current) => {
+          if (current === id) isHere();
+        })
+        .catch(() => undefined);
+    }
+    return isHere;
   }
 
   setAttributes(attributes: Record<string, string>): Promise<void> {
@@ -496,10 +556,12 @@ export class HogClient {
   }
 
   reset(): Promise<void> {
+    const isHere = this.expectLogin();
     return this.run(async () => {
       await this.startOver();
       this.log.info('reset, new anonymous id issued');
-    });
+      void this.messages.changedHands();
+    }).finally(isHere);
   }
 
   /** Sends buffered events, then replays the offline queue. */
@@ -661,7 +723,10 @@ export class HogClient {
     if (state === 'active') void this.capture.update();
     const moved = followsApp ? Promise.resolve() : this.appMoved(state);
     // Also when nobody has left: Android says it after a tap on a banner above the app.
-    if (state === 'active') void this.openings.becameActive();
+    if (state === 'active') {
+      void this.openings.becameActive();
+      void this.messages.opened();
+    }
     return moved;
   }
 
@@ -1020,6 +1085,7 @@ export class HogClient {
     guest: Guest | undefined,
     userHash: string | undefined,
     at: number,
+    isHere: () => void,
     attributes?: Record<string, string>
   ): Promise<void> {
     if (isNobody(id)) {
@@ -1037,6 +1103,7 @@ export class HogClient {
           await this.keep(GUEST_KEY, guest);
           if (userHash) await this.keep(HASH_KEY, userHash);
         }
+        isHere();
         await this.send(IDENTIFY_PATH, await this.currentUserPayload(attributes));
         await this.reattributeSentTransactions();
         return;
@@ -1078,27 +1145,40 @@ export class HogClient {
     // a person whose login gets lost counts twice.
     const login: Login = guest ? { request, guest } : { request };
     await this.saveLogins([...(this.logins ?? []), login]);
-    await this.become(login);
+    const keysOfNew = await this.messages.keysOf(id);
+    await this.become(login, person === 'soon' ? this.earlierKeys : undefined);
+    this.earlierKeys = keysOfNew;
     this.loggedInAt = at;
+    isHere();
+    void this.messages.changedHands();
     await this.sendLogins();
   }
 
   /**
    * Makes the one who logged in the current user. The ID comes last: as long as
    * it is not there, the next launch sees that something is missing, and does
-   * all of this again.
+   * all of this again. `staying` is there when it is only a guess that this is the
+   * same person: the keys to messages that the ID until now does not hand over.
    */
-  private async become({ request, guest }: Login): Promise<void> {
+  private async become({ request, guest }: Login, staying?: ReadonlySet<string>): Promise<void> {
     // The appUserId sent on paywall fetches is how purchases join experiment
     // results; a cached answer from the old identity would leave the new one
     // unlinked.
     await this.identity.removeItem(PAYWALL_CACHE_KEY);
     const idSoFar = (await this.identity.getItem(USER_KEY)) || (await this.anonymousId());
     await this.sessions.userChanged(request.appUserId, idSoFar);
-    // Nobody may be taken for a guest because of the one who was here until now.
-    await this.keep(GUEST_KEY, guest);
-    await this.keep(HASH_KEY, request.userHash);
-    await this.identity.setItem(USER_KEY, request.appUserId);
+    const isOver = this.handover.begin();
+    try {
+      // What they wrote as a guest stays theirs.
+      await this.messages.hand(idSoFar, request.appUserId, staying ?? new Set());
+      // Nobody may be taken for a guest because of the one who was here until now.
+      await this.keep(GUEST_KEY, guest);
+      await this.keep(HASH_KEY, request.userHash);
+      if (staying) this.messages.startOver();
+      await this.identity.setItem(USER_KEY, request.appUserId);
+    } finally {
+      isOver();
+    }
   }
 
   /** Sends the logins that were written down, or puts them in the request queue. */
@@ -1112,6 +1192,8 @@ export class HogClient {
       // a new anonymous user nothing merges. Session totals can wait for the
       // next batch: their key ties them together before and after a login.
       await this.flushEvents({ withSessions: false });
+      // So must messages that are on their way under the old ID.
+      await withDeadline(() => this.messages.landed(), LONGEST_LANDING);
       if (!(await this.sendBehindQueue(IDENTIFY_PATH, login.request))) return;
       await this.renameEvents(login.request);
       await this.saveLogins(this.logins.slice(1));
@@ -1153,7 +1235,9 @@ export class HogClient {
     }
     const last = logins[logins.length - 1];
     if (last && last.request.appUserId !== user && last.request.anonymousAppUserId === (await this.anonymousId())) {
-      await this.become(last);
+      // What the previous ID had before is not known any more, so all of it stays.
+      const isGuess = last.request.previousReason === 'soon';
+      await this.become(last, isGuess ? await this.messages.keysOf(user ?? '') : undefined);
     }
     this.logins = logins;
   }
@@ -1176,12 +1260,20 @@ export class HogClient {
       await this.identity.removeItem('rh_sent_txns');
     }
     await this.identity.removeItem(PAYWALL_CACHE_KEY);
-    await this.identity.removeItem(GUEST_KEY);
-    await this.identity.removeItem(HASH_KEY);
-    await this.identity.removeItem(EARLIER_IDS_KEY);
-    // With the old one the server would take the next user for the same person.
-    await this.identity.removeItem(ANON_KEY);
-    await this.identity.removeItem(USER_KEY);
+    const isOver = this.handover.begin();
+    try {
+      await this.identity.removeItem(GUEST_KEY);
+      await this.identity.removeItem(HASH_KEY);
+      await this.identity.removeItem(EARLIER_IDS_KEY);
+      // Nothing of theirs stays on the screen. Their keys stay under their ID.
+      this.messages.startOver();
+      // With the old one the server would take the next user for the same person.
+      await this.identity.removeItem(ANON_KEY);
+      await this.identity.removeItem(USER_KEY);
+    } finally {
+      isOver();
+    }
+    this.earlierKeys = new Set();
     this.loggedInAt = undefined;
     // rh_install_id survives on purpose: it names the device, not a person,
     // for paywall experiments and Apple Ads. Device enrollment (the device
@@ -1324,19 +1416,24 @@ export class HogClient {
     if (byteLength(metadata) > MAX_FEEDBACK_JSON) {
       return reject(`metadata is too large (max ${MAX_FEEDBACK_JSON} bytes)`);
     }
+    const user = await this.userWithProof();
+    // With it the person can read the answer. Without it the feedback arrives all the same.
+    const writer = await this.messages.markForWriting(user.appUserId);
     const body = JSON.stringify({
       bundleId: this.device.bundleId ?? 'unknown',
       platform: this.device.platform,
-      ...(await this.userWithProof()),
+      ...user,
+      // The server stores feedback with a key once, however often it arrives.
+      ...(writer ? { clientId: uuid() } : {}),
       kind: input.kind,
       message,
       ...(input.rating != null ? { rating: input.rating } : {}),
       ...(input.data != null ? { data: input.data } : {}),
       ...(Object.keys(metadata).length > 0 ? { metadata } : {}),
     });
-    const res = await this.deliverResponse(FEEDBACK_PATH, body, MAX_ATTEMPTS);
+    const res = await this.deliverResponse(FEEDBACK_PATH, body, MAX_ATTEMPTS, await this.keysOf(writer));
     if (!res) {
-      return (await this.enqueue(FEEDBACK_PATH, body))
+      return (await this.enqueue(FEEDBACK_PATH, body, writer))
         ? { status: 'queued' }
         : reject('could not be saved for later');
     }
@@ -1953,8 +2050,8 @@ export class HogClient {
   }
 
   /** Keeps a request that could not be delivered for the next flush. Returns whether it was kept. */
-  private async enqueue(path: string, body: string): Promise<boolean> {
-    if (!(await this.queue.append({ path, body }))) {
+  private async enqueue(path: string, body: string, writer?: string): Promise<boolean> {
+    if (!(await this.queue.append({ path, body, ...(writer ? { writer } : {}) }))) {
       this.log.warn(`${path} not queued: the queue is full or cannot be written`);
       return false;
     }
@@ -1975,7 +2072,8 @@ export class HogClient {
       const item = await this.queue.head();
       if (!item) return;
       this.log.debug(`flushing queued ${item.path}`);
-      if (!(await this.deliver(item.path, await this.currentBody(item, since), attempts))) return;
+      const body = await this.currentBody(item, since);
+      if (!(await this.deliver(item.path, body, attempts, await this.keysOf(item.writer)))) return;
       if (item.path === ADSERVICES_PATH) await this.storage.setItem(ADSERVICES_SENT_KEY, '1');
       if (!(await this.queue.removeHead(item))) {
         // Left at the head, it would be sent again on every flush.
@@ -2019,14 +2117,14 @@ export class HogClient {
    * True when delivered — or permanently rejected (a request the server
    * will never accept is dropped, not retried forever).
    */
-  private async deliver(path: string, body: Body, attempts: number): Promise<boolean> {
-    const res = await this.deliverResponse(path, body, attempts);
+  private async deliver(path: string, body: Body, attempts: number, keys?: string[]): Promise<boolean> {
+    const res = await this.deliverResponse(path, body, attempts, keys);
     if (res && (path === EVENTS_PATH || path === OPEN_PATH)) await this.readSwitches(res);
     return res !== null;
   }
 
   /** The server can switch automatic events off with its answer to a batch or an open ping. */
-  private async readSwitches(res: { status: number; text?: () => Promise<string> }): Promise<void> {
+  private async readSwitches(res: HttpResponse): Promise<void> {
     try {
       if (res.status < 200 || res.status >= 300 || typeof res.text !== 'function') return;
       const answer = JSON.parse(await res.text()) as { automaticOff?: unknown } | null;
@@ -2101,38 +2199,56 @@ export class HogClient {
   private async deliverResponse(
     path: string,
     body: Body,
-    attempts: number
-  ): Promise<{ status: number; text?: () => Promise<string> } | null> {
-    let attempt = 0;
-    while (attempt < attempts) {
-      const headers = {
+    attempts: number,
+    keys?: string[]
+  ): Promise<HttpResponse | null> {
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      if (attempt > 0) await sleep(this.backoffMs(attempt - 1));
+      const res = await this.exchange(path, body, keys);
+      if (!res) continue;
+      if (res.status >= 200 && res.status < 300) return res;
+      if (res.status !== 429 && res.status < 500) {
+        this.log.error(`${res.status} from ${path}, dropped`);
+        return res;
+      }
+      this.log.warn(`${res.status} from ${path}, backing off`);
+    }
+    return null;
+  }
+
+  /**
+   * One try, and another one right away when the server no longer takes the device
+   * token. Null when nobody answered. `keys` open what was written with them.
+   */
+  private async exchange(path: string, body: Body, keys: string[] = []): Promise<HttpResponse | null> {
+    for (;;) {
+      const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         ...attestationHeaders(await this.resolveAttestation()),
+        ...(keys.length > 0 ? { [ACCESS_KEY_HEADER]: keys.join(',') } : {}),
       };
       const current = typeof body === 'string' ? body : body();
       if (current === null) return { status: 204 }; // nothing of it may be sent any more
       try {
         const res = await this.fetchFn(`${this.baseUrl}${path}`, { method: 'POST', headers, body: current });
-        if (res.status >= 200 && res.status < 300) return res;
-        if (res.status === 401 && 'Authorization' in headers) {
-          await this.handleUnauthorized();
-          continue; // resend with refreshed auth; bounded by handleUnauthorized
-        }
-        if (res.status === 429 || res.status >= 500) {
-          this.log.warn(`${res.status} from ${path}, backing off`);
-        } else {
-          this.log.error(`${res.status} from ${path}, dropped`);
-          return res;
-        }
+        if (res.status !== 401 || !('Authorization' in headers)) return res;
       } catch (e) {
-        this.log.debug(
-          `network error on ${path}: ${e instanceof Error ? e.message : String(e)}`
-        );
+        this.log.debug(`network error on ${path}: ${e instanceof Error ? e.message : String(e)}`);
+        return null;
       }
-      attempt++;
-      if (attempt < attempts) await sleep(this.backoffMs(attempt - 1));
+      // Again with fresh credentials. It sees to it that this ends.
+      await this.handleUnauthorized();
     }
-    return null;
+  }
+
+  /** The keys of whoever wrote this feedback, who need not be the current user any more. */
+  private async keysOf(writer: string | undefined): Promise<string[]> {
+    return writer ? this.messages.keysFor(writer) : [];
+  }
+
+  private async me(): Promise<Me> {
+    const { appUserId, anonymousAppUserId } = await this.userWithProof();
+    return { id: appUserId, anonymousId: anonymousAppUserId, userHash: await this.userHash() };
   }
 }
 

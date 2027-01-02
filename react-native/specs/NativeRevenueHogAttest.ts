@@ -55,6 +55,14 @@ export interface Spec extends TurboModule {
   // Since 0.13.0. Whether this ID belongs to an anonymous account of Firebase
   // Authentication, or null when the native Firebase SDK does not know it.
   isGuestAccount(userId: string): Promise<boolean | null>;
+  // Since 0.16.0. The keys that open the messages of the people who wrote on this
+  // device, as one text, and "" when there are none. In the Keychain on iOS, and in
+  // a file that the Keystore seals on Android. Rejects when nobody can say now.
+  messageKeys(): Promise<string>;
+  // Replaces them, and removes them with "". Rejects when they are not kept.
+  keepMessageKeys(text: string): Promise<void>;
+  // 32 random bytes as base64url without padding.
+  newMessageKey(): Promise<string>;
 }
 
 export default TurboModuleRegistry.get<Spec>('RevenueHogAttest');

@@ -7,6 +7,7 @@ import type { FetchLike, RevenueHogConfig, StorageAdapter, UntrackedConfig } fro
 import { ERASED_KEYS, StopSwitch, UNTRACKED_SENT_KEY } from '../src/untracked';
 import { SDK_VERSION } from '../src/version';
 import { mockFetch, type ScriptedResponse } from './helpers';
+import { keyStore } from './messageHelpers';
 import { installModules } from './modules';
 
 /** Lets everything run that has been set off. */
@@ -218,6 +219,20 @@ describe('startWithoutTracking', () => {
     expect([...other.values.keys()]).toEqual([UNTRACKED_SENT_KEY]);
   });
 
+  it('erases the keys to the messages, and nothing in a test that never started the SDK', async () => {
+    const native = { ...keyStore().module, keepMessageKeys: vi.fn(async () => {}) };
+    const modules = {
+      'react-native': { Platform: { OS: 'ios', constants: {} }, NativeModules: { RevenueHogAttest: native } },
+    };
+    const app = await launch(openStorage().storage, [], modules);
+    app.start({ enableInTests: false });
+    await settle();
+    expect(native.keepMessageKeys).not.toHaveBeenCalled();
+    app.start();
+    await settle();
+    expect(native.keepMessageKeys.mock.calls).toEqual([['']]);
+  });
+
   it('makes every other call a quiet no-op', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const app = await launch(openStorage().storage);
@@ -291,7 +306,8 @@ it('knows every key of the SDK', () => {
     .filter((file) => /\.tsx?$/.test(file) && file !== 'untracked.ts')
     .flatMap((file) => readFileSync(join(src, file), 'utf8').match(/(?<=')rh_[a-z_]+(?=')/g) ?? []);
   const events: string[] = Object.values(NAMES).flat();
-  const others = ['rh_auto_events', 'rh_cid']; // has its own rule, and a part of a link
+  // Has its own rule, a part of a link, and what the native side keeps and `eraseKeys` erases.
+  const others = ['rh_auto_events', 'rh_cid', 'rh_message_keys'];
   const keys = new Set(found.filter((name) => !events.includes(name) && !others.includes(name)));
   // The totals of screens have the name of their key.
   if (found.includes('rh_screens')) keys.add('rh_screens');

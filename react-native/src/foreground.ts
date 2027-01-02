@@ -70,6 +70,17 @@ export function tryLaunchedInBackground(): boolean {
   }
 }
 
+/** Whether somebody can see the app right now. True when nobody knows. */
+export function appIsActive(): boolean {
+  try {
+    const rn = require('react-native') as { AppState?: AppStateLike } | undefined;
+    const state = rn?.AppState?.currentState;
+    return state !== 'background' && state !== 'inactive';
+  } catch {
+    return true;
+  }
+}
+
 const DAY_MS = 86_400_000;
 
 /** Milliseconds from `now` until the next UTC day begins. */

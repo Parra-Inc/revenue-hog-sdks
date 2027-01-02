@@ -273,6 +273,8 @@ export interface AttributePayload {
 export interface PendingRequest {
   path: string;
   body: string;
+  /** Feedback that can be answered: the mark of its writer's key (`AccessKey`), never the key itself. */
+  writer?: string;
 }
 
 export type FetchLike = (
@@ -285,9 +287,14 @@ export type FetchLike = (
     /** No cookies. Only the request of `startWithoutTracking()` says so. */
     credentials?: 'omit';
   }
-  // `text` is optional so old mocks stay valid; the real fetch Response
-  // satisfies it structurally.
-) => Promise<{ status: number; text?: () => Promise<string> }>;
+) => Promise<HttpResponse>;
+
+/** `text` and `headers` are optional so old mocks stay valid; the real fetch Response satisfies it. */
+export interface HttpResponse {
+  status: number;
+  text?: () => Promise<string>;
+  headers?: { get(name: string): string | null };
+}
 
 /**
  * A flat JSON value for event properties, user properties and feedback
@@ -322,6 +329,90 @@ export type FeedbackResult =
   | { status: 'queued' }
   /** Invalid input, or a request the server will never accept. Not retried. */
   | { status: 'rejected'; reason: string };
+
+/** What a message is for the one who wrote it. */
+export type MessageState =
+  /** The team has it. */
+  | 'sent'
+  | 'sending'
+  /** It did not arrive yet. The SDK goes on trying when the app is opened. */
+  | 'waiting'
+  /** It did not arrive, and the SDK stopped trying. */
+  | 'notSent';
+
+/** A message of the person or of the team. */
+export interface ThreadMessage {
+  /** Stays the same while the message is being sent. */
+  id: string;
+  /** `customer` is the person who uses the app. */
+  author: 'customer' | 'team';
+  text: string;
+  date: Date;
+  /** `sent` for what the team wrote. */
+  state: MessageState;
+}
+
+/** One subject between the person and the team. A person can have several. */
+export interface MessageThread {
+  /** Begins with `new:` until the first message has arrived. */
+  id: string;
+  /** How many messages of the team were never on the screen. */
+  unread: number;
+  /** The newest message. The server sends the first 300 characters of it. */
+  last: ThreadMessage;
+}
+
+/** What the app decides about `MessagesView` and `presentMessages()`. Shown as it is, so translate it yourself. */
+export interface MessagesOptions {
+  /** Above the sheet. "Messages" in the person's language if left out. */
+  title?: string;
+  /** Above the first message. */
+  greeting?: string;
+  /** One sentence under the text field, such as "We usually answer within a day." Left out while nobody can answer in the app. */
+  note?: string;
+  /** Lets the person say whether the first message is a question, a problem, an idea or praise. */
+  asksForKind?: boolean;
+  /** The color of the buttons and of the person's own messages: `'#6750a4'`, or a `PlatformColor`. */
+  tint?: string | object;
+  /** Language and region for the texts of the SDK and for dates, such as `'en-US'`. Those of the device if left out. */
+  locale?: string;
+  /** More to keep with the first message, for the one who answers. Device context is added for you. */
+  metadata?: Record<string, string>;
+}
+
+export interface SendMessageOptions {
+  /** The thread it belongs to. Without one it begins a new one. */
+  threadId?: string;
+  /** What it is about. For the first message only. */
+  kind?: FeedbackKind;
+  /** More to keep with it, for the one who answers. For the first message only. */
+  metadata?: Record<string, string>;
+}
+
+/** Outcome of `sendMessage`. The promise never rejects. */
+export type SendMessageResult =
+  /** The team has it. */
+  | { status: 'sent'; threadId: string }
+  /** It is written down, and the SDK goes on trying. */
+  | { status: 'queued'; threadId: string }
+  /** It will not arrive. Nothing is tried again by itself. */
+  | { status: 'rejected'; reason: string };
+
+/** What is known of the messages right now, from `useMessages()`. */
+export interface MessagesStatus {
+  /**
+   * Whether your app takes new messages. Undefined until the server has said so
+   * since the app was started. `false` also in a build without the native part
+   * that keeps the key for the answer, such as Expo Go.
+   */
+  isOn: boolean | undefined;
+  /** Whether somebody can answer in the app. */
+  replies: boolean;
+  /** The one with the newest message first. */
+  threads: MessageThread[];
+  /** How many messages of the team were never on the screen. */
+  unread: number;
+}
 
 export interface AdServicesTokenOptions {
   /** Defaults from `storeEnvironment` in configure(), else `__DEV__` ? 'debug' : 'production'. */

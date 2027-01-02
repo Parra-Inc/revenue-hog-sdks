@@ -1,6 +1,7 @@
 import { GATE_KEY } from './automaticEvents';
 import { withSdkHeader } from './context';
 import type { Logger } from './logger';
+import { KEYS_KEY } from './messageStore';
 import type { FetchLike, StorageAdapter } from './types';
 
 export const UNTRACKED_PATH = '/api/sdk/v1/untracked';
@@ -27,6 +28,7 @@ export const ERASED_KEYS: readonly string[] = [
   'rh_last_open_day',
   'rh_link_domains',
   'rh_logins',
+  'rh_messages',
   'rh_paywall_cache',
   'rh_permission_statuses',
   'rh_purchases',
@@ -73,6 +75,11 @@ export class StopSwitch {
   /** Keeps things until the switch is used, and is empty after that. */
   storage(inner: StorageAdapter): StorageAdapter {
     this.used.add(inner);
+    return this.guard(inner);
+  }
+
+  /** The same for a storage that is erased on its own. */
+  guard(inner: StorageAdapter): StorageAdapter {
     return {
       getItem: async (key) => {
         if (this.ready) await this.ready;
@@ -115,6 +122,15 @@ export async function erase(storage: StorageAdapter): Promise<void> {
     }),
     forgetAutomaticEvents(storage),
   ]);
+}
+
+/** The keys to the messages, which are kept apart from everything else. Never rejects. */
+export async function eraseKeys(secrets: StorageAdapter): Promise<void> {
+  try {
+    await secrets.removeItem(KEYS_KEY);
+  } catch {
+    // at the next launch
+  }
 }
 
 /** That the app switched automatic events off is a wish of the person, and stays. */

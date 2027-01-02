@@ -79,6 +79,18 @@ export interface AttestModule {
    * another user. Optional: binaries built before 0.13.0 do not have it.
    */
   isGuestAccount?(userId: string): Promise<boolean | null>;
+  /**
+   * The keys that open the messages of the people who wrote on this device, as
+   * one text, and `''` when there are none. Rejects when they cannot be read now,
+   * as before the first unlock. Kept in the Keychain on iOS and sealed with the
+   * Keystore on Android. This one and the next two are optional: binaries built
+   * before 0.16.0 do not have them. See src/messageStore.ts.
+   */
+  messageKeys?(): Promise<string>;
+  /** Replaces them, and removes them with `''`. Rejects when they are not kept. */
+  keepMessageKeys?(text: string): Promise<void>;
+  /** 32 random bytes as base64url without padding. JavaScript has none that nobody can guess. */
+  newMessageKey?(): Promise<string>;
 }
 
 /**

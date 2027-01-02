@@ -13,13 +13,18 @@ All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
   one of your own, on every platform, there are `messageThreads`, `messages(in:)`,
   `sendMessage`, `markSeen` and `unreadMessages`. Needs a server with
   `POST /messages`.
+- Android: the same. `RevenueHog.presentMessages(context)` shows the screen,
+  `MessagesView` puts it into a layout, and `View.revenueHogUnreadBadge()` shows the
+  number. `messageThreads`, `messages`, `sendMessage`, `markSeen` and
+  `unreadMessages` are there for a screen of your own, with callbacks on the main
+  thread.
 
 ### Changed
-- Swift: your team can answer what was sent with `sendFeedback`. The person reads the
+- Swift, Android: your team can answer what was sent with `sendFeedback`. The person reads the
   answer on the messages screen.
 
 ### Fixed
-- Swift: feedback whose delivery was not confirmed is no longer stored twice when it
+- Swift, Android: feedback whose delivery was not confirmed is no longer stored twice when it
   is sent again.
 
 ## 0.15.0 (2027-01-01)

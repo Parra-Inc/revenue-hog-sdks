@@ -274,6 +274,13 @@ so it sends no alert. For one-time purchases that people keep, the same call wit
 | `RevenueHog.screen(name)` | Which screen is showing, for Compose and fragments. Needs `AutomaticEvent.SCREENS`. |
 | `RevenueHog.openedFromLink(uri)` | A link opened the app. Only for activities without AndroidX, see [Good to know](#good-to-know). |
 | `RevenueHog.sendFeedback(kind, message, rating?, data?, metadata?, onResult?)` | Sends in-app feedback (`FeedbackKind.BUG`, `IDEA`, `QUESTION`, `PRAISE`) with device context. `onResult` gets `FeedbackResult.Sent(id)`, `Queued` (offline or rate limited, delivered later) or `Rejected(reason)` (invalid input, refused by the server, or could not be saved). |
+| `RevenueHog.presentMessages(context, options?)` | Opens the screen where people write to your team and read the answers. See [Messages](#messages). |
+| `MessagesView` | The same screen as a view, for a place of your own. |
+| `View.revenueHogUnreadBadge()` | Puts the number of unread messages on a button. `UnreadBadge.revenueHogUnreadBadge(view)` in Java. |
+| `RevenueHog.messageThreads(onResult)`, `messages(threadId, onResult)` | This person's threads, and the messages in one. `onResult` runs on the main thread with a `MessagesResult`. |
+| `RevenueHog.sendMessage(text, threadId?, kind?, onResult?)` | Sends a message, in a new thread without a `threadId`. `onResult` gets `SendMessageResult.Sent(threadId)`, `Queued(threadId)` or `Rejected(reason)`. |
+| `RevenueHog.markSeen(threadId)` | The newest message of a thread was on the screen. |
+| `RevenueHog.unreadMessages(listener)` | Calls back with the number now and whenever it changes, until you `close()` what it returns. |
 | `RevenueHog.paywall(entitlement, fallback, forceVariant?, onResult)` | Fetches the ordered products a paywall should offer, as a `Paywall`. Never fails: it falls back to the list you pass. `onResult` runs off the main thread. |
 | `RevenueHog.paywallShown(paywall, rendered)` | Reports that the paywall appeared, with the product IDs that rendered. Does nothing outside an experiment or for a preview. |
 | `RevenueHog.presentChurnSurvey(activity, productId?, onResult?)` | Shows the churn survey dialog now and records the answer. `onResult` runs on the main thread with a `ChurnSurveyResult`: `Option(key, additionalInfo)`, `Other(text, additionalInfo)`, `Skipped` or `NotShown`. |
@@ -433,11 +440,111 @@ and drops the oldest beyond that.
 Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
 `metadata`, and your own keys win. `message` is required (max 5,000
 characters), `rating` is 1 to 5, and `data` and `metadata` are limited to
-8 KB of JSON each. Offline feedback is queued and delivered later.
+8 KB of JSON each. Offline feedback is queued and delivered later. If
+[messages](#messages) are on, your team can answer it, and the person reads the
+answer on the messages screen.
 
 **Apple Ads (AdServices) does not apply on Android.** It is an Apple-only
 attribution framework, so there is no `sendAdServicesToken` here. Use Play
 Install Referrer or your ad network's SDK for Android install attribution.
+
+## Messages
+
+People write to your team from inside the app, and read the answers there. Two
+lines are enough:
+
+```kotlin
+help.setOnClickListener { RevenueHog.presentMessages(this) }
+help.revenueHogUnreadBadge()
+```
+
+For your own navigation there is the same screen as a view:
+
+```xml
+<com.revenuehog.android.MessagesView
+    android:id="@+id/messages"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent" />
+```
+
+```kotlin
+messages.options = MessagesOptions(
+    greeting = "Hi! What can we do for you?",
+    note = "We usually answer within a day.",
+    asksForKind = true,
+)
+```
+
+In Compose, wrap it:
+
+```kotlin
+AndroidView(factory = { MessagesView(it, MessagesOptions(asksForKind = true)) })
+```
+
+Messages are off for an app until you switch them on in its settings in the
+dashboard. Until then the screen says "New messages are off."
+
+It has the system's fonts and the `colorAccent` of your theme, and speaks the 17
+languages of the churn survey. It keeps clear of the keyboard and the system bars by
+itself, and remembers the open thread and a text that was not sent yet when the
+phone is turned or Android ends the app. All options can be left out:
+
+| Option | |
+|---|---|
+| `title` | Above the screen. "Messages" if left out. `MessagesView` shows one only if you set it. |
+| `greeting` | Above the first message. |
+| `note` | One sentence under the text field. It is not shown while nobody can answer in the app. |
+| `asksForKind` | Lets the person say whether it is a question, a problem, an idea or praise. |
+| `tint` | Another color than `colorAccent`, such as the one of your Compose theme. |
+| `isDark` | `true` or `false` if your app does not follow the phone's setting. |
+
+`title`, `greeting` and `note` are shown as you pass them, so translate them
+yourself. The other texts can be replaced in your app under the same resource names,
+which all start with `revenuehog_messages_`.
+
+**Going back.** From Android 13 on, `MessagesView` takes the back gesture from an open
+thread to the list by itself, if your app has `enableOnBackInvokedCallback` on.
+Otherwise ask it first:
+
+```kotlin
+override fun onBackPressed() {
+    if (!messages.goBack()) super.onBackPressed()
+}
+```
+
+**Who can read a thread.** The SDK makes a secret key with the first message, sealed
+by the Android Keystore in a file that Android leaves out of backups. On a device
+whose Keystore does not work, the key is in the app's private files as it is. Only
+this device can read what was written with it. After `reset()`, or when somebody else
+signs in, the next person gets a key of their own, and the first one finds their
+messages again when they are back. With a [`userHash`](#identity-verification) the
+same user reads their threads on every device. Without one, your team sees "Not
+verified" beside the name, because an app can send any user ID.
+
+**Without a connection.** A message is written down and the person sees it at once.
+The SDK tries again after 2, 10 and 60 seconds, and then whenever the app is opened.
+After a week it says "Not sent", with a button to try again.
+
+**When the SDK asks for news.** Every 3 to 30 seconds while the screen is open, and
+otherwise when the app comes to the front, if it shows the screen or the number and
+this person wrote or got an answer in the last 60 days. An app that uses neither
+makes no requests. There are no push notifications yet.
+
+**A screen of your own.** All answers come on the main thread:
+
+```kotlin
+RevenueHog.messageThreads { result -> show(result.getOrNull().orEmpty()) }
+RevenueHog.messages(threadId) { result -> show(result.getOrNull().orEmpty()) }
+RevenueHog.sendMessage("It crashes on export", threadId) { result -> }
+RevenueHog.markSeen(threadId)
+val unread = RevenueHog.unreadMessages { count -> badge.number = count } // close() it when the screen goes
+```
+
+A message has at most 5,000 characters. A thread that was just begun has an ID that
+starts with `new:` until the server has it, and the calls take that one too.
+
+**Data safety.** What people write is **Other in-app messages** in Google Play's form,
+under Messages: collected for app functionality and linked to the user.
 
 ## Automatic events
 
@@ -699,6 +806,7 @@ next UTC day.
 | Change or A/B test paywall products without a release | Yes |
 | Churn survey when a subscriber turns off auto-renew | Yes |
 | Funnel events and in-app feedback | Yes |
+| Messages between your customers and your team, in the app | Yes |
 | Sessions, permission answers, cancelled purchases, the rating prompt | Yes |
 | Opens from notifications and links, sign-ins, screens, crashes | Yes |
 | Users who never pay counted as customers | Yes |
@@ -727,14 +835,14 @@ next UTC day.
 - **Idempotent where it can be.** Identify and attribute dedupe
   server-side, and the SDK skips purchases it already reported for the
   current user. Every event has an ID, so one that is sent twice is stored
-  once. Feedback whose response was lost is stored twice.
+  once, and so do feedback and messages.
 - **Purchases follow the user.** When `identify` changes the user, the SDK
   reports that user's purchases again under the new ID. A guest who comes
   after an account takes none of them over.
 - **Private.** No advertising ID, no fingerprinting. What goes out: your
   user ID (or an anonymous UUID); package name, OS version, device model,
-  locale and app version; attributes you pass; the events, feedback and
-  churn survey answers your app sends; what the SDK records by itself (see
+  locale and app version; attributes you pass; the events, feedback, messages
+  and churn survey answers your app sends; what the SDK records by itself (see
   [Automatic events](#automatic-events)); Play purchase tokens and product
   IDs; a per-install ID with each `identify`, open and purchase, each paywall
   request and with enrollment; and, once per install, the Play Integrity
@@ -775,8 +883,8 @@ persistence, retry/backoff, identity aliasing, automatic events and Play
 Integrity enrollment, all against a fake transport, a fake integrity
 service and an in-memory store.
 
-One test needs a device or an emulator, because only a real instrumented
-run can prove the SDK sees one:
+Two tests need a device or an emulator. Only a real instrumented run can
+prove that the SDK sees one, and only a device has the Android Keystore:
 
 ```sh
 cd kotlin && ./gradlew connectedAndroidTest

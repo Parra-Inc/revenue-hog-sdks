@@ -98,7 +98,7 @@ the dashboard.
 | `track` (events) | Yes | Yes | Yes |
 | [Automatic events](docs/automatic-events.md) | On iPhone and iPad | Yes, partly in Expo Go | Yes, without shares and screenshots |
 | `sendFeedback` | Yes | Yes | Yes (callback) |
-| [Messages](swift/README.md#messages) with your team, in the app | Screen on iOS and macOS, calls everywhere | Not yet | Not yet |
+| [Messages](swift/README.md#messages) with your team, in the app | Screen on iOS and macOS, calls everywhere | Not yet | [Yes](kotlin/README.md#messages) (callback) |
 | Apple Ads AdServices token | Automatic | `sendAdServicesToken(token)`, the app supplies the token | Not applicable |
 | Device verification | App Attest | App Attest on iOS, Play Integrity on Android | Play Integrity |
 | Off in tests by default (`enableInTests` turns it on) | Unit tests, UI tests, Detox, previews | Jest, Vitest, UI tests on both platforms, Detox, Firebase Test Lab | Instrumented tests, Robolectric, Firebase Test Lab, monkey |

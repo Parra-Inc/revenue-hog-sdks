@@ -52,9 +52,19 @@ export class MessagesModel {
     return this.hub.person;
   }
 
+  /** Another screen with messages was opened since this one, by the app's own button perhaps. */
+  get wasLeft(): boolean {
+    return screens > this.order;
+  }
+
+  /** With whatever comes first, listening or asking: a thread asks before the screen around it listens. */
+  private takePlace(): void {
+    this.order ||= ++screens;
+  }
+
   /** Returns what ends it. */
   listen(): () => void {
-    this.order = ++screens;
+    this.takePlace();
     this.hub.use();
     this.endings.push(this.hub.listen((news) => this.learn(news)));
     this.learn(this.hub.news);
@@ -98,6 +108,7 @@ export class MessagesModel {
    * Returns what ends it.
    */
   keepAsking(threadId: string | null, gone?: () => void): () => void {
+    this.takePlace();
     this.lastChange = Date.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let isUnderway = false;
@@ -109,7 +120,8 @@ export class MessagesModel {
       const isThere = await this.ask(threadId);
       isUnderway = false;
       if (!asking.has(one)) return;
-      if (!isThere) gone?.();
+      // A message that waited in it begins a new one, and the screen goes along.
+      if (!isThere && !(threadId !== null && this.has(threadId))) gone?.();
       if (isOnTop()) timer = setTimeout(() => void look(), pauseAfter(Date.now() - this.lastChange));
     };
     const one = { order: this.order, look: () => void look() };

@@ -45,6 +45,10 @@ export interface MessagesColors {
   bubble?: string | object;
   /** Around the text field, and between threads. */
   line?: string | object;
+  /** The arrow and the unread number, which stand on the tint. */
+  onTint?: string | object;
+  /** A button that is only words, such as "Try again". The tint if left out. */
+  action?: string | object;
 }
 
 export interface MessagesViewProps extends MessagesOptions {
@@ -189,14 +193,17 @@ function useLook({ tint, colors, locale }: MessagesViewProps): Look {
   const RN = reactNative();
   const isDark = RN.useColorScheme() === 'dark';
   const { fontScale } = RN.useWindowDimensions();
+  const color = tint ?? (isDark ? '#0a84ff' : '#007aff');
   return {
     background: isDark ? '#000000' : '#ffffff',
     text: isDark ? '#ffffff' : '#000000',
     secondaryText: isDark ? '#a1a1a6' : '#6c6c70',
     bubble: isDark ? '#2c2c2e' : '#ececee',
     line: isDark ? '#48484a' : '#c6c6c8',
+    onTint: readableOn(color),
+    action: color,
     ...colors,
-    tint: tint ?? (isDark ? '#0a84ff' : '#007aff'),
+    tint: color,
     labels: messageLabels(locale),
     locale,
     isLargeType: fontScale >= LARGE_TYPE,
@@ -299,7 +306,7 @@ function Messages({ onClose, ...props }: MessagesViewProps & { onClose?: () => v
   React.useEffect(() => {
     if (start === undefined && isReady) setStart(hasSeveral ? 'list' : { threadId: first });
     // They come back from a second thread that they have just begun.
-    else if (!given && hasLeft.current && !opened && start !== undefined && start !== 'list' && hasSeveral) setStart('list');
+    else if (!given && (hasLeft.current || model.wasLeft) && !opened && start !== undefined && start !== 'list' && hasSeveral) setStart('list');
     // Every thread was deleted while the list was open.
     else if (start === 'list' && first === null) setStart({ threadId: null });
   }, [start, isReady, first, hasSeveral, opened]);
@@ -376,7 +383,7 @@ interface BarProps {
 function Bar({ look, title, back, onClose, onNew }: BarProps): Element {
   const { createElement: h } = react();
   const RN = reactNative();
-  const { labels, tint } = look;
+  const { labels, action } = look;
   return h(
     RN.View,
     {
@@ -395,8 +402,8 @@ function Bar({ look, title, back, onClose, onNew }: BarProps): Element {
       RN.View,
       { style: { flex: look.isLargeType ? undefined : 1, alignItems: 'flex-start' } },
       back
-        ? h(TextButton, { title: back.title, color: tint, onPress: back.onPress, leadsBack: true })
-        : onClose && h(TextButton, { title: labels.close, color: tint, onPress: onClose })
+        ? h(TextButton, { title: back.title, color: action, onPress: back.onPress, leadsBack: true })
+        : onClose && h(TextButton, { title: labels.close, color: action, onPress: onClose })
     ),
     title
       ? h(
@@ -408,7 +415,7 @@ function Bar({ look, title, back, onClose, onNew }: BarProps): Element {
     h(
       RN.View,
       { style: { flex: look.isLargeType ? undefined : 1, alignItems: 'flex-end' } },
-      onNew ? h(TextButton, { title: labels.new, color: tint, onPress: onNew }) : null
+      onNew ? h(TextButton, { title: labels.new, color: action, onPress: onNew }) : null
     )
   );
 }
@@ -420,7 +427,7 @@ function NotLoaded({ look, onTryAgain }: { look: Look; onTryAgain: () => void })
     RN.View,
     { style: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24, gap: 4 } },
     h(RN.Text, { style: { fontSize: 17, textAlign: 'center', color: look.secondaryText } }, look.labels.notLoaded),
-    h(TextButton, { title: look.labels.tryAgain, color: look.tint, onPress: onTryAgain })
+    h(TextButton, { title: look.labels.tryAgain, color: look.action, onPress: onTryAgain })
   );
 }
 
@@ -495,7 +502,7 @@ function UnreadNumber({ look, count }: { look: Look; count: number }): Element {
   return h(
     RN.View,
     { style: { minWidth: 22, paddingHorizontal: 7, paddingVertical: 2, borderRadius: 999, alignItems: 'center', backgroundColor: look.tint } },
-    h(RN.Text, { style: { fontSize: 13, fontWeight: '600', color: readableOn(look.tint) } }, unreadNumber(count))
+    h(RN.Text, { style: { fontSize: 13, fontWeight: '600', color: look.onTint } }, unreadNumber(count))
   );
 }
 
@@ -715,6 +722,8 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
   // The server counts like this, and an emoji is more than one.
   const isTooLong = draft.length > MOST_CHARACTERS;
   const canSend = !isTooLong && draft.trim().length > 0;
+  // iOS measures a field again when somebody types, but not when the text is taken out of it.
+  const oneLine = Math.max(44, Math.ceil(17 * 1.25 * RN.useWindowDimensions().fontScale) + 24);
   return h(
     RN.View,
     { style: { gap: 6 } },
@@ -734,6 +743,7 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
           flex: 1,
           minHeight: 44,
           maxHeight: look.isLargeType ? 220 : 148,
+          height: draft === '' ? oneLine : undefined,
           paddingHorizontal: 14,
           paddingTop: 11,
           paddingBottom: 11,
@@ -767,7 +777,7 @@ function Field({ look, draft, onDraft, onSend }: FieldProps): Element {
               opacity: canSend ? 1 : 0.4,
             },
           },
-          h(Arrow, { color: canSend ? readableOn(tint) : look.background })
+          h(Arrow, { color: canSend ? look.onTint : look.background })
         )
       )
     ),
@@ -862,7 +872,7 @@ function MessageRow({ look, model, message, onLayout }: MessageRowProps): Elemen
       ? h(
           RN.View,
           { style: { flexDirection: 'row', flexWrap: 'wrap', columnGap: 20 } },
-          h(TextButton, { title: labels.tryAgain, color: tint, small: true, onPress: () => model.sendAnew(message.id) }),
+          h(TextButton, { title: labels.tryAgain, color: look.action, small: true, onPress: () => model.sendAnew(message.id) }),
           h(TextButton, { title: labels.delete, color: '#e5484d', small: true, onPress: () => model.drop(message.id) })
         )
       : null

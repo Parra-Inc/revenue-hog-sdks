@@ -56,6 +56,27 @@ describe('the screen', () => {
     expect(await model.send('  ', {})).toBeUndefined();
   });
 
+  // React runs the effects of what is inside a screen first, and there is the thread.
+  it('asks for its thread also before it listens', async () => {
+    const list = open();
+    ends.push(list.keepAsking(null));
+    await until(() => asked().length === 1);
+    const above = new MessagesModel(() => {}, hub, () => client.messages);
+    ends.push(above.keepAsking('t1'));
+    ends.push(above.listen());
+    await until(() => asked().length === 2);
+    expect(asked()).toEqual(['threads', 'threads/messages t1']);
+    expect(list.wasLeft).toBe(true);
+  });
+
+  it('notices when another one is opened over it', () => {
+    const below = open();
+    expect(below.wasLeft).toBe(false);
+    const above = open();
+    expect(below.wasLeft).toBe(true);
+    expect(above.wasLeft).toBe(false);
+  });
+
   it('starts anew for the next person, without their draft', async () => {
     const model = open();
     await client.identify('u1');
@@ -144,6 +165,33 @@ describe('asking', () => {
     expect(gone).toHaveBeenCalledOnce();
     expect(model.news.isOn).toBe(false);
   });
+});
+
+// Both learn at the same time that the thread was deleted: the message that waits, and the screen.
+it('stays with a message that begins a new thread, because the old one was deleted', async () => {
+  const inner = server.fetch;
+  server.fetch = async (url, init) =>
+    url.endsWith('/threads/messages') && init.body.includes('"old"') && !server.isOffline ? { status: 410 } : inner(url, init);
+  ({ client } = makeClient(server, {}, undefined, undefined, { attestModule: keyStore().module, messageHub: hub, isForeground: () => true }));
+  server.list = list(thread('old', 1, told(1, 'customer', 'Hi')));
+  server.gone.add('old');
+  const there: boolean[] = [];
+  const model = new MessagesModel(() => there.push(model.has('old')), hub, () => client.messages);
+  ends.push(model.listen());
+  await model.ask(null);
+  server.isOffline = true;
+  await model.send('Still there?', { threadId: 'old' });
+  await until(() => server.written().length === 1);
+  there.length = 0;
+  server.isOffline = false;
+  const gone = vi.fn();
+  ends.push(model.keepAsking('old', gone));
+  client.messages.opened();
+  await until(() => model.current('old') === 't1');
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  expect(gone).not.toHaveBeenCalled();
+  expect(there).not.toContain(false);
+  expect(model.messagesIn('old').map(({ text, state }) => [text, state])).toEqual([['Still there?', 'sent']]);
 });
 
 it('reads news that a thread has', async () => {

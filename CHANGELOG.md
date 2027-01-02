@@ -3,6 +3,25 @@
 All three SDKs (Swift package tag, `com.revenuehog:revenuehog-android`,
 `@revenuehog/react-native`) share one version number.
 
+## Unreleased
+
+### Added
+- Swift: messages. People write to your team from inside the app and read the
+  answers there. `RevenueHog.presentMessages()` shows the screen, `MessagesView` puts
+  it into your own navigation, and `.revenueHogUnreadBadge()` shows the number of
+  unread messages on a button. The screen is for iOS and macOS, in 17 languages. For
+  one of your own, on every platform, there are `messageThreads`, `messages(in:)`,
+  `sendMessage`, `markSeen` and `unreadMessages`. Needs a server with
+  `POST /messages`.
+
+### Changed
+- Swift: your team can answer what was sent with `sendFeedback`. The person reads the
+  answer on the messages screen.
+
+### Fixed
+- Swift: feedback whose delivery was not confirmed is no longer stored twice when it
+  is sent again.
+
 ## 0.15.0 (2027-01-01)
 
 ### Added

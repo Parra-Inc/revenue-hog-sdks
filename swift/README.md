@@ -178,6 +178,12 @@ it with `identify`, `setAttributes` and `setUserProperties`.
 | `RevenueHog.setUserProperties(_:)` | Sets typed user properties (`[String: PropertyValue?]`: string, number, bool or `.strings([...])` list; `nil` clears a key) the dashboard can split by. Max 20 per call, 32 keys per app. Retried and queued offline like events. |
 | `RevenueHog.track(_:properties:)` | Records a funnel milestone (snake_case name, flat `[String: PropertyValue]` properties). Buffered across launches, sent in batches of up to 50. |
 | `await RevenueHog.sendFeedback(kind:message:rating:data:metadata:)` | Sends in-app feedback (`.bug`, `.idea`, `.question`, `.praise`) with device context. Returns `.sent(id:)`, `.queued` (offline or rate limited, delivered later) or `.rejected(reason:)` (invalid input, refused by the server, or could not be saved). Never throws. |
+| `RevenueHog.presentMessages(options:)` | Shows the [messages](#messages) between the person and your team: a sheet, and a window on the Mac. |
+| `MessagesView(options:)`, `.revenueHogUnreadBadge()` on a view | The same screen for your own navigation, and the number of unread messages on a button. |
+| `try await RevenueHog.messageThreads()`, `messages(in:)` | The same for a screen of your own. Throws `MessagesError`. |
+| `await RevenueHog.sendMessage(_:in:kind:)` | Sends a message, in a thread or as the first of a new one. Returns `.sent(threadId:)`, `.queued(threadId:)` or `.rejected(reason:)`. Never throws. |
+| `await RevenueHog.markSeen(_:)` | Says that the person has seen everything in a thread. |
+| `RevenueHog.unreadMessages` | The number of unread messages, now and at each change, as an `AsyncStream<Int>`. |
 | `await RevenueHog.flush()` | Sends buffered events and retries the offline queue now. |
 | `RevenueHog.setAutomaticEventsEnabled(_:)` | Switches [automatic events](#automatic-events) on or off at run time, for example after a consent question. Remembered across launches. Works before `configure()`. |
 | `try await RevenueHog.purchase(_:options:)` | Buys a StoreKit 2 product in place of `product.purchase()`, reports the purchase at once, and records when it was cancelled or failed. Also takes a closure for any other way to buy. |
@@ -364,6 +370,10 @@ on `identify`, and on the next launch. The SDK holds up to 1,000 unsent
 events and drops the oldest beyond that. Offline batches wait in the offline
 queue.
 
+Your team can answer feedback, and the person reads the answer in
+[Messages](#messages). An app that only has a form needs that screen as well,
+or nobody sees the answer.
+
 Feedback adds `osVersion`, `deviceModel`, `locale` and `appVersion` to
 `metadata` (your own keys win). `message` is required (max 5000
 characters), `rating` is 1 to 5, and `data`/`metadata` are limited to 8 KB
@@ -377,6 +387,75 @@ later launches until it is delivered, to
 and environment (`production`, `sandbox` or `debug`). The server resolves
 the campaign with Apple later. The token carries no user identifier and
 needs no ATT prompt. Turn it off with `enableAdServicesAttribution: false`.
+
+## Messages
+
+People write to your team from inside the app, and read the answers there. One
+line is enough:
+
+```swift
+Button("Help") { RevenueHog.presentMessages() }
+    .revenueHogUnreadBadge()
+```
+
+For your own navigation there is the same screen as a view, on iOS and macOS:
+
+```swift
+NavigationLink("Help") {
+    MessagesView(options: MessagesOptions(
+        greeting: "Hi! What can we do for you?",
+        note: "We usually answer within a day.",
+        asksForKind: true
+    ))
+}
+```
+
+Messages are off for an app until you switch them on in its settings in the
+dashboard. Until then the screen says "New messages are off."
+
+It has the system's fonts and the tint of the view around it, and speaks the 17
+languages of the churn survey. All options can be left out:
+
+| Option | |
+|---|---|
+| `title` | Above the screen. "Messages" if left out. |
+| `greeting` | Above the first message. |
+| `note` | One sentence under the text field. It is not shown while nobody can answer in the app. |
+| `asksForKind` | Lets the person say whether it is a question, a problem, an idea or praise. |
+| `tint` | For the sheet, if your app sets its color with `.tint` in SwiftUI. Such a color does not reach a sheet. |
+
+`title`, `greeting` and `note` are shown as you pass them, so translate them
+yourself.
+
+**Who can read a thread.** The SDK makes a secret key with the first message and
+keeps it in the Keychain. Only this device can read what was written with it. After
+`reset()`, or when somebody else signs in, the next person gets a key of their own,
+and the first one finds their messages again when they are back. With a
+[`userHash`](#identity-verification) the same user reads their threads on every
+device. Without one, your team sees "Not verified" beside the name, because an app
+can send any user ID.
+
+**Without a connection.** A message is written down and the person sees it at once.
+The SDK tries again after 2, 10 and 60 seconds, and then whenever the app is opened.
+After a week it says "Not sent", with a button to try again.
+
+**When the SDK asks for news.** Every 3 to 30 seconds while the screen is open, and
+otherwise when the app comes to the front, if it shows the screen or the number and
+this person wrote or got an answer in the last 60 days. An app that uses neither
+makes no requests. There are no push notifications yet.
+
+**A screen of your own**, also on watchOS and tvOS:
+
+```swift
+let threads = try await RevenueHog.messageThreads()
+let messages = try await RevenueHog.messages(in: threads[0].id)
+let result = await RevenueHog.sendMessage("It crashes on export", in: threads[0].id)
+await RevenueHog.markSeen(threads[0].id)
+for await count in RevenueHog.unreadMessages { badge = count }
+```
+
+A message has at most 5,000 characters. A thread that was just begun has an ID that
+starts with `new:` until the server has it, and the calls take that one too.
 
 ## Automatic events
 
@@ -776,7 +855,7 @@ your own manifest. It declares:
 - **Collected data**, all linked to the user and none used for tracking:
   purchase history, device ID (the install ID and anonymous user ID), user
   ID, product interaction (events, automatic events, session totals, opens,
-  paywall impressions), customer support (feedback), other user content
+  paywall impressions), customer support (feedback and messages), other user content
   (churn survey answers),
   advertising data (the Apple Ads token) and other data types (the device
   and app context on the daily open: OS version, device model and class,
@@ -785,8 +864,8 @@ your own manifest. It declares:
 - **Required-reason APIs**: `UserDefaults`, with reason `CA92.1`.
 
 The manifest lists everything the SDK can collect. Some of it only goes out
-when you use the matching feature: `identify`, `track`, `sendFeedback`, the
-churn survey, or Apple Ads attribution. Automatic events go out unless you
+when you use the matching feature: `identify`, `track`, `sendFeedback`,
+messages, the churn survey, or Apple Ads attribution. Automatic events go out unless you
 switch them off. In App Store Connect they are Product Interaction: linked to
 the user, for analytics, not used for tracking. Your answers to the App Privacy
 questions in App Store Connect are still yours to give, and should cover

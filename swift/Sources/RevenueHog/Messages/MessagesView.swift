@@ -346,8 +346,8 @@ private struct ThreadView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .frame(minHeight: 44)
-                .clipShape(RoundedRectangle(cornerRadius: 22))
                 .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.secondary.opacity(0.5)))
+                .clipShape(RoundedRectangle(cornerRadius: 22))
             Button(action: send) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.system(size: 32))

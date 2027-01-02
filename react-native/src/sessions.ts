@@ -236,6 +236,17 @@ export class SessionTracker {
     });
   }
 
+  /** Nothing of this session is left for a tracker that comes later. */
+  async end(): Promise<void> {
+    await this.stop();
+    await this.run(async () => {
+      const { process } = this;
+      this.records = this.counting = undefined;
+      process.session = process.screen = process.uncounted = undefined;
+      process.widgets = process.launchMs = undefined;
+    });
+  }
+
   private async enter(at: number): Promise<void> {
     this.inactiveAt = undefined;
     if (this.foreground) return this.countVisit(); // was only inactive

@@ -35,7 +35,7 @@ export const LAUNCH_TIME = 'rh_launch_time';
 /** In the server's list of switches: every automatic event. */
 const EVERYTHING = '*';
 
-const NAMES = {
+export const NAMES = {
   reviewPrompt: [
     'rh_review_prompt_shown',
     'rh_review_prompt_closed',
@@ -142,7 +142,7 @@ export function trySupportedPlatform(): boolean {
   }
 }
 
-const GATE_KEY = 'rh_auto_events';
+export const GATE_KEY = 'rh_auto_events';
 /** The day of the last open ping, which the client writes. Every version did. */
 export const LAST_OPEN_KEY = 'rh_last_open_day';
 /** At most this many of one name per install and UTC day. */

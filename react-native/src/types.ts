@@ -125,6 +125,12 @@ export interface RevenueHogConfig {
   fetch?: FetchLike;
 }
 
+/** What `startWithoutTracking()` takes. Everything in it means the same as in `configure()`. */
+export type UntrackedConfig = Pick<
+  RevenueHogConfig,
+  'baseUrl' | 'bundleId' | 'storage' | 'logLevel' | 'enableInTests' | 'fetch'
+>;
+
 export type PaywallSkuKind = 'subscription' | 'iap' | 'unknown';
 
 export interface PaywallSku {
@@ -276,6 +282,8 @@ export type FetchLike = (
     headers: Record<string, string>;
     /** Absent on GET (the churn survey config read). */
     body?: string;
+    /** No cookies. Only the request of `startWithoutTracking()` says so. */
+    credentials?: 'omit';
   }
   // `text` is optional so old mocks stay valid; the real fetch Response
   // satisfies it structurally.

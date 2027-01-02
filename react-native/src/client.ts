@@ -58,6 +58,7 @@ import {
   withDeadline,
   withSdkHeader,
 } from './context';
+import { StopSwitch } from './untracked';
 import {
   Attestation,
   attestationHeaders,
@@ -155,6 +156,8 @@ const LINK_DOMAINS_KEY = 'rh_link_domains';
 const LINK_DOMAINS_LAST_MS = 86_400_000;
 
 export interface ClientSeams {
+  /** What ends this client when nothing may be tracked any more. */
+  stopSwitch?: StopSwitch;
   device?: DeviceContext;
   /** ms before retry n (0-indexed). Tests inject `() => 0`. */
   backoffMs?: (attempt: number) => number;
@@ -290,11 +293,14 @@ export class HogClient {
 
   constructor(config: RevenueHogConfig = {}, seams: ClientSeams = {}) {
     this.baseUrl = (config.baseUrl ?? 'https://revenuehog.dev').replace(/\/+$/, '');
-    this.storage = config.storage ?? detectAsyncStorage() ?? memoryStorage();
+    const stopSwitch = seams.stopSwitch ?? new StopSwitch();
+    this.storage = stopSwitch.storage(config.storage ?? detectAsyncStorage() ?? memoryStorage());
     this.identity = new IdentityStorage(this.storage);
     this.queue = new PersistentQueue(this.storage);
     // Every request, attestation included, carries the SDK header.
-    this.fetchFn = withSdkHeader(config.fetch ?? ((url, init) => fetch(url, init)));
+    this.fetchFn = withSdkHeader(
+      stopSwitch.fetch(config.fetch ?? ((url, init) => fetch(url, init)))
+    );
     this.log = new Logger(config.logLevel ?? 'warn');
     this.device = seams.device ?? detectDevice();
     if (config.bundleId) this.device.bundleId = config.bundleId;
@@ -379,6 +385,12 @@ export class HogClient {
     this.capture.stop();
     this.openings.stop();
     void this.sessions.stop();
+  }
+
+  /** Nothing may be tracked any more. The switch of this client was used already. */
+  leave(): void {
+    this.stop();
+    void this.sessions.end().catch(() => undefined);
   }
 
   /** Begins to look out for the automatic events that are allowed. Never rejects. */

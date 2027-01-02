@@ -7,6 +7,9 @@ import { tryHookPurchaseErrors } from './purchaseErrors';
 import type { StoreHook } from './storeLibraries';
 import { builtInChurnSurveyPresenter, isChurnSurveyHostMounted } from './ChurnSurveySheet';
 import { detectAttestModule } from './attestation';
+import { detectDevice } from './device';
+import { detectAsyncStorage } from './storage';
+import { StopSwitch, erase, reportUntracked, type UntrackedInstall } from './untracked';
 import {
   automatedRunMessage,
   detectAutomatedRun,
@@ -37,6 +40,7 @@ import type {
   SignInProvider,
   SignInResult,
   StorageAdapter,
+  UntrackedConfig,
 } from './types';
 
 let client: HogClient | undefined;
@@ -54,6 +58,23 @@ let presenter: ChurnSurveyPresenter | undefined;
 let offReason: AutomatedRun | undefined;
 /** Sends nothing: it only answers getInstallId() while the SDK is off. */
 let dormant: HogClient | undefined;
+/** Set by startWithoutTracking() until configure() is called. */
+let isUntracked = false;
+/** What startWithoutTracking() uses. All clients share it until then. */
+let stopSwitch = new StopSwitch();
+/** Taking things off the device. A later client waits for it. */
+let erasing: Promise<void> = Promise.resolve();
+/** Telling the server of the install, one call after the other, or two would both count. */
+let reporting: Promise<void> = Promise.resolve();
+
+/** Nobody has to be told to call configure(). */
+const isOffOnPurpose = (): boolean => isUntracked || offReason !== undefined;
+
+function stopRunning(): void {
+  running.forEach((stop) => stop());
+  running = [];
+  storeHooks = [];
+}
 
 function listenToStore(hook: StoreHook): void {
   storeHooks.push(hook);
@@ -139,7 +160,7 @@ function surveyCheck(c: HogClient): () => void {
 function withClient(name: string, work: (c: HogClient) => Promise<void>): Promise<void> {
   if (!client) {
     // A launch that is off on purpose stays quiet after its one line.
-    if (!offReason) {
+    if (!isOffOnPurpose()) {
       new Logger('warn').warn(
         `${name} called before configure, call RevenueHog.configure() first`
       );
@@ -170,9 +191,8 @@ export const RevenueHog = {
   /** Set up the SDK. Call once at app startup. Never throws. */
   configure(config: RevenueHogConfig = {}): void {
     try {
-      running.forEach((stop) => stop());
-      running = [];
-      storeHooks = [];
+      stopRunning();
+      isUntracked = false;
       offReason = detectAutomatedRun(
         readAutomatedRunSignals(detectAttestModule()),
         config.enableInTests === true
@@ -180,12 +200,12 @@ export const RevenueHog = {
       if (offReason) {
         client = undefined;
         presenter = undefined;
-        dormant = new HogClient(config);
+        dormant = new HogClient(config, { stopSwitch });
         new Logger(config.logLevel ?? 'warn').warn(automatedRunMessage(offReason));
         return;
       }
       dormant = undefined;
-      const created = new HogClient(config);
+      const created = new HogClient(config, { stopSwitch });
       client = created;
       running.push(() => created.stop());
       presenter = config.churnSurveyPresenter;
@@ -234,6 +254,74 @@ export const RevenueHog = {
       new Logger('error').error(
         `configure failed: ${e instanceof Error ? e.message : String(e)}`
       );
+    }
+  },
+
+  /**
+   * Start the SDK for somebody who must not be tracked, for example a child or a
+   * person who said no. Call it instead of `configure()`, at every launch. Never
+   * throws.
+   *
+   * No user, no install ID, no attestation, no automatic events. Once per install
+   * it sends the bundle ID and the platform, so that RevenueHog can count how many
+   * installs are not tracked. That request names neither the device nor the
+   * person, and not the reason.
+   *
+   * If the SDK is running, it stops: what it has not sent is thrown away, and its
+   * IDs and caches are erased from the device. A request that is on its way
+   * already arrives. What the server knows from before stays there.
+   *
+   * Every other call does nothing from then on, and `getInstallId()` rejects.
+   * Purchases are not affected. `configure()` starts tracking, with a new install
+   * ID.
+   *
+   * Pass the `storage`, `bundleId`, `baseUrl` and `fetch` that you pass to
+   * `configure()`, if any. In a test nothing is sent, as with `configure()`.
+   */
+  startWithoutTracking(config: UntrackedConfig = {}): void {
+    // First of all, so that nothing goes out whatever fails below.
+    const previous = client;
+    const used = stopSwitch;
+    isUntracked = true;
+    client = dormant = presenter = undefined;
+    const stopped = used.stop();
+    try {
+      stopRunning();
+      previous?.leave();
+      offReason = detectAutomatedRun(
+        readAutomatedRunSignals(detectAttestModule()),
+        config.enableInTests === true
+      );
+      const storage = config.storage ?? detectAsyncStorage();
+      const storages = new Set(used.storages);
+      // At every launch, because an earlier one may have tracked. A test that
+      // never started the SDK has nothing of it.
+      if (storage && !(offReason && storages.size === 0)) storages.add(storage);
+      const before = erasing;
+      erasing = (async () => {
+        await before;
+        await stopped;
+        await Promise.all([...storages].map(erase));
+      })();
+      if (offReason) return;
+      const log = new Logger(config.logLevel ?? 'warn');
+      const device = detectDevice();
+      const install = {
+        baseUrl: (config.baseUrl ?? 'https://revenuehog.dev').replace(/\/+$/, ''),
+        bundleId: config.bundleId ?? device.bundleId,
+        platform: device.platform,
+        storage,
+        fetch: config.fetch ?? ((url, init) => fetch(url, init)),
+        log,
+      } satisfies UntrackedInstall;
+      log.info('started without tracking');
+      reporting = reporting.then(() => reportUntracked(install));
+    } catch (e) {
+      new Logger('error').error(
+        `startWithoutTracking failed: ${e instanceof Error ? e.message : String(e)}`
+      );
+    } finally {
+      stopSwitch = new StopSwitch(erasing);
     }
   },
 
@@ -292,7 +380,7 @@ export const RevenueHog = {
    */
   presentChurnSurvey(options: PresentChurnSurveyOptions = {}): Promise<ChurnSurveyResult> {
     if (!client) {
-      if (!offReason) new Logger('warn').warn('presentChurnSurvey called before configure');
+      if (!isOffOnPurpose()) new Logger('warn').warn('presentChurnSurvey called before configure');
       return Promise.resolve({ type: 'notShown' });
     }
     return presentWith(client, false, options.productId).catch(() => ({ type: 'notShown' as const }));
@@ -325,7 +413,7 @@ export const RevenueHog = {
    * `6F1C2A9E-1B7D-4E0A-9C3F-2D5B8A7E4C10`), minted on first use and kept
    * across logout and `reset()`. Pass it to StoreKit as `appAccountToken`
    * so App Store notifications join this install. Rejects when called
-   * before `configure()`.
+   * before `configure()` and after `startWithoutTracking()`.
    */
   getInstallId(): Promise<string> {
     // Off in a test, the id is still the real one: it comes from storage and
@@ -333,7 +421,11 @@ export const RevenueHog = {
     const source = client ?? dormant;
     if (!source) {
       return Promise.reject(
-        new Error('getInstallId called before configure: call RevenueHog.configure() first')
+        new Error(
+          isUntracked
+            ? 'started without tracking, so this install has no ID'
+            : 'getInstallId called before configure: call RevenueHog.configure() first'
+        )
       );
     }
     return source.installId();
@@ -476,6 +568,9 @@ export const RevenueHog = {
    */
   sendFeedback(input: FeedbackInput): Promise<FeedbackResult> {
     if (!client) {
+      if (isUntracked) {
+        return Promise.resolve({ status: 'rejected', reason: 'started without tracking' });
+      }
       if (offReason) return Promise.resolve({ status: 'rejected', reason: 'off for this launch' });
       new Logger('warn').warn('sendFeedback called before configure');
       return Promise.resolve({ status: 'rejected', reason: 'not configured' });
@@ -512,7 +607,7 @@ export const RevenueHog = {
     options?: PaywallOptions
   ): Promise<Paywall> {
     if (!client) {
-      if (!offReason) {
+      if (!isOffOnPurpose()) {
         new Logger('warn').warn(
           'paywall called before configure, serving the compiled-in fallback'
         );
@@ -580,4 +675,5 @@ export type {
   SignInProvider,
   SignInResult,
   StorageAdapter,
+  UntrackedConfig,
 };

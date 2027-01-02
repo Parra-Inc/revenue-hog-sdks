@@ -278,13 +278,14 @@ storage adapter, so it changes on reinstall.
 | Call | What it does |
 |---|---|
 | `RevenueHog.configure(config?)` | Sets up the SDK. Call at startup. Never throws. Calling it again replaces the previous setup. |
+| `RevenueHog.startWithoutTracking(config?)` | In place of `configure`, for somebody who must not be tracked. See [Without tracking](#without-tracking). Never throws. |
 | `RevenueHog.identify(userId, options?)` | Links the anonymous ID, and everything reported under it, to your user ID. Sends events tracked before login first. An empty ID, or a text such as `null`, is ignored. `{ isGuest }` says whether the ID is a guest's. See [Guests and logins](#guests-and-logins). `{ userHash }` is your server's signature of the ID. See [Identity verification](#identity-verification). |
 | `RevenueHog.setAttributes(attrs)` | Attaches a flat `Record<string, string>` to the user's profile. |
 | `RevenueHog.setUserProperties(props)` | Sets typed user properties the dashboard can split by: strings, numbers, booleans or string arrays (`['app_store', 'stripe']`); `null` clears a key. Max 20 per call, 32 keys per app. Retried and queued offline. Event properties also accept string arrays, e.g. a multi-select onboarding `answer`. |
 | `RevenueHog.attributePurchase({ originalTransactionId, productId?, jws? })` | Links a purchase to the current user. `jws` is the StoreKit 2 signed transaction (iOS); when present the server verifies it against Apple's signature and it is sent in the `jws` field of `POST /api/sdk/v1/attribute`. |
 | `RevenueHog.reset()` | Forgets the user on logout and issues a fresh anonymous ID. The install ID survives. Queued requests and unsent events still deliver under the user they were recorded for. |
 | `RevenueHog.flush()` | Sends buffered events and session totals, and retries the offline queue, for example when connectivity returns. |
-| `RevenueHog.getInstallId()` | Resolves this install's ID, an uppercase UUID string, for StoreKit's `appAccountToken`. Rejects before `configure()`. |
+| `RevenueHog.getInstallId()` | Resolves this install's ID, an uppercase UUID string, for StoreKit's `appAccountToken`. Rejects before `configure()` and after `startWithoutTracking()`. |
 | `RevenueHog.track(name, properties?)` | Records a funnel milestone (snake_case name, flat properties). Persisted, sent in batches of up to 50. |
 | `RevenueHog.setAutomaticEventsEnabled(enabled)` | Switches [automatic events](#automatic-events) off or on at run time. Remembered across launches. `false` also throws away what was recorded and not sent yet. Can be called before `configure()`. |
 | `RevenueHog.reviewPromptRequested()` | Android: call it right before you ask for the rating prompt. Records whether it appeared, and for how long. Does nothing on iOS, where the SDK sees the prompt without it. |
@@ -334,6 +335,33 @@ paywall requests and churn survey answers, and it sets the default
 environment for the Apple Ads token. Unset, a `__DEV__` build declares
 `'Xcode'` on paywall requests and a release build declares nothing, which
 the server reads as production.
+
+### Without tracking
+
+Some people must not be tracked: a child, or somebody who said no. Call
+`startWithoutTracking` for them instead of `configure`, as soon as you know and at
+every launch:
+
+```ts
+if (mayTrack) RevenueHog.configure();
+else RevenueHog.startWithoutTracking();
+```
+
+The SDK then makes no install ID and no user, records nothing and attests nothing.
+Once per install it sends the bundle ID and the platform, so that the dashboard can
+say how many installs are not tracked. It does not say why. Every other call does
+nothing, `getInstallId()` rejects, and
+your purchases are not affected.
+
+If `configure` ran before, the SDK stops, throws away what it had not sent, and
+erases its IDs and caches from the device. Only the choice made with
+`setAutomaticEventsEnabled` stays. A request that is on its way already arrives, and
+what RevenueHog received before stays there. When the person may be tracked later,
+call `configure`: they start as a new install.
+
+Pass the `storage`, `bundleId` and `baseUrl` that you pass to `configure`, if any. The
+SDK has to remember that this install was counted, so without AsyncStorage or a
+`storage` of yours it counts nothing. In a test nothing is sent.
 
 ### Tests and previews
 

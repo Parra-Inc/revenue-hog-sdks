@@ -256,6 +256,40 @@ describe('writing', () => {
     expect(shown?.map(({ state }) => state)).toEqual(['sent']);
   });
 
+  // A company's proxy answers for the server, and nobody got the message.
+  it.each(['<html>Blocked</html>', '{"blocked":true}', '[]', 'true', ''])('tries again after a 200 that is not ours: %s', async (page) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const transport = scripted(ok(page), ok(page), ok(page), ok(page), ok('{"ok":true}'));
+      const client = launch(transport);
+      expect((await client.messages.sendMessage('Hi')).status).toBe('queued');
+      expect(await texts(client)).toEqual([['Hi']]);
+      for (const [index, seconds] of [2, 10, 60].entries()) {
+        await vi.advanceTimersByTimeAsync(seconds * 1000 - 1);
+        expect(transport.requests).toHaveLength(index + 1);
+        clock.now += seconds * 1000;
+        await vi.advanceTimersByTimeAsync(1);
+        expect(transport.requests).toHaveLength(index + 2);
+      }
+      // Then it rests until the app is opened.
+      expect(client.messages.triesLater).toBe(false);
+      expect(outbox()).toHaveLength(1);
+      client.messages.opened();
+      await vi.advanceTimersByTimeAsync(10);
+      expect(outbox()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not send again what the server took, even if its answer cannot be read', async () => {
+    const transport = scripted(ok('{"ok":true,"threadId":"t1","message":{"id":7}}'));
+    const client = launch(transport);
+    expect((await client.messages.sendMessage('Hi')).status).toBe('sent');
+    expect(outbox()).toEqual([]);
+    expect(transport.requests).toHaveLength(1);
+  });
+
   it('leaves a refused message to the person', async () => {
     const transport = scripted(400, 400);
     const client = launch(transport);
@@ -506,7 +540,7 @@ describe('reading', () => {
 
 describe('when to ask', () => {
   it('asks at the start only for an app that shows messages', async () => {
-    const transport = mockFetch();
+    const transport = scripted(ok('{"ok":true}'));
     const { messages } = launch(transport);
     await messages.sendMessage('Hi');
     transport.requests.length = 0;

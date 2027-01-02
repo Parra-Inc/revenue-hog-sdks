@@ -724,7 +724,11 @@ export class Messages {
       ...(isNew ? { kind: message.kind, metadata: message.metadata } : { threadId: message.threadId }),
     });
     const stored = storedOf(response?.json);
-    const answer = answerOf(response?.status, stored.message !== undefined, response?.retryAfter);
+    // A page of a company's proxy, or of a hotel, says 200 as well. The server has not answered.
+    const isForeign = response !== null && response.status >= 200 && response.status < 300 && response.json?.ok !== true;
+    const answer = isForeign
+      ? answerOf(undefined)
+      : answerOf(response?.status, stored.message !== undefined, response?.retryAfter);
     // First, so that the message is on the screen all the time.
     if (isHere && box === this.box) this.learnFrom(answer, stored, message);
     const now = this.host.now();
